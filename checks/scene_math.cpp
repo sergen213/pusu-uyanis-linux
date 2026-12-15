@@ -14,8 +14,122 @@
 #include <string>
 #include <sstream>
 #include <string_view>
+#include <algorithm>
+#include <iostream>
+#include <map>
+#include <strings.h>
 
-int main() {
+static bool equal_matrix(const pusu::Matrix& a,const pusu::Matrix& b) {
+    for(unsigned i=0;i<16;++i)
+        if(a[i]!=b[i]&&!(std::isnan(a[i])&&std::isnan(b[i])))return false;
+    return true;
+}
+
+static void check_import(const std::filesystem::path& root) {
+    using namespace pusu;
+    const auto mesh=read_mesh(root/"object/pm/fatih.pm");
+    const auto bones=mesh.bones.size();
+    // PM0300 reparents the spine and thighs. PM0600 retains the authored parents.
+    const auto demo=read_mesh(root/"object/pm/fatih_demo.pm");
+    if(bones!=24||demo.bones.size()!=bones||mesh.version!="0300"||demo.version!="0600")
+        throw std::runtime_error("Unexpected character skeletons");
+    for(unsigned i=0;i<bones;++i) {
+        if(mesh.bones[i].name!=demo.bones[i].name)
+            throw std::runtime_error("Character bone order changed");
+    }
+    if(mesh.bones[2].parent!=0||mesh.bones[16].parent!=1||mesh.bones[20].parent!=1||
+       demo.bones[2].parent!=1||demo.bones[16].parent!=2||demo.bones[20].parent!=2)
+        throw std::runtime_error("Incorrect version-specific spine or thigh parent");
+    std::vector<Matrix> pose(bones), layered(bones);
+    std::vector<BoneFrame> local(bones);
+    std::vector<std::uint8_t> touched(bones);
+    std::vector<Vec3> positions(mesh.positions.size()), normals(mesh.normals.size());
+    // The import contains nonfinite foot keys and three incomplete prop streams.
+    std::map<std::string,std::pair<unsigned,unsigned>> expected{
+        {"kosan_mafya_06.pa",{80,336}}, {"mkfs3.pa",{184,656}},
+        {"obj_propan_tube_03_dead_1.PKA",{366,0}}, {"obj_propan_tube_03_dead_2.PKA",{366,0}},
+        {"obj_propan_tube_03_dead_3.PKA",{366,0}}};
+    unsigned pa=0,pka=0,frames=0,tracks=0,samples=0,keys=0;
+    for(const auto& file:std::filesystem::recursive_directory_iterator(root/"object/anim")) {
+        if(!file.is_regular_file())continue;
+        unsigned bad=0,badskin=0;
+        const auto& path=file.path();
+        const auto fail=[&](const char* detail){throw std::runtime_error(path.string()+" "+detail);};
+        if(!strcasecmp(path.extension().c_str(),".pa")) {
+            const auto clip=read_animation(path);
+            ++pa;
+            frames+=clip.frame_count;
+            tracks+=clip.tracks.size();
+            if(clip.header_word!=100||clip.tracks.empty())fail("unexpected PA header");
+            std::vector<std::uint8_t> bound(bones);
+            for(const auto& track:clip.tracks) {
+                const auto match=std::find_if(mesh.bones.begin(),mesh.bones.end(),[&](const Bone& bone) {
+                    return !strcasecmp(track.name.c_str(),bone.name.c_str());
+                });
+                if(match==mesh.bones.end())fail("unbound PA track");
+                if(bound[match-mesh.bones.begin()]++)fail("duplicate PA binding");
+            }
+            const PoseEvaluator binding(mesh,&clip);
+            const auto duration=animation_duration_ms(clip);
+            for(std::uint64_t tick=0;tick<=duration;tick+=clip.header_word/2) {
+                const AnimationLayer layer{&binding,tick*0.001f,1,false};
+                binding.evaluate(layer.seconds,false,pose);
+                evaluate_layered_pose(mesh,{&layer,1},layered,local,touched);
+                if(touched!=bound)fail("incorrect PA binding");
+                if(!std::equal(pose.begin(),pose.end(),layered.begin(),equal_matrix))
+                    fail("single and layered PA evaluation disagree");
+                for(const auto& matrix:pose)
+                    for(float value:matrix)if(!std::isfinite(value))++bad;
+                skin_mesh(mesh,pose,positions,normals);
+                for(const auto& p:positions)
+                    if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z))
+                        ++badskin;
+                ++samples;
+            }
+            binding.evaluate(0,false,pose);
+            binding.evaluate(duration*0.001f,true,layered);
+            if(!std::equal(pose.begin(),pose.end(),layered.begin(),equal_matrix))fail("PA loop seam");
+        } else if(!strcasecmp(path.extension().c_str(),".pka")) {
+            const auto clip=read_keyframes(path);
+            ++pka;
+            const auto duration=keyframe_playback_duration_ticks(clip);
+            std::vector<Matrix> transforms(clip.tracks.size());
+            if(clip.frame_count<2||transforms.empty())fail("invalid PKA dimensions");
+            for(unsigned i=0;i<clip.frame_count;++i) {
+                const auto tick=static_cast<std::uint64_t>(duration)*i/(clip.frame_count-1);
+                evaluate_keyframes(clip,tick,duration,false,transforms);
+                for(std::size_t j=0;j<clip.tracks.size();++j) {
+                    const auto& track=clip.tracks[j];
+                    const bool camera=track.name.find("camera_")!=std::string::npos;
+                    if(!equal_matrix(transforms[j],evaluate_keyframe_track(track,tick,duration,camera)))
+                        fail("single and batch PKA evaluation disagree");
+                    for(float value:transforms[j])if(!std::isfinite(value))++bad;
+                    ++keys;
+                }
+            }
+        }
+        if(bad||badskin) {
+            std::cout<<path.filename()<<" nonfinite matrix components "<<bad
+                     <<" affected vertices "<<badskin<<'\n';
+            const auto found=expected.find(path.filename().string());
+            if(found==expected.end()||found->second!=std::pair{bad,badskin})
+                fail("unexpected nonfinite animation output");
+            expected.erase(found);
+        }
+    }
+    std::cout<<"PA "<<pa<<" frames "<<frames<<" tracks "<<tracks<<" poses "<<samples
+             <<" PKA "<<pka<<" transforms "<<keys<<std::endl;
+    if(pa!=360||frames!=35768||tracks!=6226||pka!=228||keys!=364322||!expected.empty())
+        throw std::runtime_error("Unexpected animation inventory");
+}
+
+int main(int argc,char** argv) {
+    if(argc==2) {
+        try { check_import(argv[1]); }
+        catch(const std::exception& error) { std::cerr<<error.what()<<'\n'; return 1; }
+        return 0;
+    }
+    if(argc!=1)return 2;
     using namespace pusu;
     const auto near=[](float a,float b){return std::abs(a-b)<0.0001f;};
     const Vec3 actor_current{33,66,99};

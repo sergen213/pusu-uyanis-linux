@@ -56,6 +56,10 @@ Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamep
 build/bin/check_interface "$ASSET_ROOT"
 ```
 
+Run `build/bin/check_scene_math "$ASSET_ROOT"` for the optional animation regression on the tested import. It binds 360 PA clips to `fatih.pm`, compares single and layered poses at 50 ms intervals, skins the mesh and checks loop boundaries. It also compares batch and individual transforms across 228 PKA files.
+
+Two PA clips contain nonfinite positions and three PKA files contain incomplete records. The check reports and verifies their observed nonfinite counts. A different inventory or additional nonfinite output fails the check. A passing result establishes consistency between native paths only. It does not establish which clips play or whether their appearance matches Windows.
+
 The interface check saves a paused music stream and tests two loads. A checksum-valid save with a position beyond the end of the track must leave the scene generation, sound ID and cursor unchanged. The valid save must prepare the stream exactly once and restore playback. Only the check build counts stream preparations.
 
 ### OpenGL on Wayland and X11
