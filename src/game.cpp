@@ -588,11 +588,12 @@ void Game::update_player(float seconds,const GameInput& input) {
     actors_.update(seconds,input,collision_.get());
     dispatch_actor_events();
 }
-void Game::update_events() {
+void Game::update_events(EventPass pass) {
     // Native events prepend. Only the initial traversal is eligible; callbacks
     // may append events without invalidating any borrowed callback argument.
     for(std::size_t remaining=events_.size();remaining!=0;--remaining) {
         const auto index=remaining-1;
+        if(pass!=EventPass::all && (events_[index].name=="explosion")!=(pass==EventPass::explosions)) continue;
         const auto deadline=static_cast<std::uint32_t>(std::llround(events_[index].deadline*1000));
         if(deadline>game_tick_) continue;
         auto event=std::move(events_[index]);
@@ -650,6 +651,7 @@ void Game::update(float seconds,const GameInput& supplied) {
     if(!menu_&&level_) {
         pending_mouse_.x+=supplied.mouse_x;pending_mouse_.y+=supplied.mouse_y;
         const auto live_camera=[&]{return !selected_camera_ && !camera_blocked_ && controlled_player();};
+        const bool fixed_effects=controlled_player()!=nullptr;
         if(next_tick_==0) {next_tick_=now;scheduler_ready_=true;}
         GameInput input=supplied;input.mouse_x=pending_mouse_.x;input.mouse_y=pending_mouse_.y;
         while(native_tick_due(next_tick_,now)) {
@@ -661,7 +663,11 @@ void Game::update(float seconds,const GameInput& supplied) {
             }
             pending_mouse_={};input.mouse_x=input.mouse_y=0;
             next_tick_+=native_interval_ms;
-            if(live_camera()) actors_.advance_camera_distance();
+            // The recurring explosion callback, camera shake and particles
+            // share the gameplay random stream, even with an empty blast queue.
+            if(fixed_effects) update_events(EventPass::explosions);
+            if(live_camera()) actors_.advance_player_camera(camera_);
+            if(fixed_effects) update_particles(native_interval_ms/1000.f);
             // During blocked input, a stalled presentation can merge several
             // scripted deadlines. Service overdue timers on existing movement
             // ticks so a later callback cannot replace an earlier one's target.
@@ -670,7 +676,7 @@ void Game::update(float seconds,const GameInput& supplied) {
                    return std::llround(event.deadline*1000)<=game_tick_;
                })) {
                 const double frame_clock=std::exchange(clock_,time_);
-                update_events();
+                update_events(fixed_effects ? EventPass::scripts : EventPass::all);
                 clock_=frame_clock;
             }
         }
@@ -681,7 +687,7 @@ void Game::update(float seconds,const GameInput& supplied) {
             media_.listener(matrix_position(frame),{-frame[8],-frame[9],-frame[10]},
                 {-frame[4],-frame[5],-frame[6]});
         }
-        update_events();dispatch_actor_events();
+        update_events(fixed_effects ? EventPass::scripts : EventPass::all);dispatch_actor_events();
         // 00435ed7 samples PKA before repeats (00436243) and the first draw
         // callback (00432f99). Clips started there wait for the next pass.
         update_animations(seconds);
@@ -699,7 +705,8 @@ void Game::update(float seconds,const GameInput& supplied) {
             entity(main_camera_).orientation=camera_.frame0;
             entity(main_camera_).position=camera_.position;
         } else update_camera_scene();
-        update_particles(seconds);physical_materials_.update(seconds);
+        if(!fixed_effects) update_particles(seconds);
+        physical_materials_.update(seconds);
         rebuild_frame();
     }
     update_hud(seconds);

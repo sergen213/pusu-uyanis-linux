@@ -2108,12 +2108,28 @@ Matrix ActorRuntime::place_camera(ActorState& actor, const Matrix& base) {
         state.near = true;
     return candidate;
 }
-void ActorRuntime::advance_camera_distance() {
-    // Sample obstructions crossed between draws without replaying shake or hit effects.
+void ActorRuntime::advance_shake(ActorState& actor) {
+    // 0041f780 changes the body and consumes two draws from the shared RNG.
+    if (!actor.shake_active) return;
+    if (original_elapsed_ms(time_, actor.shake_time) > actor.shake_duration * 1000) {
+        actor.shake_active = false;
+        return;
+    }
+    player_yaw(actor, original_random_between(random_state_, -actor.shake_yaw, actor.shake_yaw));
+    if (combat_.frame_changed) combat_.frame_changed(actor.entity, false);
+    player_pitch(actor, original_random_between(random_state_, -actor.shake_pitch, actor.shake_pitch));
+}
+static RenderCamera player_view(const PlayerCameraState& state) {
+    return RenderCamera{{state.world[12], state.world[13], state.world[14]},
+        inverse_rigid(state.world), state.world, 4, 20000, state.fov};
+}
+void ActorRuntime::advance_player_camera(RenderCamera& camera) {
     auto* actor = player();
-    if (actor && actor->combat_state != 4 && actor->combat_state != 5 &&
-        !actor->shake_active && !combat_.camera_update_blocked())
-        actor->player_camera.world = place_camera(*actor, actor->orientation);
+    if (!actor || actor->combat_state == 4 || actor->combat_state == 5 ||
+        combat_.camera_update_blocked()) return;
+    advance_shake(*actor);
+    actor->player_camera.world = place_camera(*actor, actor->orientation);
+    camera = player_view(actor->player_camera);
 }
 RenderCamera ActorRuntime::camera(bool movement_camera) {
     auto* selected = player();
@@ -2131,15 +2147,7 @@ RenderCamera ActorRuntime::camera(bool movement_camera) {
             event.phase = 0;
             emit(std::move(event));
         }
-        // 0041f780 shake mutates the player body, not a render-only offset.
-        if (actor.shake_active) {
-            movement_camera = false;
-            if (original_elapsed_ms(time_, actor.shake_time) <= actor.shake_duration * 1000) {
-                player_yaw(actor, original_random_between(random_state_, -actor.shake_yaw, actor.shake_yaw));
-                if (combat_.frame_changed) combat_.frame_changed(actor.entity, false);
-                player_pitch(actor, original_random_between(random_state_, -actor.shake_pitch, actor.shake_pitch));
-            } else actor.shake_active = false;
-        }
+        if (!movement_camera || dead) advance_shake(actor);
         Matrix base = actor.orientation;
         if (dead) {
             mouse_active_weight_ = mouse_base_weight_;
@@ -2164,8 +2172,7 @@ RenderCamera ActorRuntime::camera(bool movement_camera) {
             state.world != player_camera_matrix(base, state, state.special ? 0.f : state.distance))
             state.world = place_camera(actor, base);
     }
-    return RenderCamera{{state.world[12], state.world[13], state.world[14]},
-        inverse_rigid(state.world), state.world, 4, 20000, state.fov};
+    return player_view(state);
 }
 
 void ActorRuntime::command_move(ActorState& actor, int mode) {

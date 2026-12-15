@@ -370,6 +370,21 @@ This feeds real presentation intervals into the simulation without rendering. It
 
 For live opening runs, compare `simulation_ms`, `first_update_ms` and `presentation_ms` in the verifier output. Simulation starts at the game tick of the checkpoint frame and ends at the tick of the capture frame. The first update can include time spent saving and presenting the checkpoint. Presentation samples begin after that presentation and omit the synchronous capture. The verifier uses the first contact tick and step number to reconstruct the first 33 ms deadline and checks the number of steps against the simulation window.
 
+### Harabe camera shake
+
+Run `build/bin/check_interface "$ASSET_ROOT" --cadence` without a checkpoint.
+After the walking comparison, this invokes Harabe’s shipped `ekrani_salla`
+function from the same restored game state at 15, 30, 60, 120, 144 and 240
+updates per second. A zero-time draw must leave the player, camera and
+random generator unchanged. The test compares their state after each third
+of a simulated second and checks that the half-second shake expires.
+
+During player control the recurring engine explosion timer, player camera
+and particles share the movement clock. Each consumes values from the
+same random sequence. The engine still checks authored script timers
+during frame updates. This is a native high-refresh adaptation. The test
+invokes a script directly and does not verify a campaign trigger.
+
 ## Chapter 2 replay
 
 Use the installed game data to run the Harabe movement and reload scenario. The game creates a separate profile beside each new report. This diagnostic chapter start does not count as campaign progress.

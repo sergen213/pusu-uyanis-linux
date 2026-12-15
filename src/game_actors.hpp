@@ -216,7 +216,7 @@ public:
     void script_animation(EntityHandle actor);
     void capture_home_position(EntityHandle actor);
     void capture_home_forward(EntityHandle actor);
-    void advance_camera_distance();
+    void advance_player_camera(RenderCamera& camera);
     RenderCamera camera(bool movement_camera);
     Matrix frame(EntityHandle actor, int selector) const;
     void set_position(EntityHandle actor, Vec3 position);
@@ -316,6 +316,7 @@ private:
     void animation_footstep(ActorState&, std::string_view clip);
     void select(ActorState&, WeaponKind);
     bool camera_obstructed(const ActorState&, const Matrix&) const;
+    void advance_shake(ActorState&);
     Matrix place_camera(ActorState&, const Matrix&);
 };
 } // namespace pusu

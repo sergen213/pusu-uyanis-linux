@@ -296,6 +296,7 @@ private:
     MediaSnapshot read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;
     friend void game_save_check(Game&);
+    friend void game_shake_check(Game&,const std::filesystem::path&);
     friend void game_pickup_check(Game&,const std::filesystem::path&);
     Matrix attachment_world(std::uint32_t handle, std::string_view attachment);
     bool has_attachment(std::uint32_t handle, std::string_view attachment) const;
@@ -370,7 +371,8 @@ private:
     void configure_corpse(Entity&);
     void rebuild_frame();
     void update_player(float seconds, const GameInput& input);
-    void update_events();
+    enum class EventPass { all, explosions, scripts };
+    void update_events(EventPass pass=EventPass::all);
     void update_animations(float seconds);
     void update_particles(float seconds);
     void update_triggers();

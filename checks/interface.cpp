@@ -22,6 +22,53 @@
 #include <tuple>
 
 namespace pusu {
+void game_shake_check(Game& game,const std::filesystem::path& snapshot) {
+    struct Sample {
+        Matrix body,view;
+        std::uint32_t random;
+        std::uint64_t explosion_serial;
+        bool active;
+        bool operator==(const Sample&) const = default;
+    };
+    std::array<Sample,3> baseline{};
+    bool matched=true;
+    for(int hz:{30,60,120,144,240,15}) {
+        game.load(snapshot);
+        game.update(0,{});
+        game.runtime_.invoke("ekrani_salla");
+        const auto sample=[&] {
+            const auto* player=game.controlled_player();
+            assert(player);
+            const auto timer=std::ranges::find(game.events_,"explosion",&Game::TimedEvent::name);
+            assert(timer!=game.events_.end());
+            return Sample{player->orientation,game.view().view,game.actors_.random_state(),
+                          timer->serial,player->shake_active};
+        };
+        const auto start=sample();
+        assert(start.active && game.controlled_player()->shake_duration==.5f);
+        game.update(0,{});
+        const bool idle=sample()==start;
+        matched &= idle;
+        auto serial=start.explosion_serial;
+        for(int i=0;i<hz;++i) {
+            const float dt=((i+1)*65536/hz-i*65536/hz)/65536.f;
+            game.media_.update(dt);
+            game.update(dt,{});
+            if((i+1)%(hz/3)!=0)continue;
+            const int index=(i+1)/(hz/3)-1;
+            const auto current=sample();
+            assert(current.active==(index==0) && current.body!=start.body);
+            assert(current.explosion_serial>serial);
+            serial=current.explosion_serial;
+            if(hz==30)baseline[index]=current;
+            matched &= current==baseline[index];
+        }
+        std::cout<<"Harabe shake "<<hz<<" Hz idle stable "<<idle<<" random "<<sample().random
+                 <<" basis "<<sample().body[0]<<std::endl;
+    }
+    assert(matched && "camera shake depends on presentation rate");
+}
+
 void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
     // Exercise both shipped _on_taken handlers through the level's collision geometry.
     const auto advance=[&] {
@@ -458,6 +505,7 @@ int main(int argc,char** argv) {
                 }
             };
             for(int hz:{30,60,120,144,240})run(hz,false);
+            if(!saved)pusu::game_shake_check(game,snapshot);
             if(saved)for(int hz:{30,60,120,144,240})run(hz,true);
             if(measured) {
                 std::cout<<"Measured frames "<<intervals.size()<<'\n';
