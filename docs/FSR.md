@@ -41,15 +41,19 @@ Use new output paths in an X11 or Wayland session with the Vulkan validation lay
 ```sh
 python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-pan
 python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-sdr --sdr --vsync
+python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-uhd --uhd
+python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-uhd-sdr --uhd --sdr --vsync
 python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-fsr-up --modes vulkan --render-scale 67 --fsr
 python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-fsr-rt --modes rt-gi-filter --render-scale 67 --fsr --frame-generation
 ```
 
-The retail Harabe probe replays the same pan twice, rendering an actual halfway camera on the second pass. Mean absolute RGB errors against that reference at 1024×768 output, 686×515 input on RX 7900 XTX RADV are below. The UI check uses an opaque sample from the progress bar so translucent edges cannot leak background differences into the comparison.
+The retail Harabe probe replays the same pan twice, rendering an actual halfway camera on the second pass. The probe verifies the drawable and internal scene sizes after Vulkan applies the settings. It compares mean absolute RGB errors against that reference on an RX 7900 XTX with RADV. The UI comparison uses only fully covered pixels of an opaque progress bar sample.
 
-| Internal path | Previous | Generated | Current | Opaque UI difference |
-|---|---:|---:|---:|---:|
-| HDR, unsynchronized | 3.928 | 0.743 | 3.976 | 0 |
-| SDR, VSync | 4.203 | 0.842 | 4.279 | 0 |
+| Output | Internal | Path | Previous | Generated | Current | Opaque UI difference |
+|---|---|---|---:|---:|---:|---:|
+| 1024×768 | 686×515 | HDR, unsynchronized | 3.928 | 0.743 | 3.976 | 0 |
+| 1024×768 | 686×515 | SDR, VSync | 4.203 | 0.842 | 4.279 | 0 |
+| 3840×2160 | 2573×1447 | HDR, unsynchronized | 5.007 | 0.386 | 5.027 | 0 |
+| 3840×2160 | 2573×1447 | SDR, VSync | 5.353 | 0.440 | 5.371 | 0 |
 
-Both runs also checked first-frame, cut and loading resets, with no reported Vulkan validation errors. These are controlled pan results. Physical display cadence, input latency, fast disocclusions throughout the campaign, 4K scaling and non-AMD GPU behavior remain unverified.
+All four runs checked first-frame, camera-cut and loading resets with no reported Vulkan validation errors. An independent 4K HDR run produced a byte-identical interpolated frame. HDR refers to the internal lighting pipeline. The 4K tests used a headless compositor. Physical display cadence, input latency, fast disocclusions throughout the campaign and non-AMD GPU behavior remain unverified.

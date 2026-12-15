@@ -24,10 +24,20 @@ PROBE = r"""
             bar[0].uv={14.5f/819.f,0.5f,0,0};
             bar[0].full_viewport=true;
             materials.construct(bar[0].shader,0,0,false);
-            std::vector<std::uint8_t> pixels(1024*768*4);
+            int width{},height{};
+            window.drawable_size(width,height);
+            if(width!=config.width || height!=config.height)
+                throw std::runtime_error("Unexpected FSR display extent");
+            const auto pitch=std::size_t(width)*4;
+            std::vector<std::uint8_t> pixels(pitch*height);
             auto save=[&](std::string name,bool generated) {
-                if(generated)vk->readback_generated(pixels,4096);
-                else vk->readback(pixels,4096);
+                // Settings recreate the scene target on the next frame acquisition.
+                int input_width{},input_height{};
+                vk->scene_size(input_width,input_height);
+                if(input_width!=(width*67+50)/100 || input_height!=(height*67+50)/100)
+                    throw std::runtime_error("Unexpected FSR render extent");
+                if(generated)vk->readback_generated(pixels,pitch);
+                else vk->readback(pixels,pitch);
                 auto path=std::filesystem::path(std::getenv("TMPDIR"))/(name+".rgba");
                 auto* f=std::fopen(path.c_str(),"wb");
                 if(!f)throw std::runtime_error("Cannot open replay image");
@@ -69,10 +79,10 @@ PROBE = r"""
 """
 
 
-def compare(out):
+def compare(out, width, height):
     def read(name):
         data = (out / f"{name}.rgba").read_bytes()
-        image = Image.frombytes("RGBA", (1024, 768), data).convert("RGB")
+        image = Image.frombytes("RGBA", (width, height), data).convert("RGB")
         if ImageStat.Stat(image).stddev[0] < 1:
             raise RuntimeError(f"Empty {name} frame")
         image.save(out / f"{name}.png")
@@ -81,8 +91,10 @@ def compare(out):
     for name in ("first", "cut", "resume"):
         read(name)
     previous, generated, current = map(read, ("previous", "current-generated", "current"))
-    world = (0, 0, 1024, 700)
-    hud = (102, 721, 921, 730)
+    world = (0, 0, width, 700 * height // 768)
+    # Keep the sample inside fully covered pixels at fractional viewport scales.
+    hud = ((102 * width + 1023) // 1024, (721 * height + 767) // 768,
+           921 * width // 1024, 730 * height // 768)
     midpoint = read("midpoint")
 
     def distance(a, b, box):
@@ -97,7 +109,8 @@ def compare(out):
     errors = [distance(image, midpoint, world) for image in (previous, generated, current)]
     if not errors[1] < min(errors[0], errors[2]):
         raise RuntimeError(f"Generated frame failed to improve midpoint error {errors}")
-    return dict(midpoint_errors=errors, previous_to_generated=a, generated_to_current=b, previous_to_current=full,
+    return dict(output=[width, height], internal=[(n * 67 + 50) // 100 for n in (width, height)],
+                midpoint_errors=errors, previous_to_generated=a, generated_to_current=b, previous_to_current=full,
                 hud_difference=distance(current, generated, hud))
 
 
@@ -107,11 +120,13 @@ if __name__ == "__main__":
         parser.add_argument(key, type=Path)
     parser.add_argument("--sdr", action="store_true")
     parser.add_argument("--vsync", action="store_true")
+    parser.add_argument("--uhd", action="store_true", help="Require a 3840x2160 drawable")
     args = parser.parse_args()
+    width, height = (3840, 2160) if args.uhd else (1024, 768)
     out = args.output.resolve()
     out.mkdir(mode=0o700, parents=True)
     settings = out / "settings.ini"
-    settings.write_text(f"renderer=vulkan\nwidth=1024\nheight=768\nvsync={int(args.vsync)}\nmsaa=0\n"
+    settings.write_text(f"renderer=vulkan\nwidth={width}\nheight={height}\nvsync={int(args.vsync)}\nmsaa=0\n"
                         f"ray_tracing=0\nbloom=0\nhdr_tonemapping={int(not args.sdr)}\n")
     env = dict(os.environ, TMPDIR=str(out), HOME=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
                XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", VK_LOADER_DEBUG="layer",
@@ -125,4 +140,4 @@ if __name__ == "__main__":
     if ('Inserted device layer "VK_LAYER_KHRONOS_validation"' not in text
             or any(error in text for error in ("Validation Error", "SYNC-HAZARD", "VUID-"))):
         raise RuntimeError(f"Missing or failed Vulkan validation in {log}")
-    (out / "report.json").write_text(json.dumps(compare(out), indent=2) + "\n")
+    (out / "report.json").write_text(json.dumps(compare(out, width, height), indent=2) + "\n")
