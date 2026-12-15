@@ -85,7 +85,10 @@ def sample(pid):
     return row
 
 
-def replay(game, data, out, mode, width, height, scale=100, temporal=False, fsr=False, generation=False):
+FSR_RATIOS = {"native": 1, "quality": 1.5, "balanced": 1.7, "performance": 2, "ultra_performance": 3}
+
+
+def replay(game, data, out, mode, width, height, scale=100, temporal=False, fsr=False, generation=False, quality="custom"):
     out.mkdir(mode=0o700)
     renderer = "opengl" if mode == "opengl" else "vulkan"
     if renderer == "opengl":
@@ -99,6 +102,7 @@ def replay(game, data, out, mode, width, height, scale=100, temporal=False, fsr=
     settings = out / "settings.ini"
     settings.write_text(f"renderer={renderer}\nwidth={width}\nheight={height}\nrender_scale={scale}\nvsync=0\nmsaa=0\n"
                         f"fsr_upscale={int(fsr)}\nfsr_frame_generation={int(generation)}\n"
+                        f"fsr_quality={quality}\n"
                         f"temporal_upscale={int(temporal)}\n"
                         f"ray_tracing={int(rt)}\nray_ao={int(rt)}\n"
                         f"ray_gi={int(lighting)}\nray_contacts={int(lighting)}\n"
@@ -139,6 +143,8 @@ def replay(game, data, out, mode, width, height, scale=100, temporal=False, fsr=
     if (result["width"], result["height"]) != (width, height) or result["ray_ao"] is not rt:
         raise RuntimeError(f"Unexpected extent or AO selection in {report}")
     expected = tuple(max(1, (value * scale + 50) // 100) for value in (width, height))
+    if fsr and quality != "custom":
+        expected = tuple(max(1, int(value / FSR_RATIOS[quality])) for value in (width, height))
     if (result["internal_width"], result["internal_height"]) != expected:
         raise RuntimeError(f"Expected {expected} scene resolution in {report}")
     resets = sum(result[key] for key in ("fsr_starts", "fsr_discontinuities", "fsr_timeouts", "fsr_color_resets"))
@@ -173,6 +179,7 @@ if __name__ == "__main__":
     parser.add_argument("--render-scale", type=int, default=100, choices=range(50,101),
                         metavar="50..100", help="Vulkan internal resolution in percent")
     parser.add_argument("--fsr", action="store_true")
+    parser.add_argument("--fsr-quality", choices=(*FSR_RATIOS, "custom"), default="custom")
     parser.add_argument("--frame-generation", action="store_true")
     parser.add_argument("--temporal-upscale", action="store_true",
                         help="Enable temporal reconstruction for reduced-resolution Vulkan modes")
@@ -180,6 +187,8 @@ if __name__ == "__main__":
                                                       "rt-second-bounce", "rt-gi-filter"),
                         default=("opengl", "vulkan", "rt"))
     args = parser.parse_args()
+    if args.fsr_quality != "custom" and not args.fsr:
+        parser.error("--fsr-quality requires --fsr")
     if args.frame_generation and not args.fsr:
         parser.error("--frame-generation requires --fsr")
     if args.fsr and (args.temporal_upscale or all(mode == "opengl" for mode in args.modes)):
@@ -193,6 +202,6 @@ if __name__ == "__main__":
     (root / "game.sha256").write_text(f"{digest}  {game}\n")
     for mode in args.modes:
         print(mode, flush=True)
-        replay(game, args.data.resolve(strict=True), root / mode, mode, *args.size, args.render_scale, args.temporal_upscale, args.fsr, args.frame_generation)
+        replay(game, args.data.resolve(strict=True), root / mode, mode, *args.size, args.render_scale, args.temporal_upscale, args.fsr, args.frame_generation, args.fsr_quality)
         if hashlib.sha256(game.read_bytes()).hexdigest() != digest:
             raise RuntimeError("Game changed during measurement")

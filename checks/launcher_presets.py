@@ -62,7 +62,7 @@ def check(args):
             raise RuntimeError(f"Launcher discovery did not finish. Found {list(buttons)}")
 
         for node in tree(app):
-            if node.get_role() in (Atspi.Role.CHECK_BOX, Atspi.Role.SPIN_BUTTON):
+            if node.get_role() in (Atspi.Role.CHECK_BOX, Atspi.Role.SPIN_BUTTON, Atspi.Role.COMBO_BOX):
                 for relation in node.get_relation_set():
                     if relation.get_relation_type() == Atspi.RelationType.LABELLED_BY:
                         buttons[relation.get_target(0).get_name()] = node
@@ -70,6 +70,7 @@ def check(args):
         diffuse = buttons["Filter indirect diffuse lighting"]
         temporal = buttons["Temporal upscaling"]
         fsr = buttons["FSR upscaling"]
+        quality = buttons["FSR quality:"]
         generation = buttons["FSR frame generation"]
         if not args.fsr_recovery:
             assert not any(map(sensitive, (temporal, fsr, generation)))
@@ -126,6 +127,7 @@ def check(args):
             enabled(True)
             recovered = save("recovered")
             assert recovered["fsr_upscale"] == recovered["fsr_frame_generation"] == "0"
+            assert not sensitive(quality)
             if features.get("fsr_upscale"):
                 click("FSR upscaling")
                 assert not sensitive(temporal)
@@ -140,6 +142,13 @@ def check(args):
                 scaled = save("fsr-scaled")
                 assert scaled["render_scale"] == "73" and scaled["fsr_upscale"] == "1"
                 assert int(scaled["fsr_frame_generation"]) == features["fsr_frame_generation"]
+                scale = buttons["Vulkan render scale (%):"]
+                assert scaled["fsr_quality"] == "custom" and sensitive(quality)
+                for index, mode in enumerate(("native", "quality", "balanced", "performance", "ultra_performance", "custom")):
+                    assert quality.select_child(index)
+                    time.sleep(.2)
+                    assert sensitive(scale) == (mode == "custom")
+                    assert save("quality-" + mode) == dict(scaled, fsr_quality=mode)
                 for preset in ("1 Original", "2 Enhanced", "3 Ray-Traced"):
                     if not sensitive(buttons[preset]):
                         continue
@@ -152,7 +161,6 @@ def check(args):
                         assert not node.get_state_set().contains(Atspi.StateType.CHECKED)
                     click("0 Restore saved")
                     assert save("restored-fsr") == scaled
-                scale = buttons["Vulkan render scale (%):"]
                 assert scale.set_current_value(100)
                 time.sleep(.25)
                 assert sensitive(fsr) and save("fsr-native") == dict(scaled, render_scale="100")

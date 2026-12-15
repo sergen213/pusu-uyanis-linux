@@ -1,5 +1,6 @@
 #include "settings.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
@@ -53,6 +54,8 @@ void validate(const Settings& s) {
     range(s.refresh_hz, 0, 65535, "refresh_hz");
     range(s.width, 320, 16384, "width");
     range(s.height, 200, 16384, "height");
+    if (std::ranges::find(fsr_modes, s.fsr_quality) == fsr_modes.end())
+        throw std::runtime_error("Unknown FSR quality: " + s.fsr_quality);
     range(s.render_scale, 50, 100, "render_scale");
     range(s.reference_fov, 45.0f, 130.0f, "reference_fov");
     range(s.mouse_sensitivity, -100.0f, 100.0f, "mouse_sensitivity");
@@ -104,6 +107,7 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "ray_contacts") s.ray_contacts = boolean();
     else if (key == "ray_area_lights") s.ray_area_lights = boolean();
     else if (key == "ray_ao_filter") s.ray_ao_filter = boolean();
+    else if (key == "fsr_quality") s.fsr_quality = value;
     else if (key == "fsr_upscale") s.fsr_upscale = boolean();
     else if (key == "fsr_frame_generation") s.fsr_frame_generation = boolean();
     else if (key == "temporal_upscale") s.temporal_upscale = boolean();
@@ -244,6 +248,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("ray_contacts", settings.ray_contacts);
     field("ray_area_lights", settings.ray_area_lights);
     field("ray_ao_filter", settings.ray_ao_filter);
+    field("fsr_quality", settings.fsr_quality);
     field("fsr_upscale", settings.fsr_upscale);
     field("fsr_frame_generation", settings.fsr_frame_generation);
     field("temporal_upscale", settings.temporal_upscale);

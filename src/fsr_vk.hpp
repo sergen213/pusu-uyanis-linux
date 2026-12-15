@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string_view>
 
 namespace pusu {
 class Fsr3Upscaler {
 public:
+    static VkExtent2D render_extent(VkExtent2D display, std::string_view quality);
     static bool supported(VkPhysicalDevice,const char** why);
     static bool frame_generation_supported(VkPhysicalDevice,VkFormat,const char** why);
     static void enable_features(VkPhysicalDevice,VkPhysicalDeviceFeatures&);

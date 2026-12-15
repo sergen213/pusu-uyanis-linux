@@ -1,15 +1,26 @@
 # AMD FSR 3.1.6 on Vulkan
 
-Choose **Vulkan** in the launcher, set **MSAA** to **0**, disable **Temporal upscaling** and enable **FSR upscaling**. Try **67%** for reduced rendering cost or **100%** for Native AA. Enable **FSR frame generation** separately for one intermediate image between eligible world frames. Both options default off. A GPU can support upscaling alone.
+Choose **Vulkan** in the launcher, set **MSAA** to **0**, disable **Temporal upscaling** and enable **FSR upscaling**. Choose **FSR quality**. Start with **Quality** for upscaling or **Native AA** for full-resolution anti-aliasing. Enable **FSR frame generation** separately for one intermediate image between eligible world frames. Both options default off. A GPU can support upscaling alone.
 
 ```ini
 renderer=vulkan
 msaa=0
-render_scale=67
+fsr_quality=quality
 temporal_upscale=0
 fsr_upscale=1
 fsr_frame_generation=1
 ```
+
+| FSR quality | settings.ini value | World at 3840 × 2160 output |
+|---|---|---|
+| Native AA | `native` | 3840 × 2160 |
+| Quality | `quality` | 2560 × 1440 |
+| Balanced | `balanced` | 2258 × 1270 |
+| Performance | `performance` | 1920 × 1080 |
+| Ultra Performance | `ultra_performance` | 1280 × 720 |
+| Custom | `custom` | 50–100% per dimension |
+
+The first five modes use AMD’s SDK resolution calculation at the current drawable size. The table shows calculated sizes. Custom is the default for existing settings files and preserves `render_scale`. Choosing another mode disables that percentage field while FSR is active. Switching back to Custom or turning off FSR restores the manual scale. HUD and menu resolution stay unchanged.
 
 ## Build
 
@@ -43,7 +54,7 @@ python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-pan
 python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-sdr --sdr --vsync
 python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-uhd --uhd
 python3 -B checks/fsr.py build-fsr "$ASSET_ROOT" /tmp/pusu-fsr-uhd-sdr --uhd --sdr --vsync
-python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-fsr-up --modes vulkan --render-scale 67 --fsr
+python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-fsr-up --modes vulkan --fsr --fsr-quality quality
 python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-fsr-rt --modes rt-gi-filter --render-scale 67 --fsr --frame-generation
 ```
 

@@ -87,7 +87,7 @@ Set `PUSU_MSI_ROOT` to the prefix of your libmsi/libgcab development files. The 
 
 ### Optional Vulkan upscaling
 
-Build with a SPIR-V capable Linux DXC and `-DPUSU_FSR3=ON` for [AMD FSR 3.1.6 and frame generation](docs/FSR.md). Select Vulkan, set MSAA to 0, turn off temporal upscaling and enable **FSR upscaling**. Try 67% render scale or 100% for Native AA. **FSR frame generation** is a separate setting. Both default off.
+Build with a SPIR-V capable Linux DXC and `-DPUSU_FSR3=ON` for [AMD FSR 3.1.6 and frame generation](docs/FSR.md). Select Vulkan, set MSAA to 0, turn off temporal upscaling and enable **FSR upscaling**. Choose **FSR quality** (Native AA, Quality, Balanced, Performance, Ultra Performance or Custom). Custom retains your manual render scale. **FSR frame generation** is a separate setting. Both default off.
 
 ## Documentation
 

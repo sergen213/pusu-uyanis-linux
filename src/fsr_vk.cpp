@@ -1,10 +1,13 @@
 #include "fsr_vk.hpp"
+#include "settings.hpp"
+#include <algorithm>
 #include <stdexcept>
 
 #ifndef PUSU_FSR3
 namespace pusu {
 namespace { constexpr auto unavailable="AMD FSR 3.1.6 disabled at build time (DXC required)"; }
 struct Fsr3Upscaler::Context {};
+VkExtent2D Fsr3Upscaler::render_extent(VkExtent2D,std::string_view){throw std::runtime_error(unavailable);}
 bool Fsr3Upscaler::supported(VkPhysicalDevice,const char** why) { if(why)*why=unavailable;return false; }
 bool Fsr3Upscaler::frame_generation_supported(VkPhysicalDevice p,VkFormat,const char** why) {return supported(p,why);}
 void Fsr3Upscaler::enable_features(VkPhysicalDevice,VkPhysicalDeviceFeatures&) {}
@@ -67,6 +70,13 @@ void publish(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                          0,1,&barrier,0,nullptr,0,nullptr);
 }
+}
+VkExtent2D Fsr3Upscaler::render_extent(VkExtent2D display,std::string_view quality) {
+    const auto mode=std::ranges::find(fsr_modes,quality)-fsr_modes.begin();
+    VkExtent2D size{};
+    check(ffxFsr3UpscalerGetRenderResolutionFromQualityMode(&size.width,&size.height,
+        display.width,display.height,static_cast<FfxApiUpscaleQualityMode>(mode)),"quality preset");
+    return {std::max(1u,size.width),std::max(1u,size.height)};
 }
 bool Fsr3Upscaler::supported(VkPhysicalDevice p,const char** why) {
     VkPhysicalDeviceFeatures f{};

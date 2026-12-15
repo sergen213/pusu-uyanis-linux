@@ -172,7 +172,9 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
     try {
         // Keep extent and projection tied to the drawable. Only the world viewport scales.
         const auto scaled=[&](unsigned n){return std::max(1u,(n*unsigned(settings.render_scale)+50u)/100u);};
-        const VkExtent2D world{scaled(size.width),scaled(size.height)};
+        const auto world=settings.fsr_upscale && settings.fsr_quality!="custom"
+            ? Fsr3Upscaler::render_extent(size,settings.fsr_quality)
+            : VkExtent2D{scaled(size.width),scaled(size.height)};
         make_target(*this,scene_target,world,VK_FORMAT_R16G16B16A16_SFLOAT,samples,true);
         if(settings.render_scale<100&&settings.temporal_upscale)
             make_target(*this,previous_scene,world,VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);

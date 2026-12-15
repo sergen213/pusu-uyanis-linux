@@ -1,9 +1,13 @@
 #pragma once
 
+#include <array>
 #include <filesystem>
 #include <string>
 
 namespace pusu {
+
+// First five entries follow AMD's FfxApiUpscaleQualityMode order.
+inline constexpr std::array fsr_modes{"native","quality","balanced","performance","ultra_performance","custom"};
 
 struct Settings {
     std::string renderer{"opengl"};
@@ -23,6 +27,7 @@ struct Settings {
     int render_scale{100}; // Percentage of each drawable dimension for the 3D scene.
     bool ray_shadows{true}, ray_reflections{true}, ray_ao{}, ray_gi{}, ray_gi_second_bounce{}, ray_gi_filter{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, hdr_tonemapping{true}, temporal_upscale{};
     bool fsr_upscale{}, fsr_frame_generation{};
+    std::string fsr_quality{"custom"}; // Existing profiles use render_scale.
     float exposure_ev{0.0f};
     // Explicit enhancement; original baked lighting is never a runtime sun.
     bool virtual_light_enabled{};

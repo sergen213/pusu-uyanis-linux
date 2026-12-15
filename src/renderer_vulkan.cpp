@@ -348,6 +348,7 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
     const bool targets=config.msaa!=settings.msaa||config.vsync!=settings.vsync||
         (rt_enabled&&(config.ray_ao&&config.ray_ao_filter)!=(settings.ray_ao&&settings.ray_ao_filter))||
         (config.render_scale<100&&config.temporal_upscale!=settings.temporal_upscale)||
+        (config.fsr_upscale&&config.fsr_quality!=settings.fsr_quality)||
         config.fsr_upscale!=settings.fsr_upscale||config.fsr_frame_generation!=settings.fsr_frame_generation||
         (config.fsr_upscale&&config.hdr_tonemapping!=settings.hdr_tonemapping)||
         config.render_scale!=settings.render_scale||

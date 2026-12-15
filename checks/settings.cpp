@@ -28,6 +28,7 @@ int main() {
     assert(missing.renderer == "opengl");
     assert(missing.render_scale == 100);
     assert(!missing.fsr_upscale && !missing.fsr_frame_generation);
+    assert(missing.fsr_quality=="custom");
     assert(!missing.restore_opening_dialogue);
     assert(!missing.buffer_use);
     auto expected = missing;
@@ -150,6 +151,14 @@ int main() {
         const auto saved = pusu::read_settings(file);
         assert(saved.fsr_upscale && saved.fsr_frame_generation == generate && saved.render_scale == scale);
     }
+    for (auto mode : pusu::fsr_modes) {
+        auto preset = expected;
+        preset.fsr_quality = mode;
+        pusu::write_settings(file, preset);
+        assert(pusu::read_settings(file).fsr_quality == mode);
+    }
+    { std::ofstream stream(file); stream << "fsr_quality=unknown\n"; }
+    rejects([&] { (void)pusu::read_settings(file); });
     // Keep the launcher able to display and clear stale combinations, but never save them.
     for (const auto& stale : {"renderer=opengl\nmsaa=0\nfsr_upscale=1\n",
                               "renderer=vulkan\nmsaa=0\nfsr_frame_generation=1\n",

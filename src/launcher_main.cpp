@@ -197,7 +197,7 @@ struct Launcher {
     GtkWidget *window{}, *grid{}, *status{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
     std::vector<pusu::DisplayInfo> displays;
     std::vector<pusu::DisplayMode> exclusive;
-    GtkWidget *fsr_upscale{}, *fsr_frame_generation{};
+    GtkWidget *fsr_upscale{}, *fsr_quality{}, *fsr_frame_generation{};
     GtkWidget *fov{}, *sensitivity{}, *msaa{}, *anisotropy{}, *gamma{}, *bloom{}, *ray{}, *render_scale{}, *temporal_upscale{};
     GtkWidget *ray_shadows{}, *ray_reflections{}, *ray_ao{}, *ray_gi{}, *ray_gi_second_bounce{}, *ray_gi_filter{}, *ray_contacts{}, *ray_area_lights{}, *ray_ao_filter{}, *hdr{}, *exposure{}, *light{};
     GtkWidget *azimuth{}, *elevation{}, *red{}, *green{}, *blue{}, *strength{};
@@ -306,6 +306,9 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.msaa = sample(ui.msaa, backend->msaa_values, "MSAA");
     settings.temporal_upscale = checked(ui.temporal_upscale);
     settings.fsr_upscale = checked(ui.fsr_upscale);
+    const auto* quality = gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui.fsr_quality));
+    if (!quality) throw std::runtime_error("Select an FSR quality mode.");
+    settings.fsr_quality = quality;
     settings.fsr_frame_generation = checked(ui.fsr_frame_generation);
     pusu::validate_fsr(settings);
     if (settings.fsr_upscale && !backend->fsr_upscale)
@@ -386,7 +389,7 @@ void update_backend(Launcher& ui) {
     }
     for (auto* widget : {ui.msaa, ui.anisotropy, ui.gamma, ui.bloom, ui.vsync})
         gtk_widget_set_sensitive(widget, available);
-    for (auto* widget : {ui.ray, ui.hdr, ui.light, ui.render_scale}) gtk_widget_set_sensitive(widget, vulkan);
+    for (auto* widget : {ui.ray, ui.hdr, ui.light}) gtk_widget_set_sensitive(widget, vulkan);
     gtk_widget_set_sensitive(ui.ray_shadows, vulkan && ray);
     gtk_widget_set_sensitive(ui.ray_reflections, vulkan && ray);
     gtk_widget_set_sensitive(ui.ray_ao, vulkan && ray &&
@@ -406,6 +409,9 @@ void update_backend(Launcher& ui) {
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao)) &&
         gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao_filter)));
     const bool fsr = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.fsr_upscale));
+    const auto* quality = gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui.fsr_quality));
+    gtk_widget_set_sensitive(ui.fsr_quality, vulkan && fsr && backend->fsr_upscale);
+    gtk_widget_set_sensitive(ui.render_scale, vulkan && (!fsr || (quality && std::string_view(quality) == "custom")));
     const bool generation = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.fsr_frame_generation));
     const bool temporal = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.temporal_upscale));
     const bool scaled = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(ui.render_scale)) < 100;
@@ -499,6 +505,7 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
         g_object_set_data(G_OBJECT(widget), "edited", nullptr);
     };
     number(ui.render_scale, settings.render_scale);
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.fsr_quality), settings.fsr_quality.c_str());
     number(ui.gamma, settings.gamma);
     number(ui.exposure, settings.exposure_ev);
     set(ui.temporal_upscale, settings.temporal_upscale);
@@ -801,9 +808,18 @@ int graphical_launcher(Launcher& ui) {
         "Use recent static surfaces during camera motion below 100% Vulkan render scale. Increases GPU memory use.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 9);
     ui.fsr_upscale = toggle(ui, 9, "FSR upscaling", ui.settings.fsr_upscale,
-        "Vulkan only. Use Native AA at 100% or upscale from 50–99%. Turn off MSAA and temporal upscaling first.");
+        "Vulkan only. Turn off MSAA and temporal upscaling first, then choose FSR quality.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 10);
-    ui.fsr_frame_generation = toggle(ui, 10, "FSR frame generation", ui.settings.fsr_frame_generation,
+    ui.fsr_quality = gtk_combo_box_text_new();
+    constexpr std::array labels{"Native AA", "Quality", "Balanced", "Performance", "Ultra Performance", "Custom"};
+    static_assert(labels.size() == pusu::fsr_modes.size());
+    for (std::size_t i = 0; i < labels.size(); ++i)
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.fsr_quality), pusu::fsr_modes[i], labels[i]);
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.fsr_quality), ui.settings.fsr_quality.c_str());
+    attach(ui, 10, "FSR quality:", ui.fsr_quality,
+        "Native AA uses full resolution. Custom uses the Vulkan render scale above. Other modes use AMD's preset ratios.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 11);
+    ui.fsr_frame_generation = toggle(ui, 11, "FSR frame generation", ui.settings.fsr_frame_generation,
         "Generate intermediate frames. Requires FSR upscaling or Native AA. Simulation rate stays unchanged.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 1);
     ui.display = gtk_combo_box_text_new();
@@ -888,6 +904,7 @@ int graphical_launcher(Launcher& ui) {
         update_backend(state);
     }), &ui);
     g_signal_connect(ui.renderer, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) { update_backend(*static_cast<Launcher*>(value)); }), &ui);
+    g_signal_connect(ui.fsr_quality, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) { update_backend(*static_cast<Launcher*>(value)); }), &ui);
     for (auto* widget : {ui.ray, ui.fsr_upscale, ui.fsr_frame_generation, ui.temporal_upscale, ui.ray_shadows, ui.ray_reflections, ui.ray_ao, ui.ray_gi, ui.ray_gi_second_bounce, ui.ray_gi_filter, ui.ray_contacts, ui.ray_area_lights, ui.ray_ao_filter, ui.hdr, ui.light, ui.vsync, ui.bloom})
         g_signal_connect(widget, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer value) {
             update_backend(*static_cast<Launcher*>(value));
