@@ -1769,11 +1769,46 @@ void game_save_check(Game& game) {
     require(game.level_name_=="surlar_1" && game.host_svar_value("beyaz_odaya_gecildi")==1);
     if(game.frame().fog.enabled)
         throw std::runtime_error("White-room checkpoint restored the earlier red fog");
+    // Use one known stream to detect a second decode between verification and publication.
+    game.media_.clear_game_sounds();
+    game.media_.stop_music();
+    game.media_.music("sound/music_1.ogg");
+    game.media_.pause_game(true);
+    const auto before_audio=game.media_.snapshot();
+    require(before_audio.sounds.size()==1);
     game.save_checkpoint("_clear_scene");
+    // Keep a valid envelope but make the saved position exceed the track duration.
+    auto invalid_audio=file_bytes(Game::checkpoint_path("_clear_scene")).substr(44);
+    std::ostringstream section(std::ios::binary);
+    SaveWriter section_writer{section};
+    write_media(section_writer,before_audio);
+    const auto start_audio=invalid_audio.rfind(section.view());
+    require(start_audio!=std::string::npos);
+    std::ostringstream invalid_seconds(std::ios::binary);
+    SaveWriter{invalid_seconds}.real(1e9);
+    invalid_audio.replace(start_audio+section.view().size()-8,8,invalid_seconds.view());
+    publish_payload(invalid_audio);
+    const auto live_generation=game.frame().generation;
+    bool audio_rejected=false;
+    try { game.load_checkpoint(save_path); }
+    catch(const std::runtime_error& error) {
+        audio_rejected=std::string_view(error.what())=="Saved stream seek is beyond audio";
+    }
+    require(audio_rejected && game.frame().generation==live_generation);
+    const auto still_live=game.media_.snapshot();
+    require(still_live.sounds.size()==1 && still_live.sounds[0].id==before_audio.sounds[0].id &&
+            still_live.sounds[0].seconds==before_audio.sounds[0].seconds);
+    game.media_.pause_game(false);
     game.host_fog_enabled(true);
     game.host_fog_range(50,900);
     game.host_fog_color({.9f,0,0,1});
+    extern unsigned restored_streams;
+    restored_streams=0;
     game.load_named_checkpoint("_clear_scene");
+    if(restored_streams!=1)
+        throw std::runtime_error("Expected one music stream preparation, got "+std::to_string(restored_streams));
+    const auto audio=game.media_.snapshot();
+    require(audio.sounds.size()==1 && audio.sounds[0].stream && audio.sounds[0].path=="sound/music_1.ogg");
     const auto live_fog=game.frame().fog;
     require(live_fog.enabled && live_fog.start==50 && live_fog.end==900 &&
             live_fog.color[0]==.9f);
@@ -1926,7 +1961,7 @@ void Game::write_save(std::ostream& output,SnapshotPurpose purpose) const {
     write_media(w,media);write_interface(w,interface_.snapshot());
 }
 
-void Game::read_save(std::istream& input) {
+MediaSnapshot Game::read_save(std::istream& input) {
     const auto start=input.tellg();input.seekg(0,std::ios::end);const auto end=input.tellg();input.seekg(start);
     if(start<0 || end<start || static_cast<std::uint64_t>(end-start)>save_limit)invalid_save("payload length");
     SaveReader r{input,static_cast<std::size_t>(end-start)};
@@ -2221,13 +2256,14 @@ void Game::read_save(std::istream& input) {
         if(variable.owns_string)variable.value=runtime_.allocate_string(variable.text);
         if(!variables_.emplace(identity(name),std::move(variable)).second)invalid_save("duplicate static variable");
     }
-    saved_media_=read_media(r);saved_interface_=read_interface(r);
-    media_.validate_state(*saved_media_);interface_.validate_state(*saved_interface_);
+    auto media=read_media(r);saved_interface_=read_interface(r);
+    interface_.validate_state(*saved_interface_);
     std::set<std::uint64_t> live_audio;
-    for(const auto& sound:saved_media_->sounds)live_audio.insert(sound.id);
+    for(const auto& sound:media.sounds)live_audio.insert(sound.id);
     for(const auto& sound:sounds_)for(auto id:sound.channels)
         if(!live_audio.contains(id))invalid_save("missing named audio channel");
     if(r.remaining!=0)invalid_save("trailing payload bytes");
+    return media;
 }
 
 void Game::save(const std::filesystem::path& destination) const {
@@ -2260,7 +2296,7 @@ void Game::swap_saved_state(Game& other) noexcept {
     sounds_.swap(other.sounds_);variables_.swap(other.variables_);language_.swap(other.language_);
     draws_.swap(other.draws_);particles_.swap(other.particles_);
     actor_events_.swap(other.actor_events_);swap(camera_,other.camera_);
-    swap(saved_media_,other.saved_media_);swap(saved_interface_,other.saved_interface_);
+    swap(saved_interface_,other.saved_interface_);
     swap(level_name_,other.level_name_);swap(time_,other.time_);swap(clock_,other.clock_);
     swap(bsp_path_,other.bsp_path_);
     swap(player_,other.player_);swap(camera_fov_,other.camera_fov_);
@@ -2312,7 +2348,7 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
         ~RuntimeMaskRestore() { if(!committed)materials.swap_runtime_masks(previous); }
     } runtime_masks{materials_,materials_.take_runtime_masks()};
     Game scratch(assets_,materials_,settings_,interface_,media_);
-    scratch.read_save(envelope);
+    const auto audio=scratch.read_save(envelope);
     scratch.load_language();
     register_hosts(scratch.runtime_);
     const auto program=[&](const std::string& name) {
@@ -2364,16 +2400,17 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     scratch.actors_.set_random_state(random_state);
     scratch.clear_membership();
     for(auto& e:scratch.entities_)scratch.refresh_membership(e);
+    auto prepared_audio=media_.prepare_restore(audio);
     // All bounded parsing and asset/script construction complete before live
     // aliases or gameplay state are touched. Reloaded hosts capture this Game.
     runtime_.swap_state(scratch.runtime_); // Quiescence is checked before any mutation.
     swap_saved_state(scratch);
     runtime_masks.committed=true;
-    media_.restore_state(*saved_media_);
+    media_.commit_restore(std::move(prepared_audio));
     interface_.restore_state(*saved_interface_);
     interface_.set_game_active(level_!=nullptr);
     if(menu_)interface_.show_menu();else interface_.hide_menu();
-    saved_media_.reset();saved_interface_.reset();
+    saved_interface_.reset();
     // 0042f3f0: restored scene -> loading .9 -> 004088b0/00406340.
     // The swaps retain the staged frame's borrowed storage; frame() uses the live generation.
     if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,.9f);

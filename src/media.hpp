@@ -54,9 +54,21 @@ public:
     void update(float seconds);
     void apply_settings();
     MediaSnapshot snapshot() const;
-    void validate_state(const MediaSnapshot&) const;
     void restore_state(const MediaSnapshot&);
 private:
+    friend class Game;
+    // The prepared channels borrow this mixer's asset cache. Only the loading
+    // transaction can hold them between validation and the world swap.
+    struct Prepared {
+        struct Sound;
+        std::vector<Sound> sounds;
+        int environment{};
+        Prepared();
+        Prepared(Prepared&&) noexcept;
+        ~Prepared();
+    };
+    Prepared prepare_restore(const MediaSnapshot&) const;
+    void commit_restore(Prepared);
     struct Impl; std::unique_ptr<Impl> impl_;
 };
 } // namespace pusu

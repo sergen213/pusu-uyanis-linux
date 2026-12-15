@@ -39,6 +39,8 @@ Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamep
 build/bin/check_interface "$ASSET_ROOT"
 ```
 
+The interface check saves a paused music stream and tests two loads. A checksum-valid save with a position beyond the end of the track must leave the scene generation, sound ID and cursor unchanged. The valid save must prepare the stream exactly once and restore playback. Only the check build counts stream preparations.
+
 An optional native install is:
 
 ```sh

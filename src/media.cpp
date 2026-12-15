@@ -33,6 +33,9 @@ extern "C" {
 #include <vector>
 
 namespace pusu {
+#ifdef PUSU_GAME_SAVE_CHECK
+unsigned restored_streams{};
+#endif
 namespace {
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 bool same(Vec3 a,Vec3 b)noexcept{return a.x==b.x&&a.y==b.y&&a.z==b.z;}
@@ -825,6 +828,17 @@ VideoTexture::~VideoTexture()=default;
 VideoFrame VideoTexture::frame()const noexcept{return impl_->movie.frame();}
 void VideoTexture::update_clock(std::uint32_t now){impl_->refresh(now);}
 
+struct Media::Prepared::Sound {
+    SoundState state;
+    int channel{-1};
+    const std::string* path{};
+    Mix_Chunk* chunk{};
+    std::unique_ptr<OggStream> stream;
+};
+Media::Prepared::Prepared() = default;
+Media::Prepared::Prepared(Prepared&&) noexcept = default;
+Media::Prepared::~Prepared() = default;
+
 struct Media::Impl {
     const AssetStore& assets;const Settings& settings;
     struct ChunkDeleter {void operator()(Mix_Chunk* p)const noexcept{Mix_FreeChunk(p);}};
@@ -927,16 +941,21 @@ struct Media::Impl {
             if(Mix_PlayChannel(index,&c.view,c.stream||state.loop?-1:0)<0)throw std::runtime_error(Mix_GetError());
         }catch(...){Mix_UnregisterAllEffects(index);stop_channel(index);throw;}
     }
-    struct PreparedSound {SoundState state;int channel{-1};const std::string* path{};Mix_Chunk* chunk{};std::unique_ptr<OggStream> stream;};
-    struct Prepared {std::vector<PreparedSound> sounds;};
     Prepared prepare(const MediaSnapshot& state){
         settings_check();environment_check(state.environment);
         if(state.sounds.size()>90)throw std::runtime_error("Save has more than 90 sound channels");
-        Prepared result;result.sounds.reserve(state.sounds.size());
+        Prepared result;result.environment=state.environment;result.sounds.reserve(state.sounds.size());
         for(const auto& sound:state.sounds){sound_check(sound);const auto range=pool(sound.category,sound.owner);
             for(const auto& earlier:result.sounds){if(earlier.state.id==sound.id)throw std::runtime_error("Duplicate saved sound identity");const auto other=pool(earlier.state.category,earlier.state.owner);if(sound.owner&&earlier.state.owner==sound.owner&&range.first<=other.second&&other.first<=range.second)throw std::runtime_error("Duplicate saved sound owner in overlapping categories");if(sound.stream&&earlier.state.stream&&PathEqual{}(sound.path,earlier.state.path))throw std::runtime_error("Save duplicates a non-overlapping streaming source");}
-            PreparedSound prepared;prepared.state=sound;
-            if(sound.stream){const auto loaded=stream_data(sound.path);prepared.path=&loaded->first;prepared.stream=std::make_unique<OggStream>(loaded->second,sound.loop,sound.seconds);}
+            Prepared::Sound prepared;prepared.state=sound;
+            if(sound.stream){
+                const auto loaded=stream_data(sound.path);
+                prepared.path=&loaded->first;
+                prepared.stream=std::make_unique<OggStream>(loaded->second,sound.loop,sound.seconds);
+#ifdef PUSU_GAME_SAVE_CHECK
+                ++restored_streams;
+#endif
+            }
             else{const auto loaded=chunk(sound.path);prepared.path=&loaded->first;prepared.chunk=loaded->second.get();if(sound.seconds>=static_cast<double>(prepared.chunk->alen)/4/44100||std::llround(sound.seconds*44100)>=prepared.chunk->alen/4)throw std::runtime_error("Saved sound seek is beyond PCM samples");}
             result.sounds.push_back(std::move(prepared));
         }
@@ -996,9 +1015,11 @@ MediaSnapshot Media::snapshot()const{const auto& s=*impl_;MediaSnapshot state;st
     for(int i=0;i<90;++i){const auto& c=s.channels[i];if(!s.playing(i))continue;SoundState sound;sound.id=c.id;sound.path=*c.path;sound.volume=c.volume;sound.loop=c.loop;sound.spatial=c.spatial;sound.stream=static_cast<bool>(c.stream);sound.position=c.position;sound.category=c.category;sound.min_distance=c.minimum;sound.seconds=s.seconds(c);sound.owner=c.owner;const auto duration=s.duration(c);if(sound.seconds>=duration){if(!sound.loop)continue;sound.seconds=std::fmod(sound.seconds,duration);}state.sounds.push_back(std::move(sound));}
     return state;
 }
-void Media::validate_state(const MediaSnapshot& state)const{auto prepared=impl_->prepare(state);(void)prepared;}
-void Media::restore_state(const MediaSnapshot& state){auto& s=*impl_;auto prepared=s.prepare(state);
-    stop_music();for(int i=0;i<90;++i){s.stop_channel(i);s.channels[i].owner=0;}s.environment=state.environment;
+Media::Prepared Media::prepare_restore(const MediaSnapshot& state)const{return impl_->prepare(state);}
+void Media::restore_state(const MediaSnapshot& state){commit_restore(prepare_restore(state));}
+void Media::commit_restore(Prepared prepared){
+    auto& s=*impl_;
+    stop_music();for(int i=0;i<90;++i){s.stop_channel(i);s.channels[i].owner=0;}s.environment=prepared.environment;
     for(auto& sound:prepared.sounds){s.start(sound.channel,sound.state,sound.path,sound.chunk,std::move(sound.stream));s.next_id=std::max(s.next_id,sound.state.id+1);}
     if(s.pause_applied)for(int i=0;i<90;++i)if(s.channels[i].id){if((i==1)!=s.game_paused)Mix_Pause(i);else Mix_Resume(i);}
     apply_settings();

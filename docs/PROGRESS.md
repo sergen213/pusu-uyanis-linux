@@ -24,7 +24,9 @@ A checkpoint could report the expected music position while playing samples from
 
 On the imported `sound/music_1.ogg`, a separate decoder comparison matched uninterrupted stereo PCM and cursor positions in 185 single-buffer trials and 194 trials split into four mixer-sized buffers. These trials overlap. [Run the regression](DEVELOPMENT.md#audio-regression-with-imported-data) with your own import.
 
-The trade-off is load time proportional to the saved position. Preparing a stream 299 seconds into the track took a median of about 107–108 ms in two sets of five warm trials. Validation and restoration each prepare the stream. These timings exclude other checkpoint work and do not establish original FMOD behavior.
+The trade-off is load time proportional to the saved position. Preparing a stream 299 seconds into the track took a median of about 107–108 ms in two sets of five warm trials. These timings exclude other checkpoint work and do not establish original FMOD behavior.
+
+Checkpoint loading used to decode the same stream twice. The mixer now takes ownership of the stream prepared during validation. An independent test observed one decoder open for a valid save and an exact match at the saved cursor. A checkpoint with a valid checksum and an out-of-range music position failed before the scene changed. The current music kept playing.
 
 ## Open findings
 

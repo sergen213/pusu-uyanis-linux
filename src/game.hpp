@@ -223,7 +223,6 @@ private:
     std::vector<RenderObject> draws_;
     std::vector<RenderParticle> particles_;
     RenderCamera camera_;
-    std::optional<MediaSnapshot> saved_media_;
     std::optional<InterfaceSnapshot> saved_interface_;
     std::string level_name_,bsp_path_;
     std::string retry_checkpoint_; // Session state survives staged level swaps.
@@ -283,7 +282,7 @@ private:
     static std::filesystem::path checkpoint_path(std::string_view name);
     void load_named_checkpoint(const std::string& name);
     void write_save(std::ostream&, SnapshotPurpose) const;
-    void read_save(std::istream&);
+    MediaSnapshot read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;
     friend void game_save_check(Game&);
     Matrix attachment_world(std::uint32_t handle, std::string_view attachment);
