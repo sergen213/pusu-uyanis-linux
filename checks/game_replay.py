@@ -48,6 +48,11 @@ def verify_finale(result):
     for cue, i in zip(state["audio"], (0, 0, 1, 3)):
         if not ticks[i] <= cue["first_tick"] < ticks[i+1]:
             raise RuntimeError(f"audio started outside its scene: {cue}")
+    # bitis_demosu_2013 schedules son_animason_basla at +2 s, then
+    # animasyonu_baslat at +3 s and buhar at +4 s from that callback.
+    offset = state["audio"][-1]["first_tick"] - ticks[3]
+    if not 5000 <= offset < 6000:
+        raise RuntimeError(f"final sound first observed at {offset} ms, expected 5000 <= offset < 6000")
     if len(result["evidence"]) != 1:
         raise RuntimeError("missing credits capture")
     image = Path(result["evidence"][0]).read_bytes()
@@ -56,7 +61,7 @@ def verify_finale(result):
             or struct.unpack_from(">II", image, 16) != (result["width"], result["height"])):
         raise RuntimeError("incomplete or incorrectly sized credits PNG")
     print(json.dumps(dict(scene_ticks=ticks, credits_scroll=state["credits_scroll"],
-                          final_sound_offset_ms=state["audio"][-1]["first_tick"] - ticks[3],
+                          final_sound_offset_ms=offset,
                           final_sound_furthest_seconds=state["audio"][-1]["furthest_seconds"])))
 
 

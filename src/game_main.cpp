@@ -561,6 +561,12 @@ struct SelfTest {
         for (const auto& cue : cues)
             if (error.empty() && (!cue.id || cue.furthest<=cue.first))
                 error="No observed mixer progress for "+std::string(cue.path);
+        if (finale && error.empty()) {
+            // son_animason_basla (+2 s) schedules the sound (+3 s) before buhar (+4 s).
+            const auto offset=cues.back().tick-entries[3];
+            if(offset<5000 || offset>=6000)
+                error="Final sound outside scripted window at "+std::to_string(offset)+" ms";
+        }
         std::ostringstream json;
         json << R"({"id":)" << json_string(finale?"chapter_14_credits":"new_game_walk_pause") << R"(,"engine_commit":)" << json_string(PUSU_REVISION)
              << R"(,"renderer":)" << json_string(renderer) << R"(,"hardware":{"gpu":)" << json_string(device)
@@ -650,9 +656,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
     };
     bool prepared{};
+    Uint64 previous{};
     struct LoadingContext {
         Window& window; RendererDispatch& renderer; pusu::Interface& interface;
         pusu::Settings& settings; pusu::MaterialLibrary& materials; bool& prepared; pusu::Game& game;
+        Uint64& previous;
         pusu::Game::LoadingPresenter present{};
         Uint32 last_service_tick{};
         void service_window() {
@@ -663,7 +671,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             }
         }
         ~LoadingContext() { game.set_loading_presenter(nullptr, nullptr); }
-    } loading{window, renderer, interface, settings, materials, prepared, game};
+    } loading{window, renderer, interface, settings, materials, prepared, game, previous};
     loading.present = +[](void* context, std::string_view shader, float progress) {
         auto& state = *static_cast<LoadingContext*>(context);
         // Synchronous loading still owns the native window. Service WM/display
@@ -687,6 +695,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         state.renderer.resize(width, height);
         state.renderer.render_loading(draws);
         state.renderer.present();
+        // First-render callbacks start after loading. Don't charge them the
+        // preceding synchronous load on the next simulation update.
+        if (progress==1.f) state.previous=SDL_GetPerformanceCounter();
         state.prepared = false;
     };
     game.set_loading_presenter(&loading, loading.present,
@@ -721,7 +732,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     bool relative{}, closing{}, focused{true}, minimized{};
     std::uint64_t interface_revision{};
     pusu::OriginalGraphicsOptions graphics_options;
-    auto previous = SDL_GetPerformanceCounter();
+    previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
     while (!closing && !game.wants_quit()) {
