@@ -168,7 +168,7 @@ The check also compares 4,096 stereo frames from a restored stream with uninterr
 
 The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. By default the engine logs the missing request and keeps the original silence.
 
-Enable **Restore missing opening dialogue** in the launcher or set `restore_opening_dialogue=1` in settings.ini before starting a new game. If the requested file is absent, the opening cue alone uses the supplied `sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg`. The original volume and timing remain in effect. Existing checkpoints retain their saved audio paths. No recording is bundled or changed.
+Enable **Restore missing opening dialogue** in the launcher or set `restore_opening_dialogue=1` in settings.ini before starting a new game. If the requested file is absent, the opening cue alone uses the supplied `sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg`. The original volume and timing remain in effect, so the 6.52-second recording overlaps Fatih’s reply after about four seconds. Existing checkpoints retain their saved audio paths. No recording is bundled or changed.
 
 For the tested import, replace `--opening-audio` with `--restored-dialogue` in the replay check below when using this option. It requires the additional voice channel to advance between the taxi and Fatih cues.
 

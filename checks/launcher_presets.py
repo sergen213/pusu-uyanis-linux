@@ -165,17 +165,22 @@ def check(args):
         click("0 Restore saved")
         assert profile.read_text() == config
         restored = save("restored")
+        assert restored["restore_opening_dialogue"] == "0"
+        click("Restore missing opening dialogue")
         for line in config.splitlines():
             k, value = line.split("=")
             assert restored[k] == value, (k, restored[k])
         click("1 Original")
         original = save("original")
+        assert original["restore_opening_dialogue"] == "1"
+        click("Restore missing opening dialogue")
         assert original["temporal_upscale"] == "0" and not sensitive(temporal)
         assert original["renderer"] == "opengl" and original["anisotropy"] == "1"
         assert all(original[k] == "0" for k in ("msaa", "bloom", "ray_tracing", "ray_gi_second_bounce", "ray_gi_filter",
                                                 "hdr_tonemapping", "virtual_light_enabled"))
         click("2 Enhanced")
         enhanced = save("enhanced")
+        assert enhanced["restore_opening_dialogue"] == "0"
         assert enhanced["temporal_upscale"] == "0" and not sensitive(temporal)
         best = backends.get("vulkan", backends["opengl"])
         assert enhanced["renderer"] == best["name"] and enhanced["ray_tracing"] == "0"
