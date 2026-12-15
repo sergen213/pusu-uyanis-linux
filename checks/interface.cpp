@@ -79,11 +79,13 @@ void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
     enter("6");
     collect("obj_c4_bomb","c4_alindi");
     enter("9");
-    const auto use_door=[&] {
+    const auto switch_center=[&] {
         const auto& triggers=game.level_->triggers;
         const auto door=std::ranges::find(triggers,"tunnel_door_01_open_1",&Trigger::name);
         assert(door!=triggers.end());
-        game.host_set_position(game.player_,(door->bounds.minimum+door->bounds.maximum)*.5f);
+        return (door->bounds.minimum+door->bounds.maximum)*.5f;
+    }();
+    const auto use_door=[&] {
         GameInput key{};key.use=true;
         game.update(.05f,key);
         game.update(.05f,{});
@@ -108,14 +110,64 @@ void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
         wait_control(delay);
         assert(game.game_tick_-spoken>=delay*1000 && game.game_tick_-spoken<=delay*1000+17);
     };
+    const auto open_door=[&](bool denied_first) {
+        const auto door=std::ranges::find(game.entities_,"obj_tunnel_door_01_in",&Game::Entity::name);
+        assert(door!=game.entities_.end() && door->model.has_bounds);
+        const auto& bounds=door->model.bounds;
+        const auto center=transform_point(door->orientation,(bounds.minimum+bounds.maximum)*.5f);
+        game.host_set_position(game.player_,{center.x,switch_center.y,switch_center.z});
+        for(int i=0;i<50;++i)advance(); // Settle on the tunnel floor.
+        assert(game.controlled_player());
+        const auto start=game.controlled_player()->position;
+        const auto hull=game.controlled_player()->hull;
+        const auto passage=[&] {
+            return game.trace_motion(start,{0,-1,0},145,hull,game.player_,0x200,7,false,game.player_,true);
+        };
+        const auto walk=[&] {
+            // The authored starting heading is diagonal to the tunnel.
+            GameInput input{};
+            input.backward_down=input.right_down=true;
+            for(int i=0;i<60;++i){
+                game.media_.update(1.f/60);
+                game.update(1.f/60,input);
+            }
+            for(int i=0;i<15;++i)advance();
+            assert(game.controlled_player());
+            return game.controlled_player()->position;
+        };
+        const auto closed=passage();
+        assert(closed.hit && closed.mesh=="obj_tunnel_door_01_ring");
+        const auto stopped=walk();
+        assert(stopped.y<start.y && stopped.y>center.y && std::abs(stopped.y-closed.position.y)<.1f);
+        use_door();
+        wait_for("giris_onaylandi");
+        assert(game.host_svar_value("tunel_kapisi_acidi")==1 && !game.host_svar_value("durum_tunnel"));
+        wait_for("tunel_kapi_acilma");
+        assert(game.host_svar_value("durum_tunnel")==1);
+        const auto lock=std::ranges::find(game.entities_,"tunel_kapi_elektronik_kilit",&Game::Entity::name);
+        assert(lock!=game.entities_.end());
+        assert(std::ranges::any_of(lock->model.parts,[](const auto& part){
+            return part.shader=="3te_objects/obj_electronic_lock_01_green";
+        }));
+        const auto anim=std::ranges::find(game.keyframe_playbacks_,"anm_tunnel_door_01_1",&Game::KeyframePlayback::name);
+        assert(anim!=game.keyframe_playbacks_.end() && anim->active && anim->targets.size()==4);
+        wait_control(8);
+        assert(!passage().hit);
+        const auto crossed=walk();
+        assert(crossed.y+hull.maximum.y<center.y && std::abs(crossed.x-start.x)<.1f);
+        assert(heard("demek_kart_burayi_aciyormus")==!denied_first);
+        assert(heard("iste_kapi_acildi")==denied_first);
+    };
     const auto before_card=temporary/"before-card.psv";
     game.save(before_card);
+    game.host_set_position(game.player_,switch_center);
     use_door();
     wait_for("giris_reddedildi");
     assert(game.host_svar_value("kapiyi_denedi")==1 && !game.host_svar_value("tunel_kapisi_acidi"));
     wait_for("kapi_kart_olmadan_acilmaz");
     wait_control(3);
     take_card(1);
+    open_door(true);
     game.load(before_card);
     take_card(4);
     game.save_checkpoint("_card");
@@ -124,13 +176,7 @@ void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
     game.load_checkpoint(Game::checkpoint_path("_card"));
     game.update(0,{}); // Fresh checkpoint dispatch resets the movement deadline.
     assert(game.host_inventory_contains("anahtar"));
-    use_door();
-    wait_for("giris_onaylandi");
-    assert(game.host_svar_value("tunel_kapisi_acidi")==1 && !game.host_svar_value("durum_tunnel"));
-    wait_for("tunel_kapi_acilma");
-    assert(game.host_svar_value("durum_tunnel")==1);
-    wait_control(8);
-    assert(heard("demek_kart_burayi_aciyormus") && !heard("iste_kapi_acildi"));
+    open_door(false);
 }
 } // namespace pusu
 
