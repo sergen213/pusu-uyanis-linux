@@ -37,6 +37,7 @@
 !/checks/menu_viewport.py
 !/checks/game_replay.py
 !/checks/ray_ao.py
+!/checks/camera_return.py
 !/checks/ao_filter.py
 !/checks/launcher_presets.py
 !/checks/ray_areas.py

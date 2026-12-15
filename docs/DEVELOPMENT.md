@@ -191,6 +191,28 @@ Use a fresh profile on an isolated display with imported data. Start a new game 
 
 The screenshot action uses the current keyboard or mouse binding. Multiple presses before a drawable frame share a single capture. Auto-repeat, menu input and live shortcuts during an automated replay must not request screenshots. The imported-data `check_interface` test exercises binding lookup, release and repeat handling.
 
+### Compare returning camera views
+
+Run on an isolated display with a 1024×768 drawable, a Ninja build,
+Pillow, the Khronos validation layer and imported data. Use a new output
+directory. Pass `--no-rt` for raster-only devices.
+
+```sh
+python3 checks/camera_return.py build "$ASSET_ROOT" /var/tmp/pusu-camera-run
+```
+
+The test compiles a private driver that holds Harabe at the 120th gameplay
+frame and moves the camera sideways and back. It renders three 11-frame
+sweeps on each backend. The odd cycle puts repeated views on both Vulkan
+frame slots. The test requires five distinct views per mode and identical
+RGB pixels every time a view returns. It also checks the scene tick across
+backends, validation logs and a visible difference between raster and
+ray-query output. Each run keeps PNGs, settings, logs and a hash summary.
+
+This isolates repeatability with a frozen world, no HUD and no temporal
+upscaling. Synchronous readback changes frame scheduling. A pass does
+not rule out flicker during live simulation or physical presentation.
+
 ## Opening replay
 
 With imported assets and a working display, run the opening replay from the repository root. Use a new report path each time. The test creates a private profile beside it and leaves the screenshot, checkpoint, cache and JSON on disk. After walking and resuming, the replay pauses again, opens Oyun Yükle with L and presses Enter. It requires a new scene generation, a changed player position and a return to gameplay with the HUD visible. The verifier checks the private checkpoint length and SHA-256 digest. Keep the test window focused. The opening plays in real time and the test times out after 300 seconds at a loop boundary.
