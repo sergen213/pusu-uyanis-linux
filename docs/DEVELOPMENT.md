@@ -166,7 +166,11 @@ Named 3D sources now use their authored minimum distance before the mixer starts
 
 The check also compares 4,096 stereo frames from a restored stream with uninterrupted decoding of the same imported track. It covers an exact save position, a fractional seek, Ogg page boundaries and short initial buffers. At 44.1 kHz a stored playback time of 13,312 / 44,100 seconds must restore frame 13,312. A request a quarter frame later must start at 13,313.
 
-The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. The engine logs the missing request and does not substitute a different recording.
+The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. By default the engine logs the missing request and keeps the original silence.
+
+Enable **Restore missing opening dialogue** in the launcher or set `restore_opening_dialogue=1` in settings.ini before starting a new game. If the requested file is absent, the opening cue alone uses the supplied `sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg`. The original volume and timing remain in effect. Existing checkpoints retain their saved audio paths. No recording is bundled or changed.
+
+For the tested import, replace `--opening-audio` with `--restored-dialogue` in the replay check below when using this option. It requires the additional voice channel to advance between the taxi and Fatih cues.
 
 ## Input and display
 

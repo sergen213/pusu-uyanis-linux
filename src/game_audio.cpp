@@ -109,6 +109,13 @@ void Game::create_sound_sources(std::string_view name) {
             if (--depth == 0) {
                 //00437500 prefixes sound\\ verbatim; streamed0043ec50 stores only its path.
                 source->path = "sound/" + source->path;
+                // The disc installs this recording one directory below the opening cue's path.
+                constexpr auto alternate = "sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg";
+                if (settings_.restore_opening_dialogue && audio_name_equal(name, "surlar_1") &&
+                    audio_name_equal(source->name, "ilk_mafya_konusmasi") &&
+                    audio_name_equal(source->path, "sound/dialog/indoor_small/mafya-GAIN_04.ogg") &&
+                    !assets_.contains(source->path) && assets_.contains(alternate))
+                    source->path = alternate;
                 if (!source->spatial) {
                     //00429280 applies the authored position/distance setters only to 3D sources.
                     source->position = {};

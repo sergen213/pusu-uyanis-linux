@@ -356,12 +356,12 @@ struct SelfTest {
         std::uint32_t tick{};
         double first{}, furthest{};
     };
-    std::array<Cue,4> cues{{
+    std::vector<Cue> cues{
         {"sound/demo/ilk_animasyon_nato.ogg"},
         {"sound/demo/ilk_animasyon_taksi.ogg"},
         {"sound/dialog/fatih/fatih-GAIN_01.ogg"},
         {"sound/music_1.ogg"}
-    }};
+    };
     void observe_audio(const pusu::Media& media, std::uint32_t tick) {
         for (const auto& sound : media.snapshot().sounds) {
             for (auto& cue : cues) {
@@ -419,8 +419,8 @@ struct SelfTest {
 
     void start_finale() {
         finale=true;
-        cues={{{"sound/demo/fatihin_yakalanisi.ogg"},{"sound/demo/fatihin_sorgulanmasi.ogg"},
-               {"sound/demo/beyaz_odaya_gecis.ogg"},{"sound/demo/bitis_demosu.ogg"}}};
+        cues={{"sound/demo/fatihin_yakalanisi.ogg"},{"sound/demo/fatihin_sorgulanmasi.ogg"},
+               {"sound/demo/beyaz_odaya_gecis.ogg"},{"sound/demo/bitis_demosu.ogg"}};
     }
     std::string_view finale_action(const pusu::Game& game) {
         if(game.level_name()!=route[2])return {};
@@ -1038,6 +1038,11 @@ int main(int argc, char** argv) {
         test.msaa=settings.msaa;
         {
             pusu::AssetStore assets(request.data);
+            if (test.file && !test.finale && settings.restore_opening_dialogue) {
+                constexpr auto authored = "sound/dialog/indoor_small/mafya-GAIN_04.ogg";
+                constexpr auto corrected = "sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg";
+                test.cues.insert(test.cues.begin()+2, SelfTest::Cue{assets.contains(authored) ? authored : corrected});
+            }
             if (!test.file && !request.chapter.empty()) isolate_chapter(request.chapter);
             pusu::MaterialLibrary materials(assets);
             Window window(settings, false);

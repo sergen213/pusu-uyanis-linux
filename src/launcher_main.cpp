@@ -201,7 +201,7 @@ struct Launcher {
     GtkWidget *fov{}, *sensitivity{}, *msaa{}, *anisotropy{}, *gamma{}, *bloom{}, *ray{}, *render_scale{}, *temporal_upscale{};
     GtkWidget *ray_shadows{}, *ray_reflections{}, *ray_ao{}, *ray_gi{}, *ray_gi_second_bounce{}, *ray_gi_filter{}, *ray_contacts{}, *ray_area_lights{}, *ray_ao_filter{}, *hdr{}, *exposure{}, *light{};
     GtkWidget *azimuth{}, *elevation{}, *red{}, *green{}, *blue{}, *strength{};
-    GtkWidget *master{}, *sfx{}, *music{}, *save{}, *play{};
+    GtkWidget *master{}, *sfx{}, *music{}, *restore_dialogue{}, *save{}, *play{};
     GtkWidget *check_update{}, *install_update{}, *update_status{}, *update_progress{};
     GtkWidget *original{}, *enhanced{}, *traced{}, *restore{};
     int pending_msaa{}, pending_anisotropy{};
@@ -300,6 +300,7 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.mouse_sensitivity = static_cast<float>(value(ui.sensitivity));
     settings.master_volume = static_cast<float>(value(ui.master));
     settings.sfx_volume = static_cast<float>(value(ui.sfx));
+    settings.restore_opening_dialogue = checked(ui.restore_dialogue);
     settings.music_volume = static_cast<float>(value(ui.music));
     settings.msaa = sample(ui.msaa, backend->msaa_values, "MSAA");
     settings.temporal_upscale = checked(ui.temporal_upscale);
@@ -768,6 +769,8 @@ int graphical_launcher(Launcher& ui) {
     ui.master = number(ui, 23, "Master v_olume:", 0, 1, .01, 2, ui.settings.master_volume, "Overall native audio volume, 0 silent to 1 full volume.");
     ui.sfx = number(ui, 24, "Sound _effects volume:", 0, 1, .01, 2, ui.settings.sfx_volume, "Sound effects and dialogue volume, 0 to 1.");
     ui.music = number(ui, 25, "M_usic volume:", 0, 1, .01, 2, ui.settings.music_volume, "Music volume, 0 to 1.");
+    ui.restore_dialogue = toggle(ui, 26, "Restore missing opening dialogue", ui.settings.restore_opening_dialogue,
+        "Use the matching Turkish recording in the bot directory when the opening script's path is missing.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 14);
     ui.ray_ao = toggle(ui, 14, "Ray-traced ambient occlusion", ui.settings.ray_ao,
         "Use Vulkan ray queries to shade nearby occluded surfaces. Independent of the enhanced directional light.");

@@ -117,6 +117,7 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "virtual_light_strength") s.virtual_light_strength = number<float>(value, key);
     else if (key == "master_volume") s.master_volume = number<float>(value, key);
     else if (key == "sfx_volume") s.sfx_volume = number<float>(value, key);
+    else if (key == "restore_opening_dialogue") s.restore_opening_dialogue = boolean();
     else if (key == "music_volume") s.music_volume = number<float>(value, key);
     else throw std::runtime_error("Unknown setting '" + std::string(key) + "'");
 }
@@ -249,6 +250,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("virtual_light_azimuth", settings.virtual_light_azimuth); field("virtual_light_elevation", settings.virtual_light_elevation);
     field("virtual_light_red", settings.virtual_light_red); field("virtual_light_green", settings.virtual_light_green);
     field("virtual_light_blue", settings.virtual_light_blue); field("virtual_light_strength", settings.virtual_light_strength);
+    field("restore_opening_dialogue", settings.restore_opening_dialogue);
     field("master_volume", settings.master_volume); field("sfx_volume", settings.sfx_volume); field("music_volume", settings.music_volume);
     std::string temporary;
     Descriptor output(-1);

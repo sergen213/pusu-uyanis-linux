@@ -8,9 +8,11 @@ import statistics
 import struct
 
 
-def verify_opening_audio(cues):
+def verify_opening_audio(cues, restored_dialogue=False):
     paths = ["sound/demo/ilk_animasyon_nato.ogg", "sound/demo/ilk_animasyon_taksi.ogg",
              "sound/dialog/fatih/fatih-GAIN_01.ogg", "sound/music_1.ogg"]
+    if restored_dialogue:
+        paths.insert(2, "sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg")
     verify_audio(cues, paths)
 
 
@@ -70,7 +72,7 @@ def verify_finale(result):
 
 
 def verify(directory, renderer, rays, require_audio=False, require_ao=False, require_gpu=False, require_gi=False, require_contacts=False,
-           require_restore=False, require_collision=False, finale=False):
+           require_restore=False, require_collision=False, finale=False, restored_dialogue=False):
     log = (directory / "game.log").read_text(errors="replace")
     if renderer == "vulkan":
         if 'Inserted device layer "VK_LAYER_KHRONOS_validation"' not in log:
@@ -89,7 +91,7 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
         if required and (renderer != "vulkan" or not rays or result.get(name) is not True):
             raise RuntimeError(f"expected Vulkan {name}")
     if finale:
-        if require_audio or require_gpu or require_restore or require_collision:
+        if require_audio or restored_dialogue or require_gpu or require_restore or require_collision:
             raise RuntimeError("opening-only assertions cannot be combined with the finale")
         return verify_finale(result)
     state = result["observed"]
@@ -134,8 +136,8 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
             value = state.get(key)
             if type(value) is not int or not 1000 <= value < duration:
                 raise RuntimeError(f"missed opening pause {key}={value}")
-    if require_audio or "audio" in state:
-        verify_opening_audio(state.get("audio", []))
+    if require_audio or restored_dialogue or "audio" in state:
+        verify_opening_audio(state.get("audio", []), restored_dialogue)
     verify_capture(result)
     frames = sorted(result["frame_ms"])
     if sum(frames) < 2999.99 or not all(math.isfinite(t) and t > 0 for t in frames):
@@ -168,9 +170,10 @@ if __name__ == "__main__":
     parser.add_argument("--gi", action="store_true", help="Require single-bounce indirect diffuse")
     parser.add_argument("--contacts", action="store_true", help="Require ray-traced contact shadows")
     parser.add_argument("--gpu-time", action="store_true", help="Require measured Vulkan GPU timestamps")
+    parser.add_argument("--restored-dialogue", action="store_true", help="Require all opening cues including the corrected Turkish line")
     parser.add_argument("--opening-audio", action="store_true", help="Require mixer cursor evidence in the report")
     parser.add_argument("--restore", action="store_true", help="Require actual opening checkpoint reload")
     parser.add_argument("--collision", action="store_true", help="Require a blocked player sweep against door 04")
     parser.add_argument("--finale", action="store_true", help="Verify chapter 14 movement, audio and scrolling credits")
     args = parser.parse_args()
-    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision, args.finale)
+    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision, args.finale, args.restored_dialogue)

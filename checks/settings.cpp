@@ -28,7 +28,9 @@ int main() {
     assert(missing.renderer == "opengl");
     assert(missing.render_scale == 100);
     assert(!missing.fsr_upscale && !missing.fsr_frame_generation);
+    assert(!missing.restore_opening_dialogue);
     auto expected = missing;
+    expected.restore_opening_dialogue = true;
     expected.renderer = "vulkan";
     expected.width = 1920; expected.height = 1080;
     expected.render_scale = 67;
@@ -54,6 +56,7 @@ int main() {
     expected.virtual_light_blue = .75f; expected.virtual_light_strength = 7.625f;
     pusu::write_settings(file, expected);
     const auto actual = pusu::read_settings(file);
+    assert(actual.restore_opening_dialogue);
     assert(actual.renderer == expected.renderer && actual.width == expected.width && actual.height == expected.height);
     assert(actual.display_index == 1 && actual.refresh_hz == 144 && !actual.gamepad);
     assert(actual.fullscreen == expected.fullscreen && actual.vsync == expected.vsync);

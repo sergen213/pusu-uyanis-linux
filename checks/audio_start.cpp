@@ -161,6 +161,14 @@ int main(int argc, char** argv) try {
     game.host_named_sound("ilk_fatih_konusmasi",3);
     check_pause(media,"sound/dialog/fatih/fatih-GAIN_01.ogg",false);
     game.host_stop_sound("ilk_fatih_konusmasi");
+    game.host_named_sound("ilk_mafya_konusmasi",3);
+    if(!media.snapshot().sounds.empty())throw std::runtime_error("Original cue unexpectedly resolved");
+    game.sounds_.clear();
+    settings.restore_opening_dialogue=true;
+    game.create_sound_sources("surlar_1");
+    game.host_named_sound("ilk_mafya_konusmasi",3);
+    check_pause(media,"sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg",false);
+    game.host_stop_sound("ilk_mafya_konusmasi");
     game.host_music("music_1.ogg");
     check_pause(media,"sound/music_1.ogg",true);
     game.host_stop_music();
