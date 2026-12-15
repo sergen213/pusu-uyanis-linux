@@ -14,6 +14,8 @@ The original game media stays on the player's machine. These results describe se
 
 The [opening replay](DEVELOPMENT.md#opening-replay) exercises New Game, movement, pause, resume and the first checkpoint. The [render matrix](../checks/render_matrix.py) also checks Vulkan validation output and records rendered and generated presentations separately.
 
+Public checkpoints display the red Turkish save confirmation for five seconds using the original notification font. The imported-data interface check exercises a scripted save, a private transition save, a failed file rename and the exact expiry boundary. The message stays visible at 5000 ms and disappears at 5001 ms. Loading a checkpoint clears the outgoing messages.
+
 The FSR-enabled and disabled configurations passed 12 CTests each. The separate imported-data checks covered the interface, first-frame sound gains and mixer output. The Harabe camera test measured mean absolute RGB error against the independently rendered halfway view. With internal HDR, the generated frame scored 0.743 against 3.928 and 3.976 for the adjacent frames. The opaque HUD marker matched exactly. [Test commands and SDR measurements](FSR.md#reproduction) are available.
 
 On [`5cfc392`](https://github.com/sergen213/pusu-uyanis-linux/commit/5cfc392afa40e9bd95b460b5a242a8d07d305b66), the Vulkan replay used 686×515 internal resolution and 1024×768 output with filtered two-bounce indirect lighting and FSR frame generation. It recorded 570 upscales, 574 native and 560 generated presentation requests across the run. Checkpoint restoration returned zero position error. No Vulkan synchronization validation errors were reported. Counts include the intro and do not measure FPS.

@@ -127,7 +127,15 @@ void Interface::text(std::string_view name,std::string_view value,Vec2 pos,std::
     const float left=pos.x;for(unsigned char c:value){if(c=='\n'){pos.x=left;pos.y+=font->height*scale.y;continue;}const auto& g=font->glyphs[c];if(g.width>0){quads_.push_back({{pos.x,pos.y,g.width*scale.x,g.height*scale.y-(legacy_bottom_inclusive?1.0f:0.0f)},{g.u,g.v,g.source_width,g.source_height},color,font->shader});quads_.back().font_atlas=true;}pos.x=std::trunc(pos.x+g.width*scale.x+font->spacing);}
 }
 void Interface::console_warning(std::string_view line,std::uint32_t) {
-    console_lines_.push_back({std::string(line),std::nullopt});
+    console_lines_.push_back({std::string(line),std::nullopt,30000,{1,1,0,1}});
+}
+void Interface::checkpoint_saved() {
+    // 0042d327–31 passes five seconds and the red color tag at 004767a0.
+    console_lines_.push_back({"Oyun kaydedildi...",std::nullopt,5000,{1,0,0,1}});
+}
+void Interface::clear_console() {
+    console_lines_.clear();
+    console_pending_count_=0;
 }
 void Interface::set_drawable_size(unsigned width,unsigned height) {
     if(width&&height){drawable_width_=width;drawable_height_=height;}
@@ -144,7 +152,7 @@ void Interface::rebuild_console(std::uint32_t tick) {
         if(!font)throw std::runtime_error("Unknown original UI font notification_font");
         float y=0;
         for(auto line=console_lines_.begin();line!=console_lines_.end();){
-            if(line->first_render_tick&&static_cast<std::uint32_t>(tick-*line->first_render_tick)>30000u){line=console_lines_.erase(line);continue;}
+            if(line->first_render_tick&&static_cast<std::uint32_t>(tick-*line->first_render_tick)>line->duration_ms){line=console_lines_.erase(line);continue;}
             if(y<=drawable_height_){
                 float x=5;
                 for(unsigned char c:line->text){
@@ -152,7 +160,7 @@ void Interface::rebuild_console(std::uint32_t tick) {
                     if(x-5>drawable_width_)break;
                     const auto& g=font->glyphs[c];
                     // 004423d2 subtracts one from the bottom, not the row advance or UV.
-                    if(g.width>0){quads_.push_back({{x,y,g.width,g.height-1},{g.u,g.v,g.source_width,g.source_height},{1,1,0,1},font->shader});quads_.back().font_atlas=true;quads_.back().full_viewport=true;quads_.back().drawable_pixel_coordinates=true;}
+                    if(g.width>0){quads_.push_back({{x,y,g.width,g.height-1},{g.u,g.v,g.source_width,g.source_height},line->color,font->shader});quads_.back().font_atlas=true;quads_.back().full_viewport=true;quads_.back().drawable_pixel_coordinates=true;}
                     x=std::trunc(x+g.width+font->spacing);
                 }
             }

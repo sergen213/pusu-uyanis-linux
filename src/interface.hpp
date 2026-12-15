@@ -40,6 +40,8 @@ public:
     void set_media(Media& value);
     // Plain CP1254 WARNING line; the native console applies severity-two styling.
     void console_warning(std::string_view line,std::uint32_t tick);
+    void checkpoint_saved();
+    void clear_console();
     void set_drawable_size(unsigned width,unsigned height);
     void console_presented(std::uint32_t tick);
     // Mouse coordinates already mapped by the window owner into authored 1024x768.
@@ -101,7 +103,12 @@ private:
         std::string name,shader,font,text;InterfaceRect rect;std::array<float,4> color{1,1,1,1};bool visible{true};
         std::array<Edge,4> edges{{{10,false,0},{100,false,0},{100,false,3},{10,false,3}}};
     };
-    struct ConsoleLine { std::string text; std::optional<std::uint32_t> first_render_tick; };
+    struct ConsoleLine {
+        std::string text;
+        std::optional<std::uint32_t> first_render_tick;
+        std::uint32_t duration_ms;
+        std::array<float,4> color;
+    };
     const AssetStore& assets_; Settings& settings_; const MaterialLibrary& materials_;
     std::unordered_map<std::string,Font> fonts_;
     std::unordered_map<std::string,Page> pages_;

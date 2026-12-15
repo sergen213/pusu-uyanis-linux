@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -1252,6 +1253,15 @@ void game_save_check(Game& game) {
     // Real pickup queues medikit_taken BEFORE _on_taken and deletes itself AFTER.
     game.trace_scene(pickup_start,pickup_center,game.player_,0,2,true);
     require(!game.entities_[pickup_handle-1].alive && std::filesystem::is_regular_file(checkpoint_pathname));
+    const auto save_glyphs=[&] {
+        HudState hud;hud.game_tick=game.game_tick_;
+        game.interface_.update(0,hud);
+        return std::ranges::count_if(game.interface_.draw_data(),[](const auto& q){
+            return q.drawable_pixel_coordinates && q.font_atlas && q.color==std::array<float,4>{1,0,0,1};
+        });
+    };
+    if(save_glyphs()!=std::ssize(std::string_view("Oyun kaydedildi...")))
+        throw std::runtime_error("Missing public checkpoint confirmation");
     require(game.runtime_.stack_size()==stack_size);
     close_matrix(game.actors_.find(game.player_)->orientation,game.entity(game.player_).orientation);
     require(game.host_position(game.player_).x==later_position.x &&
@@ -1661,7 +1671,15 @@ void game_save_check(Game& game) {
     // Verify retry through the same deferred checkpoint path used by the script.
     std::filesystem::rename(checkpoint_pathname,mixed_checkpoint);
     game.load_checkpoint(mixed_checkpoint);
+    const auto blocked_save=Game::checkpoint_path("blocked_save");
+    require(std::filesystem::create_directory(blocked_save));
+    bool publish_failed=false;
+    try { game.save_checkpoint("blocked_save"); }
+    catch(const std::system_error& error) { publish_failed=error.code()==std::errc::is_a_directory; }
+    require(publish_failed && game.retry_checkpoint_=="surlar_1_0" && save_glyphs()==0);
+    require(std::filesystem::remove(blocked_save));
     game.save_checkpoint("_retry_test");
+    require(save_glyphs()==0);
     game.load_checkpoint(Game::checkpoint_path("_retry_test"));
     require(game.retry_checkpoint_=="surlar_1_0");
     GameInput retry;
@@ -2406,6 +2424,7 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     runtime_.swap_state(scratch.runtime_); // Quiescence is checked before any mutation.
     swap_saved_state(scratch);
     runtime_masks.committed=true;
+    if(purpose==SnapshotPurpose::checkpoint)interface_.clear_console(); // 0042f989
     media_.commit_restore(std::move(prepared_audio));
     interface_.restore_state(*saved_interface_);
     interface_.set_game_active(level_!=nullptr);
@@ -2422,7 +2441,10 @@ void Game::save_checkpoint(std::string_view name) {
     // 0042d340 ->0042b490 completes before the next script instruction.
     save(checkpoint_path(name),SnapshotPurpose::checkpoint);
     // 0042b4ae and 0042f4c5 exclude private transition saves on both paths.
-    if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
+    if(!name.empty()&&name.front()!='_') {
+        retry_checkpoint_=name;
+        interface_.checkpoint_saved();
+    }
 }
 void Game::save_player_stats() {
     std::ostringstream output(std::ios::binary);actors_.save_player_stats(output,player_);

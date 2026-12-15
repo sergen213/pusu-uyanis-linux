@@ -551,6 +551,27 @@ int main(int argc,char** argv) {
         console.hide_menu();console.show_hud(false);console.console_warning("A",0);console.console_presented(0);
         frame.game_tick=40000;console.update(0,frame);assert(console_count(console)==1); // Enqueue/present without a build cannot stamp.
     }
+    {
+        pusu::Settings settings;pusu::Interface ui(assets,settings,materials);pusu::HudState frame{};
+        ui.hide_menu();ui.show_hud(false);
+        ui.checkpoint_saved();ui.console_warning("A",0);
+        frame.game_tick=7000;ui.update(0,frame);ui.console_presented(frame.game_tick);
+        frame.game_tick+=5000;ui.update(0,frame);
+        constexpr std::string_view message="Oyun kaydedildi...";
+        assert(console_count(ui)==message.size()+1);
+        float x=5;
+        for(std::size_t i=0;i<message.size();++i){
+            const auto& q=ui.draw_data()[i];const auto& glyph=glyphs[message[i]];
+            assert(q.drawable_pixel_coordinates && q.font_atlas && q.shader==font_shader);
+            assert((q.color==std::array<float,4>{1,0,0,1}) && q.rect.x==x && q.rect.y==0);
+            assert(q.uv.x==glyph.x/atlas_width && q.uv.y==glyph.y/atlas_height && q.rect.height==font_height-1);
+            x=std::trunc(x+glyph.width+font_spacing);
+        }
+        check_glyph(ui.draw_data()[message.size()],'A',5,22);
+        ++frame.game_tick;ui.update(0,frame);
+        assert(console_count(ui)==1);check_glyph(ui.draw_data()[0],'A',5,0);
+        ui.clear_console();ui.update(0,frame);assert(console_count(ui)==0);
+    }
     for(const std::uint32_t first_tick:{0u,static_cast<std::uint32_t>(-100)}){
         pusu::Settings console_settings;pusu::Interface console(assets,console_settings,materials);pusu::HudState frame{};
         console.hide_menu();console.show_hud(false);console.console_warning("A",first_tick);

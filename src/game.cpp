@@ -519,6 +519,7 @@ void Game::load_level(std::string_view name,bool) {
         loading_shader_=level_name+"_"+std::to_string(actors_.random_word()%20);
         if(loading_presenter_) loading_presenter_(loading_context_,loading_shader_,0);
     }
+    interface_.clear_console(); // 0042f0bb clears the outgoing scene's notifications.
     media_.clear_game_sounds();release_position_bindings();
     for(auto& [unused,value]:variables_) if(value.owns_string) runtime_.release_string(value.value);
     variables_.clear();runtime_.clear_callables();runtime_.reset_stack();
