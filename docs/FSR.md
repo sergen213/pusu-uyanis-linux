@@ -57,3 +57,9 @@ The retail Harabe probe replays the same pan twice, rendering an actual halfway 
 | 3840×2160 | 2573×1447 | SDR, VSync | 5.353 | 0.440 | 5.371 | 4.184 | 0 |
 
 All four runs checked first-frame, camera-cut and loading resets with no reported Vulkan validation errors. The first two 4K HDR runs matched byte for byte. A third differed by one blue-channel value at one pixel in the generated frame. Its neighboring rendered frames matched exactly. HDR refers to the internal lighting pipeline. The 4K tests used a headless compositor. Physical display cadence, input latency, fast disocclusions throughout the campaign and non-AMD GPU behavior remain unverified.
+
+### Ray-traced interpolation
+
+Add `--rt` to either UHD probe command above to enable ray tracing, AO, contact shadows, area lights and filtered two-bounce diffuse lighting. The test reads the packed AO and GI data from the rendered midpoint. It requires valid surface IDs, finite nonzero depth, accumulated history and nonzero indirect lighting. Negative depth identifies animated materials excluded from temporal color reuse.
+
+At 3840×2160 the generated frame scored 0.426 against a blend error of 3.969 in HDR and 0.511 against 4.212 in SDR with VSync. Both had zero opaque overlay error. In both probes, 3,477,458 of 3,557,203 receiver pixels retained history. This verifies the combined path in one Harabe pan. It does not establish each lighting effect's individual contribution.

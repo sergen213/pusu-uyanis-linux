@@ -36,6 +36,31 @@ PROBE = r"""
                 vk->scene_size(input_width,input_height);
                 if(input_width!=(width*67+50)/100 || input_height!=(height*67+50)/100)
                     throw std::runtime_error("Unexpected FSR render extent");
+                if(config.ray_tracing && name=="midpoint") {
+                    std::vector<float> guide(std::size_t(input_width)*input_height*4);
+                    vk->readback_ao(guide);
+                    std::size_t receivers{}, accumulated{}, diffuse{}, animated{};
+                    // Decode the joint AO age and diffuse RGB packed by ray_query.glsl.
+                    for(std::size_t i=0;i<guide.size();i+=4) {
+                        for(auto j:{0,2,3}) {
+                            float v=guide[i+j];
+                            if(!(v>=0 && v<16777216 && v==std::floor(v)))
+                                throw std::runtime_error("Invalid FSR ray guide");
+                        }
+                        if(!std::isfinite(guide[i+1]))throw std::runtime_error("Invalid FSR ray depth");
+                        if(guide[i+3]==0)continue;
+                        // material.frag negates depth for animated surfaces that cannot lend color.
+                        animated+=guide[i+1]<0;
+                        if(unsigned(guide[i+3])%65536==0 || guide[i+1]==0)
+                            throw std::runtime_error("Invalid FSR ray receiver");
+                        ++receivers;
+                        auto age=(unsigned(guide[i])%65536)/2048;
+                        if(age<1||age>24)throw std::runtime_error("Invalid FSR ray history age");
+                        accumulated+=age>1;
+                        diffuse+=std::max({guide[i],guide[i+2],guide[i+3]})>=65536;
+                    }
+                    std::cout<<"FSR ray guide "<<receivers<<" "<<accumulated<<" "<<diffuse<<" "<<animated<<"\n";
+                }
                 if(generated)vk->readback_generated(pixels,pitch);
                 else vk->readback(pixels,pitch);
                 auto path=std::filesystem::path(std::getenv("TMPDIR"))/(name+".rgba");
@@ -125,14 +150,18 @@ if __name__ == "__main__":
         parser.add_argument(key, type=Path)
     parser.add_argument("--sdr", action="store_true")
     parser.add_argument("--vsync", action="store_true")
+    parser.add_argument("--rt", action="store_true", help="Enable ray queries and filtered two-bounce GI")
     parser.add_argument("--uhd", action="store_true", help="Require a 3840x2160 drawable")
     args = parser.parse_args()
     width, height = (3840, 2160) if args.uhd else (1024, 768)
     out = args.output.resolve()
     out.mkdir(mode=0o700, parents=True)
     settings = out / "settings.ini"
+    rays = "".join(f"{key}={int(args.rt)}\n" for key in (
+        "ray_tracing", "ray_ao", "ray_gi", "ray_contacts", "ray_gi_second_bounce",
+        "ray_gi_filter", "ray_area_lights", "ray_ao_filter"))
     settings.write_text(f"renderer=vulkan\nwidth={width}\nheight={height}\nvsync={int(args.vsync)}\nmsaa=0\n"
-                        f"ray_tracing=0\nbloom=0\nhdr_tonemapping={int(not args.sdr)}\n")
+                        f"{rays}bloom=0\nhdr_tonemapping={int(not args.sdr)}\n")
     env = dict(os.environ, TMPDIR=str(out), HOME=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
                XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", VK_LOADER_DEBUG="layer",
                VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation", VK_LAYER_VALIDATE_SYNC="1")
@@ -145,4 +174,12 @@ if __name__ == "__main__":
     if ('Inserted device layer "VK_LAYER_KHRONOS_validation"' not in text
             or any(error in text for error in ("Validation Error", "SYNC-HAZARD", "VUID-"))):
         raise RuntimeError(f"Missing or failed Vulkan validation in {log}")
-    (out / "report.json").write_text(json.dumps(compare(out, width, height), indent=2) + "\n")
+    result = compare(out, width, height)
+    if args.rt:
+        line, = (s for s in text.splitlines() if s.startswith("FSR ray guide "))
+        receivers, accumulated, diffuse, animated = map(int, line.split()[3:])
+        if min(receivers, accumulated, diffuse) <= 0:
+            raise RuntimeError(f"Missing ray receivers, history or indirect lighting: {line}")
+        result["ray_guide"] = dict(receivers=receivers, accumulated=accumulated, diffuse=diffuse,
+                                   animated=animated)
+    (out / "report.json").write_text(json.dumps(result, indent=2) + "\n")
