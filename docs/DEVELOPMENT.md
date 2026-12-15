@@ -33,7 +33,7 @@ Use Ninja for checkout paths containing `:`: CMake's Unix Makefiles generator em
 
 The optional prefix-copy block currently names `libmsi-1.0.so.0.0.0` and `libgcab-1.0.so.0.3.0` under the prefix's `lib/`; other layouts/versioned filenames are not validated here. The commands above describe the source configuration, not a guarantee of a clean-clone build on every distribution.
 
-Executables are produced in `build/bin/`. CTest registers nine checks. `build/bin/check_interface` is also built, but is not registered with CTest and requires an original asset root:
+Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamepad test with SDL2 2.0.14 or newer. `build/bin/check_interface` is also built, but is not registered with CTest and requires an original asset root:
 
 ```sh
 build/bin/check_interface "$ASSET_ROOT"
@@ -99,3 +99,47 @@ SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy build/bin/check_audio_start "$ASSET_
 Named 3D sources now use their authored minimum distance before the mixer starts. This test checks the initial and settled gain of a sample and a stream. It also checks both output channels during playback, pause and resume for Fatih's opening line and streamed music. Dummy audio measures the final mixer buffer. Physical speaker output and retail FMOD parity are unverified.
 
 The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. The engine logs the missing request and does not substitute a different recording.
+
+## Input and display
+
+### Checkpoint retry
+
+After the death animation finishes, release Return or keypad Enter to reload the last ordinary checkpoint saved or loaded this session. Escape opens the menu. Continue resumes the current scene when a level is already active.
+
+### Display and input options
+
+The launcher uses SDL3 3.2 or newer when available to list displays and fullscreen modes. Configure with `-DPUSU_SDL3_DISPLAYS=OFF` for a build with only automatic placement, windowed and borderless controls. The game retains its SDL2 video, audio and image dependencies.
+
+In settings, `display_index=-1` selects automatic placement. Explicit indices start at zero. With `fullscreen=1`, `refresh_hz=0` uses the desktop. A positive rate requests an advertised fullscreen width, height and integer Hz combination. Desktop compositors control actual presentation. Select borderless if a saved mode becomes unavailable. Choosing a new resolution in the original game menu clears the rate request.
+
+`gamepad=1` enables the first mapped controller. Move with the left stick or D-pad and look with the right stick. A jumps, B crouches and X interacts. Hold the left shoulder to walk. Release the right shoulder to switch slots. Use the left trigger for aim, the right trigger for fire and Y for reload. Start sends Escape on release. In menus, use D-pad Up and Down to move, Left and Right to change a selection, A to activate and B to go back. A pauses or resumes the credits. B cancels keyboard rebinding. Menu actions take effect on release. Set `gamepad=0` to disable this input. Automated replays ignore controllers.
+
+For a live loading cancellation check, run on an isolated graphical session with original assets. The check expects the interrupted self-test to fail and verifies that pending capture files are removed.
+
+```sh
+python3 checks/load_cancel.py build/bin/pusu-game "$ASSET_ROOT" opengl
+python3 checks/load_cancel.py build/bin/pusu-game "$ASSET_ROOT" vulkan
+```
+
+## Opening replay
+
+With imported assets and a working display, run the opening replay from the repository root. Use a new report path each time. The test creates a private profile beside it and leaves the screenshot, checkpoint, cache and JSON on disk. After walking and resuming, the replay pauses again, opens Oyun Yükle with L and presses Enter. It requires a new scene generation, a changed player position and a return to gameplay with the HUD visible. The verifier checks the private checkpoint length and SHA-256 digest. Keep the test window focused. The opening plays in real time and the test times out after 300 seconds at a loop boundary.
+
+```sh
+out=$(mktemp -d)
+build/bin/pusu-game --data "$ASSET_ROOT" --renderer opengl --self-test "$out/report.json" >"$out/game.log" 2>&1 &&
+    python3 checks/game_replay.py "$out" opengl --opening-audio --restore --collision
+```
+
+For Vulkan, use a settings file with `ray_tracing=0` for raster or `ray_tracing=1` for hardware ray queries. This example checks raster with synchronization validation. For RT, change the value to 1 and add `--rt` to the verifier.
+
+```sh
+out=$(mktemp -d)
+printf 'ray_tracing=0\n' >"$out/test.ini"
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 VK_LOADER_DEBUG=layer \
+    build/bin/pusu-game --data "$ASSET_ROOT" --settings "$out/test.ini" --renderer vulkan \
+    --self-test "$out/report.json" >"$out/game.log" 2>&1 &&
+    python3 checks/game_replay.py "$out" vulkan --opening-audio --restore --collision
+```
+
+The replay checks four audio cursors, camera and player movement, the first blocked door sweep, pause, resume and checkpoint reload. [Results and limits](PROGRESS.md) describe what the replay covers.

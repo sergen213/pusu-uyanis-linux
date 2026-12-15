@@ -58,6 +58,18 @@ build/bin/pusu-game --capabilities
 
 `--settings FILE` selects a settings file. Default data is `$XDG_DATA_HOME/pusu/data` (`~/.local/share/pusu/data`); default settings are `$XDG_CONFIG_HOME/pusu/settings.ini` (`~/.config/pusu/settings.ini`). XDG directory values must be absolute.
 
+### Keyboard menus and chapter testing
+
+Use **N** for New Game, **C** for Continue and **L** for Load. The first arrow key establishes focus. Up and Down select controls, Left and Right change list selections, Enter activates and Escape goes back. New Game confirmation defaults to No.
+
+To test Harabe in a separate profile, run the following command.
+
+```sh
+build/bin/pusu-game --data "$ASSET_ROOT" --chapter 2 --renderer opengl
+```
+
+Choose 1 through 14 or a native level ID. Chapter starts read your settings and print the temporary profile directory used for saves, settings changes and caches. Launch without `--chapter` for normal progression. See [current test results and remaining gaps](docs/PROGRESS.md).
+
 ## Build from source
 
 Install the dependencies listed in [Development](docs/DEVELOPMENT.md#build-requirements) (CMake 3.20+, Ninja, a C++20 compiler, GTK 3, SDL2, FFmpeg, GLEW, Vulkan, libarchive, libcurl 7.85+, json-c, libsquish, libmsi and libgcab, among others). Then:
