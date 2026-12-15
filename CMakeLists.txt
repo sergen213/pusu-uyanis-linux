@@ -231,7 +231,8 @@ if(BUILD_TESTING)
         target_compile_options(check_interface PRIVATE -UNDEBUG)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             # Private imported-data check. Only the probe calls the game audio hosts directly.
-            add_executable(check_audio_start checks/audio_start.cpp)
+            add_executable(check_audio_start checks/audio_start.cpp src/media.cpp)
+            target_compile_definitions(check_audio_start PRIVATE PUSU_AUDIO_CHECK)
             target_link_libraries(check_audio_start PRIVATE pusu_runtime)
             target_compile_options(check_audio_start PRIVATE -fno-access-control)
             target_link_options(check_audio_start PRIVATE

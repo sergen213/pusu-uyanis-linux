@@ -18,6 +18,14 @@ The FSR-enabled and disabled configurations passed 12 CTests each. The separate 
 
 On [`5cfc392`](https://github.com/sergen213/pusu-uyanis-linux/commit/5cfc392afa40e9bd95b460b5a242a8d07d305b66), the Vulkan replay used 686×515 internal resolution and 1024×768 output with filtered two-bounce indirect lighting and FSR frame generation. It recorded 570 upscales, 574 native and 560 generated presentation requests across the run. Checkpoint restoration returned zero position error. No Vulkan synchronization validation errors were reported. Counts include the intro and do not measure FPS.
 
+### Checkpoint audio
+
+A checkpoint could report the expected music position while playing samples from another Ogg page. The native decoder now discards the prefix before publishing a restored stream and prepares the existing audio buffer before playback. The save format is unchanged.
+
+On the imported `sound/music_1.ogg`, a separate decoder comparison matched uninterrupted stereo PCM and cursor positions in 185 single-buffer trials and 194 trials split into four mixer-sized buffers. These trials overlap. [Run the regression](DEVELOPMENT.md#audio-regression-with-imported-data) with your own import.
+
+The trade-off is load time proportional to the saved position. Preparing a stream 299 seconds into the track took a median of about 107–108 ms in two sets of five warm trials. Validation and restoration each prepare the stream. These timings exclude other checkpoint work and do not establish original FMOD behavior.
+
 ## Open findings
 
 - The first hallway stop depends on the saved phase of door 04. Swapping only its 1005 and 1021 ms phases exchanged the two measured stopping distances, 72.172729 and 72.377563 game units. This identifies the native cause. Retail timing still needs a matching trace.

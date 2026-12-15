@@ -98,6 +98,8 @@ SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy build/bin/check_audio_start "$ASSET_
 
 Named 3D sources now use their authored minimum distance before the mixer starts. This test checks the initial and settled gain of a sample and a stream. It also checks both output channels during playback, pause and resume for Fatih's opening line and streamed music. Dummy audio measures the final mixer buffer. Physical speaker output and retail FMOD parity are unverified.
 
+The check also compares 4,096 stereo frames from a restored stream with uninterrupted decoding of the same imported track. It covers an exact save position, a fractional seek, Ogg page boundaries and short initial buffers. At 44.1 kHz a stored playback time of 13,312 / 44,100 seconds must restore frame 13,312. A request a quarter frame later must start at 13,313.
+
 The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. The engine logs the missing request and does not substitute a different recording.
 
 ## Input and display

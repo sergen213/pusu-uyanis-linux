@@ -63,7 +63,7 @@ public:
     OggStream(const AssetStore& assets, std::string_view path, bool loop)
         : OggStream(std::make_shared<const std::vector<std::uint8_t>>(assets.bytes(path)), loop) {}
 
-    OggStream(std::shared_ptr<const std::vector<std::uint8_t>> encoded, bool loop)
+    OggStream(std::shared_ptr<const std::vector<std::uint8_t>> encoded, bool loop, double start = 0)
         : source_(std::move(encoded)), loop_(loop),
           pcm_(ring_frames * channels), positions_(ring_frames),
           converted_(conversion_frames * channels) {
@@ -113,7 +113,17 @@ public:
         source_.packet = av_packet_alloc();
         source_.frame = av_frame_alloc();
         if (!source_.packet || !source_.frame) throw std::bad_alloc();
+        // Seeking inside an Ogg page can give the right timestamp but the
+        // wrong PCM. Decode the prefix once before publishing a restored stream.
+        if (!std::isfinite(start) || start < 0 || start >= duration_)
+            throw std::runtime_error("Saved stream seek is beyond audio");
+        // Compare in seconds so a saved frame / rate rounds back to that frame.
+        discard_before_ = static_cast<std::int64_t>(start * rate);
+        if (static_cast<double>(discard_before_) / rate < start) ++discard_before_;
+        playhead_.store(discard_before_, std::memory_order_relaxed);
+        require_seek_tail_ = discard_before_ != 0;
         prime();
+        require_seek_tail_ = false;
         if (written_.load(std::memory_order_relaxed) == 0)
             throw std::runtime_error("OGG stream has no decodable PCM samples");
     }
@@ -156,7 +166,7 @@ public:
                     throw std::runtime_error("Cannot loop OGG stream without decoded audio");
                 // A restored tail is followed by a genuine seek to the full
                 // original stream; never loop only the restored suffix.
-                reset_decoder(0);
+                rewind_decoder();
                 continue;
             }
             const int received = avcodec_receive_frame(source_.codec, source_.frame);
@@ -185,24 +195,6 @@ public:
             av_packet_unref(source_.packet);
         }
         publish_pending();
-    }
-
-    // Parent stages seek before publication, or halts/detaches the callback,
-    // and suspends update() for this operation.
-    // The target is rounded up to the first real output sample not before it.
-    void seek(double seconds) {
-        if (!std::isfinite(seconds) || seconds < 0 || seconds > duration_)
-            throw std::runtime_error("OGG seek is outside authored audio duration");
-        const auto target = static_cast<std::int64_t>(std::ceil(seconds * rate));
-        reset_decoder(target);
-        read_.store(0, std::memory_order_relaxed);
-        written_.store(0, std::memory_order_relaxed);
-        playhead_.store(static_cast<std::uint64_t>(target), std::memory_order_relaxed);
-        producer_done_.store(false, std::memory_order_relaxed);
-        require_seek_tail_ = seconds < duration_;
-        try { prime(); }
-        catch (...) { require_seek_tail_ = false; throw; }
-        require_seek_tail_ = false;
     }
 
     double seconds() const noexcept {
@@ -432,14 +424,9 @@ private:
         retain_output(frames);
     }
 
-    void reset_decoder(std::int64_t target) {
-        const auto* stream = source_.format->streams[stream_];
-        const auto relative = av_rescale_q_rnd(target, output_time_base(), stream->time_base, AV_ROUND_DOWN);
-        if ((origin_ > 0 && relative > std::numeric_limits<std::int64_t>::max() - origin_) ||
-            (origin_ < 0 && relative < std::numeric_limits<std::int64_t>::min() - origin_))
-            throw std::runtime_error("OGG seek timestamp is out of range");
-        check(av_seek_frame(source_.format, stream_, origin_ + relative, AVSEEK_FLAG_BACKWARD),
-              "Seeking original OGG audio stream");
+    void rewind_decoder() {
+        check(av_seek_frame(source_.format, stream_, origin_, AVSEEK_FLAG_BACKWARD),
+              "Rewinding original OGG audio stream");
         avcodec_flush_buffers(source_.codec);
         av_packet_unref(source_.packet);
         av_frame_unref(source_.frame);
@@ -447,18 +434,18 @@ private:
             swr_close(source_.swr);
             check(swr_init(source_.swr), "Resetting OGG resampler after seek");
         }
-        discard_before_ = target;
+        discard_before_ = 0;
         pending_frames_ = pending_offset_ = 0;
         next_sample_ = 0;
         have_position_ = demux_eof_ = flush_sent_ = decoder_eof_ = cycle_decoded_ = false;
     }
 
     void prime() {
-        // Pre-publication constructor/seek work may inspect preroll until the
-        // first audible sample, while each individual update remains bounded.
+        // After discarding a saved prefix a decode pass can leave just one
+        // sample. Fill the existing ring before resuming, or stop at real EOF.
         do { update(); }
-        while (read_.load(std::memory_order_relaxed) == written_.load(std::memory_order_relaxed) &&
-               !producer_done_.load(std::memory_order_relaxed));
+        while (!producer_done_.load(std::memory_order_relaxed) &&
+               (require_seek_tail_ ? free_frames() != 0 : written_.load(std::memory_order_relaxed) == 0));
     }
 };
 
@@ -949,7 +936,7 @@ struct Media::Impl {
         for(const auto& sound:state.sounds){sound_check(sound);const auto range=pool(sound.category,sound.owner);
             for(const auto& earlier:result.sounds){if(earlier.state.id==sound.id)throw std::runtime_error("Duplicate saved sound identity");const auto other=pool(earlier.state.category,earlier.state.owner);if(sound.owner&&earlier.state.owner==sound.owner&&range.first<=other.second&&other.first<=range.second)throw std::runtime_error("Duplicate saved sound owner in overlapping categories");if(sound.stream&&earlier.state.stream&&PathEqual{}(sound.path,earlier.state.path))throw std::runtime_error("Save duplicates a non-overlapping streaming source");}
             PreparedSound prepared;prepared.state=sound;
-            if(sound.stream){const auto loaded=stream_data(sound.path);prepared.path=&loaded->first;prepared.stream=std::make_unique<OggStream>(loaded->second,sound.loop);if(sound.seconds>=prepared.stream->duration())throw std::runtime_error("Saved stream seek is beyond audio");prepared.stream->seek(sound.seconds);}
+            if(sound.stream){const auto loaded=stream_data(sound.path);prepared.path=&loaded->first;prepared.stream=std::make_unique<OggStream>(loaded->second,sound.loop,sound.seconds);}
             else{const auto loaded=chunk(sound.path);prepared.path=&loaded->first;prepared.chunk=loaded->second.get();if(sound.seconds>=static_cast<double>(prepared.chunk->alen)/4/44100||std::llround(sound.seconds*44100)>=prepared.chunk->alen/4)throw std::runtime_error("Saved sound seek is beyond PCM samples");}
             result.sounds.push_back(std::move(prepared));
         }
@@ -1017,4 +1004,29 @@ void Media::restore_state(const MediaSnapshot& state){auto& s=*impl_;auto prepar
     apply_settings();
 }
 
+
+#ifdef PUSU_AUDIO_CHECK
+// Compare the decoded waveform as well as its cursor. A seek can report
+// the expected timestamp while returning samples from a different Ogg page.
+void check_stream_restore(const AssetStore& assets) {
+    const auto bytes = std::make_shared<const std::vector<std::uint8_t>>(assets.bytes("sound/music_1.ogg"));
+    OggStream linear(bytes, true);
+    std::array<std::int16_t, 4096 * 2> reference{}, actual{};
+    int position = 0;
+    for (const int target : {13312, 26624, 46080, 441000, 1258431, 2646000, 3970047}) {
+        while (position < target) {
+            const int count = std::min(target - position, 4096);
+            linear.render(reference.data(), count * 4);
+            linear.update();
+            position += count;
+        }
+        OggStream restored(bytes, true, target / 44100.0);
+        linear.render(reference.data(), sizeof reference);
+        restored.render(actual.data(), sizeof actual);
+        position += 4096;
+        if (reference != actual || linear.seconds() != position / 44100.0 || restored.seconds() != linear.seconds())
+            throw std::runtime_error("Stream restore differs from linear decode at frame " + std::to_string(target));
+    }
+}
+#endif
 } // namespace pusu

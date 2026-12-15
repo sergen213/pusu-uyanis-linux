@@ -2,11 +2,15 @@
 #include "resources.hpp"
 #include <SDL.h>
 #include <SDL_mixer.h>
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <iostream>
 #include <stdexcept>
 
 using namespace pusu;
+
+namespace pusu { void check_stream_restore(const AssetStore&); }
 
 // Observe the actual SDL_mixer channel as soon as playback starts. Checking only
 // the final MediaSnapshot misses a setter running after the first possible mix.
@@ -29,6 +33,9 @@ extern "C" int __wrap_Mix_PlayChannel(int index, Mix_Chunk* chunk, int loops) {
 // A running cursor alone cannot distinguish a decoded stream from silence.
 struct Output {
     std::atomic<unsigned> frames{}, left{}, right{};
+    std::array<Sint16,8192> pcm{};
+    bool resume{};
+    explicit Output(bool resume_playback=false) : resume(resume_playback) {}
     static void SDLCALL observe(void* data, Uint8* bytes, int length) {
         auto& out=*static_cast<Output*>(data);
         auto* pcm=reinterpret_cast<const Sint16*>(bytes);
@@ -37,6 +44,11 @@ struct Output {
             l+=pcm[i]!=0;
             r+=pcm[i+1]!=0;
         }
+        const auto offset=out.frames.load()*2;
+        // The device can mix a paused buffer between hook installation and resume.
+        if(out.resume && !offset && !l && !r)return;
+        if(offset<out.pcm.size())
+            std::copy_n(pcm,std::min<std::size_t>(length/2,out.pcm.size()-offset),out.pcm.begin()+offset);
         out.left+=l;
         out.right+=r;
         out.frames+=length/4;
@@ -44,6 +56,7 @@ struct Output {
     void check(Media& media, bool silent) {
         Mix_SetPostMix(observe,this);
         struct Detach { ~Detach(){ Mix_SetPostMix(nullptr,nullptr); } } detach;
+        if(resume)media.pause_game(false);
         for(int i=0;i<400;++i) {
             SDL_Delay(5);
             media.update(0.005f);
@@ -66,11 +79,36 @@ static void check_pause(Media& media, std::string_view path, bool stream) {
     Output{}.check(media,false);
     media.pause_game(true);
     const auto paused=cursor();
+    auto saved=media.snapshot();
     Output{}.check(media,true);
     if(cursor()!=paused)throw std::runtime_error("Paused playhead advanced");
-    media.pause_game(false);
-    Output{}.check(media,false);
+    Output uninterrupted(true);
+    uninterrupted.check(media,false);
     if(cursor()<=paused)throw std::runtime_error("Resumed playhead stalled");
+    media.pause_game(true);
+    media.restore_state(saved);
+    if(cursor()!=paused)throw std::runtime_error("Restored playhead changed");
+    Output restored(true);
+    restored.check(media,false);
+    if(restored.pcm!=uninterrupted.pcm)throw std::runtime_error("Restored PCM differs from uninterrupted playback");
+    if(stream) {
+        media.pause_game(true);
+        // A real mixer boundary whose double-precision seconds round just above the frame.
+        saved.sounds.front().seconds=13312.0/44100;
+        media.restore_state(saved);
+        std::cout<<"requested=13312 restored="<<cursor()*44100<<'\n';
+        if(cursor()!=saved.sounds.front().seconds)throw std::runtime_error("Stream restore skipped a frame");
+        Output boundary(true);
+        boundary.check(media,false);
+        media.pause_game(true);
+        saved.sounds.front().seconds=13312.25/44100;
+        media.restore_state(saved);
+        if(cursor()!=13313.0/44100)throw std::runtime_error("Fractional seek rounded backward");
+        Output fractional(true);
+        fractional.check(media,false);
+        if(!std::equal(boundary.pcm.begin()+2,boundary.pcm.end(),fractional.pcm.begin()))
+            throw std::runtime_error("Restored music PCM did not shift by exactly one stereo frame");
+    }
 }
 
 int main(int argc, char** argv) try {
@@ -126,6 +164,7 @@ int main(int argc, char** argv) try {
     game.host_music("music_1.ogg");
     check_pause(media,"sound/music_1.ogg",true);
     game.host_stop_music();
+    check_stream_restore(assets);
     return passed ? 0 : 1;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
