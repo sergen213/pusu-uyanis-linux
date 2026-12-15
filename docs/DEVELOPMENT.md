@@ -199,6 +199,20 @@ The replay checks four audio cursors, camera and player movement, the first bloc
 
 For both opening and finale replays, the verifier checks the PNG header, dimensions and end marker. The report records output and internal dimensions at capture time, even if the display scale changes during playback. Vulkan counters cover the whole replay. `engine_commit` identifies the Git revision at build time and excludes any uncommitted changes from the identifier.
 
+### Replay measured presentation intervals
+
+After verifying the opening replay, run the following command with the same report directory. Keep the frame samples in their original order.
+
+```sh
+save="$out/report.json.data/pusu/save/surlar_1_0.psv"
+jq -r '.frame_ms[]' "$out/report.json" |
+    SDL_AUDIODRIVER=dummy build/bin/check_interface "$ASSET_ROOT" --cadence "$save" --frame-ms
+```
+
+The check restores one snapshot for each schedule. It holds forward at 30, 60, 120, 144 and 240 updates per second, then repeats with the measured intervals and a common initial clock sample. It rounds cumulative times to multiples of 2⁻²² seconds and adjusts the last interval to end at three seconds. It compares the final simulation tick, player and camera positions and matrices, movement step count, first door contact tick and sweep distances. Use the same save with other reports to isolate timing from the saved door pose.
+
+This feeds real presentation intervals into the simulation without rendering. It cannot establish original Windows timing, physical display refresh or behavior in later encounters.
+
 ## Chapter 14 replay
 
 Allow about seven minutes with the window focused. Start from the repository root with imported data. Only chapter 14 supports combining `--chapter` with `--self-test`. Omit `--chapter` for the opening replay.

@@ -87,8 +87,30 @@ struct ResourceSetCheck {
 int main(int argc,char** argv) {
     if(argc==5 && std::string_view(argv[2])=="--compare-video")
         return compare_video(pusu::AssetStore(argv[1]),argv[3],argv[4]);
-    const bool cadence=(argc==3 || argc==4) && std::string_view(argv[2])=="--cadence";
-    if(argc!=2 && !cadence){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--cadence [BABA_EVI_CHECKPOINT] | --compare-video PATH FRAMES]\n";return 2;}
+    const bool measured=argc==5 && std::string_view(argv[4])=="--frame-ms";
+    const bool cadence=(argc==3 || argc==4 || measured) && std::string_view(argv[2])=="--cadence";
+    if(argc!=2 && !cadence){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--cadence [BABA_EVI_CHECKPOINT [--frame-ms]] | --compare-video PATH FRAMES]\n";return 2;}
+    std::vector<float> intervals;
+    if(measured) {
+        // Round cumulative timestamps to exact binary fractions. Clip only the final frame.
+        double ms=0;
+        int previous=0;
+        constexpr int units=1<<22;
+        while(std::cin>>std::ws && !std::cin.eof()) {
+            double dt{};
+            if(!(std::cin>>dt) || !std::isfinite(dt) || dt<=0 || ms>=3000) {
+                std::cerr<<"Expected positive frame intervals ending at the first frame reaching 3000 ms\n";
+                return 2;
+            }
+            ms+=dt;
+            const int end=std::lround(std::min(ms,3000.)*units/1000.);
+            if(end<=previous){std::cerr<<"Frame interval below clock precision\n";return 2;}
+            intervals.push_back(float(end-previous)/units);
+            previous=end;
+        }
+        if(std::cin.bad() || ms<2999.99){std::cerr<<"Incomplete movement trace\n";return 2;}
+        intervals.back()+=float(3*units-previous)/units;
+    }
     const auto temporary=std::filesystem::temp_directory_path()/("pusu-interface-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(temporary);
     struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{temporary};
@@ -183,7 +205,7 @@ int main(int argc,char** argv) {
         struct UnbindGameActions {pusu::Interface& ui;~UnbindGameActions(){ui.set_action_handler({});}} unbind{runtime_ui};
         runtime_ui.set_media(media);
         if(cadence) {
-            const bool saved=argc==4;
+            const bool saved=argc>=4;
             if(saved) {
                 const auto dir=temporary/"pusu/save";
                 std::filesystem::create_directories(dir);
@@ -204,6 +226,8 @@ int main(int argc,char** argv) {
             const auto snapshot=temporary/"cadence.psv";
             game.save(snapshot);
             std::array<pusu::Vec3,3> reference{},reference_camera{};
+            std::array<pusu::Matrix,3> player_basis{},camera_view{};
+            std::array<std::uint32_t,3> ticks{};
             pusu::Game::MovementTrace baseline;
             std::cout<<std::setprecision(9);
             const auto run=[&](int hz,bool seed) {
@@ -215,27 +239,43 @@ int main(int argc,char** argv) {
                 pusu::GameInput move{};
                 move.forward_down=true;
                 game.begin_movement_trace();
-                for(int second=0;second<(saved?3:1);++second) {
-                    // Binary fractions give every schedule exactly one second of input.
-                    for(int i=0;i<hz;++i) {
-                        const float dt=((i+1)*65536/hz-i*65536/hz)/65536.f;
-                        media.update(dt);
-                        game.update(dt,move);
-                        assert(game.controlled_player());
-                    }
+                const auto advance=[&](float dt) {
+                    media.update(dt);
+                    game.update(dt,move);
+                    assert(game.controlled_player());
+                };
+                const auto label=hz?std::to_string(hz):"measured";
+                const auto compare=[&](int second) {
                     const auto p=game.controlled_player()->position,c=game.view().position;
-                    std::cout<<hz<<" second "<<second+1<<" tick "<<game.frame().tick_milliseconds
+                    std::cout<<label<<" second "<<second+1<<" tick "<<game.frame().tick_milliseconds
                              <<" start "<<start.x<<" "<<start.y<<" "<<start.z
                              <<" player "<<p.x<<" "<<p.y<<" "<<p.z<<" camera "<<c.x<<" "<<c.y<<" "<<c.z<<std::endl;
                     assert(std::hypot(p.x-start.x,p.y-start.y,p.z-start.z)>0);
-                    if(hz==30){reference[second]=p;reference_camera[second]=c;}
+                    if(hz==30){
+                        reference[second]=p;reference_camera[second]=c;
+                        player_basis[second]=game.controlled_player()->orientation;
+                        camera_view[second]=game.view().view;
+                        ticks[second]=game.frame().tick_milliseconds;
+                    }
                     const auto expected=reference[second],camera=reference_camera[second];
                     assert(p.x==expected.x && p.y==expected.y && p.z==expected.z);
                     assert(c.x==camera.x && c.y==camera.y && c.z==camera.z);
+                    assert(game.controlled_player()->orientation==player_basis[second]);
+                    assert(game.view().view==camera_view[second]);
+                    assert(game.frame().tick_milliseconds==ticks[second]);
+                };
+                if(!hz) {
+                    // Preserve long frames across second boundaries in recorded runs.
+                    for(float dt:intervals)advance(dt);
+                    compare(2);
+                } else for(int second=0;second<(saved?3:1);++second) {
+                    // Binary fractions give every schedule exactly one second of input.
+                    for(int i=0;i<hz;++i)advance(((i+1)*65536/hz-i*65536/hz)/65536.f);
+                    compare(second);
                 }
                 const auto motion=game.end_movement_trace();
                 if(saved) {
-                    std::cout<<hz<<(seed?" seeded":" fresh")<<" door04_ms "<<game.paused_keyframe_ms("int_door_04").value_or(0)
+                    std::cout<<label<<(seed?" seeded":" fresh")<<" door04_ms "<<game.paused_keyframe_ms("int_door_04").value_or(0)
                              <<" obstacle "<<motion.obstacle<<" step "<<motion.first_contact<<" of "<<motion.steps
                              <<" travelled "<<motion.travelled<<" requested "<<motion.requested<<std::endl;
                     assert(motion.obstacle=="int_door_04" && motion.first_contact>0 && motion.first_contact<motion.steps);
@@ -248,6 +288,10 @@ int main(int argc,char** argv) {
             };
             for(int hz:{30,60,120,144,240})run(hz,false);
             if(saved)for(int hz:{30,60,120,144,240})run(hz,true);
+            if(measured) {
+                std::cout<<"Measured frames "<<intervals.size()<<'\n';
+                run(0,true);
+            }
             return 0;
         }
         pusu::game_save_check(game); // The guarded helper owns boot/new_game/first update.
