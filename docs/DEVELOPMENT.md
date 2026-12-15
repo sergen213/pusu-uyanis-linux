@@ -118,7 +118,7 @@ In settings, `display_index=-1` selects automatic placement. Explicit indices st
 
 `gamepad=1` enables the first mapped controller. Move with the left stick or D-pad and look with the right stick. A jumps, B crouches and X interacts. Hold the left shoulder to walk. Release the right shoulder to switch slots. Use the left trigger for aim, the right trigger for fire and Y for reload. Start sends Escape on release. In menus, use D-pad Up and Down to move, Left and Right to change a selection, A to activate and B to go back. A pauses or resumes the credits. B cancels keyboard rebinding. Menu actions take effect on release. Set `gamepad=0` to disable this input. Automated replays ignore controllers.
 
-For a live loading cancellation check, run on an isolated graphical session with original assets. The check expects the interrupted self-test to fail and verifies that pending capture files are removed.
+For a live loading cancellation check, run on an isolated graphical session with original assets. Set `TMPDIR` outside the asset root with enough room for a copy of the import (about 830 MiB for the tested data). The temporary copy excludes `textures/cubemaps` so the engine must capture the first face. The check expects the interrupted self-test to fail and verifies that pending capture files are removed.
 
 ```sh
 python3 checks/load_cancel.py build/bin/pusu-game "$ASSET_ROOT" opengl
@@ -171,6 +171,17 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 VK_LOADE
 ```
 
 The replay watches the fullscreen TV overlay and moves the player through the white room using the configured movement keys. The verifier checks five scene entries in order, four advancing mixer cursors in their respective scenes, the scripted loss and return of control, at least 60 units of credit scroll and a PNG capture. The timeout is 660 seconds. This isolated start leaves the transition from chapter 13 untested. Mixer progress alone cannot establish audible balance or lip sync.
+
+The ending script schedules a callback two seconds after its first render. That callback schedules audio three seconds later and steam four seconds later. Both the game and the verifier require the first observation of the final cue to fall between 5,000 ms inclusive and 6,000 ms exclusive, relative to the first presented scene tick. This catches playback that starts after the next event's nominal deadline.
+
+### Loading clock regression
+
+Use a Ninja build, Python with Pillow, imported data and a working display. The test compiles a temporary game executable and adds an eight-second delay to the last loading screen. It checks for an advancing mixer cursor during the helicopter rise, before the scripted reveal. The test uses dummy audio and an isolated profile. It leaves the installed executable unchanged.
+
+```sh
+python3 checks/loading_clock.py build "$ASSET_ROOT" --renderer opengl
+python3 checks/loading_clock.py build "$ASSET_ROOT" --renderer vulkan
+```
 
 ## AVI texture regression with imported data
 

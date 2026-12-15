@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -14,11 +15,22 @@ def cancel(binary, assets, renderer):
         settings = root / "settings.ini"
         report = root / "report.json"
         cache = root / "report.json.data/pusu/cache"
+        # Compatible imported faces are copied in whole cubes. Force a cold
+        # capture without renaming or writing anything in the user's import.
+        if root.is_relative_to(assets):
+            raise RuntimeError("Set TMPDIR outside the asset root")
+
+        def omit_cache(directory, names):
+            if Path(directory).relative_to(assets).as_posix().casefold() == "textures":
+                return [name for name in names if name.casefold() == "cubemaps"]
+            return []
+
+        cold = shutil.copytree(assets, root / "assets", symlinks=True, ignore=omit_cache)
         settings.write_text("width=1024\nheight=768\nmsaa=0\nvsync=0\nray_tracing=0\n")
         env = dict(os.environ, HOME=profile, XDG_CACHE_HOME=str(root / "cache"),
                    SDL_AUDIODRIVER="dummy")
         args = [binary, "--renderer", renderer, "--settings", settings,
-                "--data", assets, "--self-test", report]
+                "--data", cold, "--self-test", report]
         with subprocess.Popen(args, env=env) as game:
             try:
                 deadline = time.monotonic() + 120

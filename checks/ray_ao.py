@@ -102,11 +102,16 @@ PROBE = r"""
 """
 
 
-def build_probe(build, scratch, probe=PROBE, *, fixed_step=False):
+def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe=""):
     main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
     source = main.read_text()
     if source.count(ANCHOR) != 1:
         raise RuntimeError("Review the game render loop before replaying Vulkan frames")
+    if loading_probe:
+        loading = "state.renderer.render_loading(draws);"
+        if source.count(loading) != 1:
+            raise RuntimeError("Review the loading presenter before injecting a stall")
+        source = source.replace(loading, loading + loading_probe)
     if fixed_step:
         timer = "const double elapsed = double(now - previous) / double(frequency);"
         if source.count(timer) != 1:
