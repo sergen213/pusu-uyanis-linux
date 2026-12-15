@@ -86,3 +86,16 @@ Nonstandard component grants can be recorded explicitly as `license_scopes: [{li
 Explicit custom optional-attribution grants retain their original author credits and hash-bound permission text. The automatic copyright-year check is skipped only when every declared component grant is genuinely public-domain or explicitly optional-attribution; a mixed MIT/BSD/GNU/MPL component does not inherit that exemption.
 
 An explicitly evidence-backed Artistic-1.0 section 4(a) Standard Version election can use `delivery: "standard-version"` with actual source archives and hash-bound `source.availability_notice` recipient acquisition directions. This does not assert downstream corresponding-source identity or impose GNU whole-work build requirements; absent directions/source and invalid claimed evidence still fail.
+
+### Audio regression with imported data
+
+On Linux with GCC or Clang and testing enabled, run the following from the repository root.
+
+```sh
+cmake --build build --target check_audio_start
+SDL_AUDIODRIVER=dummy SDL_VIDEODRIVER=dummy build/bin/check_audio_start "$ASSET_ROOT"
+```
+
+Named 3D sources now use their authored minimum distance before the mixer starts. This test checks the initial and settled gain of a sample and a stream. It also checks both output channels during playback, pause and resume for Fatih's opening line and streamed music. Dummy audio measures the final mixer buffer. Physical speaker output and retail FMOD parity are unverified.
+
+The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. The engine logs the missing request and does not substitute a different recording.

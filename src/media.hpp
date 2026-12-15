@@ -36,7 +36,7 @@ public:
     Media(const AssetStore&,const Settings&);
     ~Media();
     Media(const Media&)=delete; Media& operator=(const Media&)=delete;
-    SoundId sound(std::string_view path,float volume=1,bool loop=false,Vec3 position={},bool spatial=false,int category=3,bool stream=false,std::uint32_t owner=0);
+    SoundId sound(std::string_view path,float volume=1,bool loop=false,Vec3 position={},bool spatial=false,int category=3,bool stream=false,std::uint32_t owner=0,float min_distance=400);
     void stop(SoundId);
     void clear_game_sounds();
     int channel_index(SoundId) const noexcept;

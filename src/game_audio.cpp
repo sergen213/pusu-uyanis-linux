@@ -5,6 +5,7 @@
 #include <cassert>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -175,9 +176,14 @@ void Game::host_named_sound(std::string_view name, int category) {
     for (auto source = sounds_.rbegin(); source != sounds_.rend(); ++source) {
         if (!audio_name_equal(source->name, name)) continue;
         source_channels(media_, source->channels, source->stream);
+        // 0043f2f0 / 0043f3c0 prepare sample attenuation before 0043f4e0
+        // unpauses playback. The mixer can consume audio as soon as play starts.
         const auto channel = media_.sound(source->path, source->volume / 255.0f,
-            source->loop, source->position, source->spatial, category, source->stream);
-        media_.min_distance(channel, source->min_distance);
+            source->loop, source->position, source->spatial, category, source->stream,
+            0, source->min_distance);
+        if (!channel)
+            std::fprintf(stderr, "Unavailable sound at tick %u: %s (%s)\n", game_tick_,
+                         source->name.c_str(), source->path.c_str());
         source->channels.push_back(channel);
     }
 }

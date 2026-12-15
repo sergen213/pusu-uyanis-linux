@@ -960,11 +960,12 @@ struct Media::Impl {
 };
 Media::Media(const AssetStore& assets,const Settings& settings):impl_(std::make_unique<Impl>(assets,settings)){apply_settings();}
 Media::~Media()=default;
-Media::SoundId Media::sound(std::string_view path,float volume,bool loop,Vec3 position,bool spatial,int category,bool stream,std::uint32_t owner){
-    auto& s=*impl_;volume=gain(volume);vector_check(position);pool(category,owner);s.settings_check();
+Media::SoundId Media::sound(std::string_view path,float volume,bool loop,Vec3 position,bool spatial,int category,bool stream,std::uint32_t owner,float min_distance){
+    auto& s=*impl_;volume=gain(volume);vector_check(position);minimum_check(min_distance);pool(category,owner);s.settings_check();
     if(path.empty()||(!s.chunks.contains(path)&&!s.streams.contains(path)&&!s.assets.contains(path)))return 0;
     if(s.next_id==std::numeric_limits<SoundId>::max())throw std::runtime_error("Sound identity exhausted");
     SoundState state;state.id=s.next_id;state.volume=volume;state.loop=loop;state.position=position;state.spatial=spatial;state.category=category;state.owner=owner;state.stream=stream;
+    state.min_distance=min_distance;
     std::unique_ptr<OggStream> streamed;const std::string* key{};Mix_Chunk* loaded{};
     if(stream){const auto found=s.stream_data(path);key=&found->first;streamed=std::make_unique<OggStream>(found->second,loop);}else{auto found=s.chunk(path);key=&found->first;loaded=found->second.get();}
     if(stream)for(int i=0;i<90;++i)if(s.channels[i].id&&s.channels[i].stream&&PathEqual{}(*s.channels[i].path,path))s.stop_channel(i);
