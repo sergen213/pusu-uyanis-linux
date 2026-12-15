@@ -46,8 +46,15 @@ The normal checkout uses its existing artwork by default.
 Git expands `cmake/source-revision.txt` for commit archives. A checkout
 uses its own HEAD. A copy without Git metadata or a substituted revision
 reports `unknown` unless configured with `-DPUSU_SOURCE_COMMIT=<full-sha1>`.
-Conflicts fail configuration. The marker identifies the base commit,
+Conflicts and blank markers fail configuration. The marker identifies the base commit,
 so record local changes separately.
+
+The AppImage builder also requires the pinned external libthai dictionary
+at `packaging/licenses/libthai/runtime-data/usr/share/libthai/thbrk.tri`,
+the native dependencies, a runtime and a matching provenance file. Set
+`SOURCE_DATE_EPOCH` to the commit timestamp before invoking the builder
+to reproduce the image using the same tools, paths and inputs. The source
+archive alone does not supply these dependencies.
 
 ## Configure, build and check
 
