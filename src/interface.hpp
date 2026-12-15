@@ -153,6 +153,7 @@ private:
     bool subtitle_row_finished_{},credits_paused_{};
     bool health_low_{},health_yellow_{true};
     float health_deadline_ms_{};
+    float crosshair_side_{};
     std::filesystem::path settings_file_{user_settings_file()};
     Vec2 mouse_{}; int focus_{-1}; float scroll_{},elapsed_{};
     bool keyboard_focus_{};

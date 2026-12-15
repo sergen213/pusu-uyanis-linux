@@ -68,6 +68,10 @@ bool inside(Vec2 p,InterfaceRect r){return p.x>=r.x&&p.y>=r.y&&p.x<r.x+r.width&&
 Interface::Interface(const AssetStore& assets,Settings& settings,const MaterialLibrary& materials):assets_(assets),settings_(settings),materials_(materials) {
     initialize_materials();
     quads_.reserve(8192);load_fonts();load_hud();
+    SDL_DisplayMode desktop{};
+    if(SDL_GetDesktopDisplayMode(0,&desktop)!=0)throw std::runtime_error(SDL_GetError());
+    // Original logical size, before applying the drawable's uniform HUD scale.
+    crosshair_side_=desktop.w/160.f;
     int key_count{};const auto* initial_keys=SDL_GetKeyboardState(&key_count);std::copy_n(initial_keys,std::min<std::size_t>(key_count,key_state_.size()),key_state_.begin());buttons_=SDL_GetMouseState(nullptr,nullptr);
     for(const auto page:{"ana_sayfa","ayarlar_goruntu","ayarlar_kontroller","ayarlar_ses","cikis_onay","emegi_gecenler","oyun_yukle","yeni_oyun_onay"})load_page(page);
     auto& controls=pages_.at("ayarlar_kontroller").controls;
@@ -515,7 +519,7 @@ void Interface::rebuild(const HudState& hud) {
         }
         anchor(inventory_begin,0,768);
         if(hud.crosshair&&!hud.camera_blocked&&!hud.scope_visible){
-            const float side=std::max(12.f,4.f/scale);
+            const float side=crosshair_side_;
             quads_.push_back({{512-side*.5f,384-side*.5f,side,side},{0,0,1,1},{1,1,1,1},"crosshair_single"});
             anchor(quads_.size()-1,512,384);
         }

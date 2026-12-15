@@ -930,6 +930,8 @@ int main(int argc,char** argv) {
         frame.weapon_shader="weapon_panel_gun_pistol_cz75";
         frame.weapon_name="CZ75";
         frame.damage_direction=2;
+        SDL_DisplayMode desktop{};
+        assert(SDL_GetDesktopDisplayMode(0,&desktop)==0);
         for(auto [w,h]:{std::pair{1024,768},{320,200},{1281,721},{1280,1024},{1280,800},
                         {1920,1080},{2520,1080},{3840,1080},{720,720},{540,960},{320,16384},{16384,200}}){
             ui.set_drawable_size(w,h);
@@ -948,6 +950,7 @@ int main(int argc,char** argv) {
                     icon=true;
                 }else if(q.shader=="crosshair_single"){
                     assert(q.full_viewport&&std::abs(width-height)<.01f&&std::abs(2*x+width-w)<.01f&&std::abs(2*y+height-h)<.01f);
+                    assert(std::abs(width-desktop.w*scale/160.f)<.01f);
                     center=true;
                 }else if(q.shader=="take_hit_right"){
                     assert(q.full_viewport&&r.width==1024&&r.height==768);

@@ -14,21 +14,21 @@ This is a reverse-engineered reimplementation of the game engine. It imports the
 
 ## You need the original game
 
-The 0.1.5 AppImage includes restored menu and HUD artwork, not the game. You need your own original Pusu: Uyanış media. The game and its media belong to their respective owners. This project is not affiliated with or endorsed by them.
+The 0.1.6 AppImage includes restored menu and HUD artwork, not the game. You need your own original Pusu: Uyanış media. The game and its media belong to their respective owners. This project is not affiliated with or endorsed by them.
 
 ## Download
 
-Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). The 0.1.5 AppImage includes the UI pack but uses Ubuntu 24.04 system libraries. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries. See the release notes for dependencies.
+Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). The 0.1.6 AppImage includes the UI pack but uses Ubuntu 24.04 system libraries. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries. See the release notes for dependencies.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Pusu-Linux-0.1.5-x86_64.AppImage
-./Pusu-Linux-0.1.5-x86_64.AppImage
+chmod +x Pusu-Linux-0.1.6-x86_64.AppImage
+./Pusu-Linux-0.1.6-x86_64.AppImage
 ```
 
-**Reinstalling after a case collision** — use the 0.1.5 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
+**Reinstalling after a case collision** — use the 0.1.6 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
 
-Install 0.1.5 manually into a fresh directory if your existing installation uses bundled libraries. The versioned image is not an automatic update for those installations. Keep the earlier installation until you have verified that the new one runs.
+Install 0.1.6 manually into a fresh directory if your existing installation uses bundled libraries. The versioned image is not an automatic update for those installations. Keep the earlier installation until you have verified that the new one runs.
 
 ## Requirements
 
@@ -42,7 +42,7 @@ HDR tonemapping produces SDR output. No minimum CPU speed is established.
 
 ## Usage
 
-Menus and loading screens keep their original 4:3 proportions, with margins where needed. Health and inventory follow the bottom corners of the window. Both UI styles use the same scaling and mouse targets.
+Menus and loading screens keep their original 4:3 proportions, with margins where needed. Health and inventory follow the bottom corners of the window. The crosshair stays centered and uses the original desktop-based sizing in both UI styles.
 
 **Game UI** defaults to **Original**. Select **Enhanced** in the launcher and press **Play** to use the restored menu and HUD. Switch back to **Original** at any time. The choice is independent of graphics presets and does not change imported game files. Builds without the artwork only offer Original. Older launchers do not recognize `enhanced_ui`; use separate settings files when switching versions.
 
