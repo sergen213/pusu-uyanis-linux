@@ -446,7 +446,11 @@ template<class S> std::uint32_t dynamic_geometry(S& s,const GeometryIdentity& id
 }
 }
 void VulkanRenderer::State::prepare_frame_tables() {
-    gpu_frame={};gpu_frame.view=camera.view;gpu_frame.view_projection=view_projection;gpu_frame.camera_time={camera.position.x,camera.position.y,camera.position.z,float(seconds)};gpu_frame.fog_color=fog.color;gpu_frame.fog_parameters={fog.start,fog.end,fog.density,float(fog.mode)};gpu_frame.quality={settings.gamma,settings.exposure_ev,settings.bloom?0.25f:0,0.01f};gpu_frame.flags[0]=settings.hdr_tonemapping&&capture_mode!=CaptureMode::cube;
+    gpu_frame={};gpu_frame.view=camera.view;gpu_frame.view_projection=view_projection;gpu_frame.camera_time={camera.position.x,camera.position.y,camera.position.z,float(seconds)};gpu_frame.fog_color=fog.color;gpu_frame.fog_parameters={fog.start,fog.end,fog.density,float(fog.mode)};gpu_frame.quality[3]=0.01f;gpu_frame.flags[0]=settings.hdr_tonemapping&&capture_mode!=CaptureMode::cube;
+    if(capture_mode==CaptureMode::ordinary&&scene_target.samples==VK_SAMPLE_COUNT_1_BIT) {
+        gpu_frame.quality[0]=0.5f*scene_target.extent.height;
+        gpu_frame.quality[1]=std::ldexp(1.0f,-int(properties.limits.subPixelPrecisionBits));
+    }
     prepared_instances.clear();coverage.clear();gpu_passes.clear();gpu_instances.clear();gpu_triangles.clear();gpu_geometry.clear();gpu_coverage.clear();coverage_passes.clear();
 }
 void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {

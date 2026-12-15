@@ -240,6 +240,19 @@ The test records the longest run in `summary.json` under
 that repeats with identical frame hashes. On RADV at revision `667a051`,
 both Vulkan modes showed runs of 33 and 63 pixels and OpenGL showed zero.
 
+On the RX 7900 XTX with RADV, two internal faces of the Harabe wall
+appeared when their projected top edges rounded onto a pixel center.
+The single-sample Vulkan world shader keeps vertices just below the
+center on that side of the sample. It uses the internal render height
+and the device's subpixel precision. MSAA uses different sample locations
+and keeps its existing path. The correction applies after computing
+geometric motion for FSR.
+
+With the correction, all six walk runs measured zero at both seams.
+Two floor pixels at (506, 438) and (542, 438) changed one simulation
+update earlier than in OpenGL and held that value through the end of
+the walk. Other drivers and resolutions still need comparison.
+
 Only the default sweep freezes the world and hides the HUD. Both tests
 use synchronous readback, which changes frame scheduling. Inspect the PNGs
 for artifacts outside the sampled seams. Display presentation needs a

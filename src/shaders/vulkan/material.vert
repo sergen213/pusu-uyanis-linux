@@ -37,5 +37,11 @@ void main() {
     current_xyw=vec3(clip.xy-clip.w*draw.clip_jitter,clip.w);
     previous_xyw=(draw.previous_projection*vec4(previous,1)).xyw;
 #endif
+    // Keep a PL edge just below a pixel center from rounding onto the inclusive top edge.
+    if(frame.quality.x>0.0 && clip.w>0.0 && (instances[draw.instance].metadata.w&4u)!=0u) {
+        float half_height=frame.quality.x, grid=frame.quality.y;
+        float delta=fract((1.0-clip.y/clip.w)*half_height)-0.5;
+        if(delta>0.0 && delta<=0.5*grid)clip.y-=(grid-delta)*clip.w/half_height;
+    }
     clip.z=(clip.z+clip.w)*0.5;gl_Position=clip;
 }

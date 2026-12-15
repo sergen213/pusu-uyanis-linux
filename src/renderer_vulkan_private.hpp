@@ -94,7 +94,7 @@ struct alignas(16) GpuFrame {
     Matrix view{render_identity},view_projection{render_identity};
     std::array<float,4> camera_time{},fog_color{},fog_parameters{}; // fog start/end/density/mode
     std::array<float,4> light_direction{},light_color{}; // direction.xyz/ray extent; RGB/strength
-    std::array<float,4> quality{}; // gamma, exposure EV, bloom strength, scale-aware ray epsilon
+    std::array<float,4> quality{}; // half raster height, subpixel step, reserved, scale-aware ray epsilon
     std::array<std::uint32_t,4> flags{}; // HDR, visibility mask, reflections, enhanced light
     AreaLights area_lights{};
     Matrix ao_previous_projection{render_identity};
