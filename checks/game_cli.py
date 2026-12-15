@@ -56,6 +56,7 @@ def check(binary: Path) -> None:
         original = report.read_bytes()
         observed = json.loads(original)
         assert observed["passed"] is False and observed["failure"]
+        assert observed["shutdown"] is None
         source = Path(__file__).resolve().parents[1]
         if (source / ".git").exists():
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
@@ -71,6 +72,7 @@ def check(binary: Path) -> None:
             assert failed.returncode != 0
             result = json.loads(harabe.read_bytes())
             assert result["id"] == "harabe_walk_reload" and not result["passed"] and result["failure"]
+            assert result["shutdown"] is None
             assert not result["evidence"] and not result["observed"]["walked"]
 
         finale = root / "finale.json"
@@ -78,6 +80,7 @@ def check(binary: Path) -> None:
         assert failed.returncode != 0
         result = json.loads(finale.read_bytes())
         assert result["id"] == "chapter_14_credits" and not result["passed"] and result["failure"]
+        assert result["shutdown"] is None
         assert not result["observed"]["transitions"] and not result["evidence"]
         assert len(result["observed"]["audio"]) == 4
 

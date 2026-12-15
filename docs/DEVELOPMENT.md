@@ -258,6 +258,25 @@ use synchronous readback, which changes frame scheduling. Inspect the PNGs
 for artifacts outside the sampled seams. Display presentation needs a
 separate check.
 
+## Interpreting shutdown measurements
+
+Each normal `--self-test` report records `shutdown.game_us` from loop exit
+through cursor reset and destruction of the renderer, game, media and
+interface. `shutdown.platform_us` covers image support, the window and its
+graphics context, materials and asset storage. Their sum is
+`shutdown.total_us`. These are monotonic wall-clock intervals in microseconds.
+The top-level `total_ms` includes the entire replay through cleanup.
+
+An early failure or loading cancellation has `shutdown: null` when the loop
+does not exit normally. The replay checker requires complete timing in
+successful reports and rejects intervals overlapping gameplay milestones.
+Older reports lack these fields. Use a fresh run with the current executable.
+
+The in-process measurement excludes writing the final report, releasing
+the installation lock and OS process exit. Check the child exit status too.
+The loading cancellation test above measures `quit_to_exit_ms` from sending
+the termination request until the parent observes child exit.
+
 ## Opening replay
 
 The replay verifier uses Python with Pillow to check PNG integrity and decode the captured pixels. With imported assets and a working display, run the opening replay from the repository root. Use a new report path each time. The test creates a private profile beside it and leaves the screenshot, checkpoint, cache and JSON on disk. After walking and resuming, the replay pauses again, opens Oyun Yükle with L and presses Enter. It requires a new scene generation, a changed player position and a return to gameplay with the HUD visible. The verifier checks the private checkpoint length and SHA-256 digest. Keep the test window focused. The opening plays in real time and the test times out after 300 seconds at a loop boundary.

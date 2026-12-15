@@ -360,6 +360,7 @@ std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulk
 struct SelfTest {
     using Clock = std::chrono::steady_clock;
     Clock::time_point start{Clock::now()}, last{}, moving{};
+    Clock::time_point loop_exit{}, game_released{}, platform_released{};
     std::unique_ptr<FILE, int(*)(FILE*)> file{nullptr, std::fclose};
     std::string renderer, device, driver, level;
     std::filesystem::path capture;
@@ -639,6 +640,8 @@ struct SelfTest {
         }
     }
     bool finish(std::string error) {
+        const bool shutdown=loop_exit>=start && game_released>=loop_exit && platform_released>=game_released;
+        if(error.empty() && !shutdown)error="Missing normal shutdown measurements";
         const auto displacement=[](pusu::Vec3 a, pusu::Vec3 b) {
             return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
         };
@@ -748,7 +751,15 @@ struct SelfTest {
                  << R"(,"first_seconds":)" << cue.first << R"(,"furthest_seconds":)" << cue.furthest << "}";
         json << R"(]},"menu_ms":)" << menu_ms << R"(,"first_level_present_ms":)" << load_ms
              << R"(,"control_ms":)" << control_ms << R"(,"total_ms":)" << elapsed()
-             << R"(,"failure":)" << json_string(error) << R"(,"evidence":[)";
+             << R"(,"shutdown":)";
+        if(shutdown) {
+            const auto us=[](auto duration){return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();};
+            const auto game_us=us(game_released-loop_exit);
+            const auto total_us=us(platform_released-loop_exit);
+            json << R"({"game_us":)" << game_us << R"(,"platform_us":)" << total_us-game_us
+                 << R"(,"total_us":)" << total_us << "}";
+        } else json << "null";
+        json << R"(,"failure":)" << json_string(error) << R"(,"evidence":[)";
         if (!capture.empty()) json << json_string(capture.string());
         json << R"(],"frame_ms":[)";
         for (std::size_t i=0;i<times.size();++i) json << (i?",":"") << times[i];
@@ -1027,6 +1038,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             }
         }
     }
+    if(test)test->loop_exit=SelfTest::Clock::now();
     if(test && renderer.vulkan())test->gpu_times=renderer.vulkan()->take_gpu_times();
     if (relative) SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_ShowCursor(SDL_ENABLE);
@@ -1185,7 +1197,9 @@ int main(int argc, char** argv) {
             const bool isolated = test.file || !request.chapter.empty();
             game_loop(window, assets, materials, settings, isolated ? pusu::user_settings_file() : request.settings,
                       test.file ? &test : nullptr, request.chapter);
+            if(test.file)test.game_released=SelfTest::Clock::now();
         }
+        if(test.file)test.platform_released=SelfTest::Clock::now();
         if(test.file && test.fsr_upscale && !test.counts.upscaled)
             throw std::runtime_error("No FSR upscale dispatch during self-test");
         if(test.file && test.fsr_frame_generation && !test.counts.generated)

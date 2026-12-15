@@ -107,6 +107,21 @@ def verify_finale(result):
                           final_sound_furthest_seconds=state["audio"][-1]["furthest_seconds"])))
 
 
+def verify_shutdown(result):
+    timing = result.get("shutdown")
+    if not isinstance(timing, dict) or any(type(timing.get(k)) is not int or timing[k] < 0
+                                           for k in ("game_us", "platform_us", "total_us")):
+        raise RuntimeError("Missing or invalid shutdown measurements")
+    elapsed = result.get("total_ms")
+    milestones = [result.get(k) for k in ("menu_ms", "first_level_present_ms", "control_ms")]
+    if (type(elapsed) not in (float, int) or not math.isfinite(elapsed)
+            or any(type(t) not in (float, int) or not math.isfinite(t) or t < 0 for t in milestones)
+            or not 0 < timing["total_us"] < elapsed * 1000
+            or max(milestones) + timing["total_us"] / 1000 > elapsed
+            or timing["total_us"] != timing["game_us"] + timing["platform_us"]):
+        raise RuntimeError("Inconsistent shutdown measurements")
+
+
 def verify(directory, renderer, rays, require_audio=False, require_ao=False, require_gpu=False, require_gi=False, require_contacts=False,
            require_restore=False, require_collision=False, finale=False, restored_dialogue=False, harabe=False):
     log = (directory / "game.log").read_text(errors="replace")
@@ -119,6 +134,7 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
     result = json.loads((directory / "report.json").read_bytes())
     if result["passed"] is not True or result["failure"]:
         raise RuntimeError(result["failure"] or "replay failed")
+    verify_shutdown(result)
     if result["renderer"] != renderer or result["ray_tracing"] is not rays:
         raise RuntimeError("unexpected renderer or ray tracing setting")
     if require_ao and (renderer != "vulkan" or not rays or result.get("ray_ao") is not True):

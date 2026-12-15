@@ -47,8 +47,10 @@ def cancel(binary, assets, renderer):
                         if game.poll() is not None or time.monotonic() >= deadline:
                             raise RuntimeError("No reflection face was written")
                         time.sleep(.0005)
+                    requested = time.monotonic()
                     game.terminate()
                     status = game.wait(timeout=30)
+                    exit_ms = (time.monotonic() - requested) * 1000
                     after = os.fstat(payload.fileno()).st_size
             finally:
                 if game.poll() is None:
@@ -59,8 +61,9 @@ def cancel(binary, assets, renderer):
         clean = not any(cache.rglob("*.pending")) and not any(
             p.is_file() for p in cache.rglob("surlar_1"))
         print(json.dumps(dict(renderer=renderer, before=before, after=after,
-                              cache_clean=clean, exit_code=status, error=result["failure"])))
-        if (status != 1 or result["passed"] is not False or
+                              cache_clean=clean, exit_code=status, quit_to_exit_ms=exit_ms,
+                              error=result["failure"])))
+        if (status != 1 or result["passed"] is not False or result["shutdown"] is not None or
                 result["failure"] != "Quit during loading" or result["renderer"] != renderer):
             raise RuntimeError("Expected an explicitly cancelled replay")
         if not clean or not (0 < before <= after < 6*face and after-before <= face):
