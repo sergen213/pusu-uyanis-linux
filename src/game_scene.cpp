@@ -159,6 +159,9 @@ void Game::host_align(std::uint32_t handle,int axis,std::uint32_t side) {
 }
 
 void Game::rebuild_frame() {
+    // A redraw or checkpoint rebuild must replay the same projection samples
+    // without advancing the shared simulation stream.
+    auto draw_random=actors_.random_state();
     const auto* previous_draws=draws_.data();
     draws_.clear();particles_.clear();
     const auto emit=[&](auto&& self,Entity::Model& model,const Matrix& world,const Matrix& owner,bool culling_enabled,bool visible)->void {
@@ -198,7 +201,7 @@ void Game::rebuild_frame() {
             if(e.kind==2 && (actor->player_camera.near || actor->player_camera.special))
                 visible=false;
         }
-        update_actor_projection(e);
+        update_actor_projection(e,&draw_random);
         const Matrix world=(e.kind==1 || e.kind==2)?actors_.frame(e.handle,1):e.orientation;
         emit(emit,e.model,world,*owner,culling_enabled,visible);
     }
@@ -1186,7 +1189,7 @@ void Game::host_weapon_light(const ActorEvent& event) {
     scene_changed_ = true;
 }
 
-void Game::update_actor_projection(Entity& e) {
+void Game::update_actor_projection(Entity& e,std::uint32_t* draw_random) {
     const auto* actor = actors_.find(e.handle);
     if (!actor) return;
     const auto previous_count = e.projection_geometry.active_batches;
@@ -1227,7 +1230,8 @@ void Game::update_actor_projection(Entity& e) {
     if (bright) {
         // 00443000 retains x87 precision through 00467dbc's truncation.
         constexpr float reciprocal = std::bit_cast<float>(std::uint32_t{0x38000100});
-        const long double fraction = static_cast<long double>(host_random())*reciprocal;
+        const auto word = draw_random ? ActorRuntime::next_random_word(*draw_random) : host_random();
+        const long double fraction = static_cast<long double>(word)*reciprocal;
         size = static_cast<float>(static_cast<std::uint32_t>(150.L+90.L*fraction));
     }
     // 00477654 is1/300f; native hit+0x50 is a leaf-local dot displacement.

@@ -296,6 +296,7 @@ private:
     MediaSnapshot read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;
     friend void game_save_check(Game&);
+    friend void game_projection_check(Game&,const std::filesystem::path&);
     friend void game_death_check(Game&,const std::filesystem::path&);
     friend void game_shake_check(Game&,const std::filesystem::path&);
     friend void game_pickup_check(Game&,const std::filesystem::path&);
@@ -337,7 +338,7 @@ private:
     void host_weapon_phase(std::uint32_t,int);
     void configure_actor_material(Entity&);
     void host_weapon_light(const ActorEvent&);
-    void update_actor_projection(Entity&);
+    void update_actor_projection(Entity&,std::uint32_t* draw_random=nullptr);
     void on_actor_event(const ActorEvent&);
     void apply_actor_event(const ActorEvent&);
     void resolve_part_material(Entity::Part&,std::uint32_t constructor_contents);

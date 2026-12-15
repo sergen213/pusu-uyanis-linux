@@ -2447,10 +2447,7 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
         scratch.next_tick_=0;scratch.scheduler_ready_=false;
     }
     scratch.viewport_width_=viewport_width_;scratch.viewport_height_=viewport_height_;
-    // Reconstructing transient weapon projection must not consume a live tick.
-    const auto random_state=scratch.actors_.random_state();
     scratch.rebuild_frame();
-    scratch.actors_.set_random_state(random_state);
     scratch.clear_membership();
     for(auto& e:scratch.entities_)scratch.refresh_membership(e);
     auto prepared_audio=media_.prepare_restore(audio);

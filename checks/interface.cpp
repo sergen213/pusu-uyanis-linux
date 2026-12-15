@@ -22,6 +22,57 @@
 #include <tuple>
 
 namespace pusu {
+void game_projection_check(Game& game,const std::filesystem::path& snapshot) {
+    game.load(snapshot);
+    const auto step=[&](float dt,GameInput input={}) {
+        game.media_.update(dt);
+        game.update(dt,input);
+    };
+    step(0);
+    for(int i=0;i<118;++i)step(1.f/30);
+    GameInput input{};
+    input.fire=true;
+    step(1.f/30,input);
+    const auto flash=snapshot.parent_path()/"projection.psv";
+    const auto geometry=[&] {
+        assert(game.controlled_player() && game.controlled_player()->weapon_phase);
+        const auto& projection=game.entity(game.player_).projection_geometry;
+        std::vector<float> coords;
+        for(std::size_t i=0;i<projection.active_batches;++i) {
+            const auto& mesh=projection.batches[i].mesh;
+            for(auto p:mesh.positions)coords.insert(coords.end(),{p.x,p.y,p.z});
+            for(auto uv:mesh.texcoords)coords.insert(coords.end(),{uv.x,uv.y});
+        }
+        assert(!coords.empty());
+        return coords;
+    };
+    const auto projected=geometry();
+    const auto seed=game.actors_.random_state();
+    game.save(flash);
+    step(0);
+    bool matched=game.actors_.random_state()==seed && projected==geometry();
+    std::cout<<"Harabe projection seed "<<seed<<" after idle "<<game.actors_.random_state()
+             <<" same geometry "<<(projected==geometry())<<std::endl;
+    step(1.f/30);
+    assert(projected!=geometry()); // Real movement polls still animate the projection.
+    std::uint32_t baseline{};
+    Matrix camera{};
+    for(int hz:{30,60,120,144,240,15}) {
+        game.load(flash);
+        matched &= game.actors_.random_state()==seed && projected==geometry();
+        for(int i=0;i<hz;++i) {
+            if(i==hz/3)game.runtime_.invoke("ekrani_salla");
+            step(((i+1)*65536/hz-i*65536/hz)/65536.f);
+        }
+        assert(game.controlled_player() && !game.controlled_player()->weapon_phase);
+        const auto current=game.actors_.random_state();
+        std::cout<<"Harabe projection "<<hz<<" Hz random "<<current<<std::endl;
+        if(hz==30) {baseline=current;camera=game.view().view;}
+        matched &= current==baseline && camera==game.view().view;
+    }
+    assert(matched && "actor projection changed with draw schedule or reload");
+}
+
 void game_death_check(Game& game,const std::filesystem::path& snapshot) {
     std::array<Matrix,3> reference{};
     bool matched=true;
@@ -545,6 +596,7 @@ int main(int argc,char** argv) {
             if(!saved) {
                 pusu::game_shake_check(game,snapshot);
                 pusu::game_death_check(game,snapshot);
+                pusu::game_projection_check(game,snapshot);
             }
             if(saved)for(int hz:{30,60,120,144,240})run(hz,true);
             if(measured) {

@@ -1239,8 +1239,12 @@ void ActorRuntime::land(ActorState& actor, Vec3 start, const Trace& hit) {
     combat_.land_sound(actor.entity, actor.kind != ActorKind::player, start, hit);
 }
 
+std::uint32_t ActorRuntime::next_random_word(std::uint32_t& state) noexcept {
+    return original_random(state);
+}
+
 std::uint32_t ActorRuntime::random_word() noexcept {
-    return original_random(random_state_);
+    return next_random_word(random_state_);
 }
 
 // Original AI 0043c1e0/0043ca40. Time values are milliseconds except authored

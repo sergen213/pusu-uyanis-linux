@@ -397,6 +397,16 @@ time into the next step. Camera collision samples the animated body on
 movement polls while the rendered view follows the current body pose.
 This diagnostic does not test a particular enemy encounter.
 
+### Harabe projected light
+
+The imported-data `--cadence` replay saves during the bright projection
+and compares vertex positions, texture coordinates and the simulation
+random state across a zero-time redraw and reload. It checks that the next
+movement step changes the projection. A later scripted camera shake must
+produce the same view and random state at 15, 30, 60, 120, 144 and 240 Hz.
+This changes the random sequence compared with previous native builds.
+The check covers simulation state and projection geometry only.
+
 ## Chapter 2 replay
 
 Use the installed game data to run the Harabe movement and reload scenario. The game creates a separate profile beside each new report. This diagnostic chapter start does not count as campaign progress.

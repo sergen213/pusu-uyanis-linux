@@ -210,7 +210,7 @@ public:
     void synchronize_clock_tick(std::uint32_t absolute_tick) noexcept { time_ = absolute_tick; }
     std::uint32_t random_word() noexcept;
     std::uint32_t random_state() const noexcept { return random_state_; }
-    void set_random_state(std::uint32_t state) noexcept { random_state_ = state; }
+    static std::uint32_t next_random_word(std::uint32_t& state) noexcept;
     void set_mouse_settings(float original_slider_setting, bool invert) noexcept;
     void set_player_input_mode(bool processing, bool use_only, bool menu) noexcept;
     void script_animation(EntityHandle actor);
