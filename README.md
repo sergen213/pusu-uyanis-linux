@@ -18,16 +18,16 @@ No game data is included: no disc images, Windows executables, the unofficial Wi
 
 ## Download
 
-Download the Linux x86-64 archive and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Versions 0.1.2 and 0.1.3 use system libraries. Read `INSTALL.md` in the archive before running the installer. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries.
+Download the Linux x86-64 archive and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Versions 0.1.2 through 0.1.4 use system libraries. Read `INSTALL.md` in the archive before running the installer. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf Pusu-Linux-0.1.3-x86_64.tar.gz
-cd Pusu-Linux-0.1.3
+tar -xzf Pusu-Linux-0.1.4-x86_64.tar.gz
+cd Pusu-Linux-0.1.4
 ./bin/pusu-installer
 ```
 
-**Reinstalling after a case collision** — use the 0.1.3 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
+**Reinstalling after a case collision** — use the 0.1.4 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
 
 The built-in updater expects an AppImage. Install these versions manually into a fresh directory if your existing installation uses bundled libraries. Keep the earlier installation until you have verified that the new one runs.
 
