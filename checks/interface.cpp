@@ -21,6 +21,119 @@
 #include <vector>
 #include <tuple>
 
+namespace pusu {
+void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
+    // Exercise both shipped _on_taken handlers through the level's collision geometry.
+    const auto advance=[&] {
+        game.media_.update(1.f/60);
+        game.update(1.f/60,{});
+    };
+    const auto heard=[&](std::string_view name) {
+        return std::ranges::any_of(game.sounds_,[&](const auto& source){
+            return source.name==name && !source.channels.empty() && source.channels.back()!=0;
+        });
+    };
+    const auto check_channel=[&](std::string_view name) {
+        const auto source=std::ranges::find(game.sounds_,name,&Game::SoundSource::name);
+        assert(source!=game.sounds_.end() && !source->channels.empty());
+        const auto live=game.media_.snapshot();
+        const auto channel=std::ranges::find(live.sounds,source->channels.back(),&SoundState::id);
+        assert(channel!=live.sounds.end() && channel->path==source->path);
+        assert(!channel->spatial && !channel->loop && channel->category==3);
+    };
+    const auto enter=[&](const char* chapter) {
+        game.start_chapter(chapter);
+        game.update(0,{});
+        const auto ready=[&]{return game.controlled_player() &&
+            (game.level_name_!="askeri_us_1" || game.retry_checkpoint_=="askeri_us_1_0");};
+        for(int i=0;i<180*60 && !ready();++i)advance();
+        if(!ready())throw std::runtime_error("No control before pickup in "+game.level_name_);
+    };
+    const auto collect=[&](const char* item,const char* sound) {
+        const auto it=std::ranges::find(game.entities_,item,&Game::Entity::name);
+        if(it==game.entities_.end() || !it->alive || !it->model.has_bounds)
+            throw std::runtime_error(std::string("Missing pickup geometry for ")+item);
+        const auto handle=it->handle;
+        const auto& bounds=it->model.bounds;
+        const auto center=(bounds.minimum+bounds.maximum)*.5f;
+        // The card is planar. Use the same box query as ActorRuntime::motion_hooks.
+        const auto hull=game.controlled_player()->hull;
+        const auto half=(hull.maximum-hull.minimum)*.5f;
+        const auto from=transform_point(it->orientation,{bounds.minimum.x-std::hypot(half.x,half.y)-1,center.y,center.z});
+        const auto to=transform_point(it->orientation,center);
+        assert(!game.host_inventory_contains(item) && !heard(sound));
+        const auto segment=to-from;
+        game.trace_motion(from,original_normalized(segment),original_length(segment),hull,0,0x200,7,true,game.player_,true);
+        if(std::string_view(item)=="anahtar"){
+            const auto cue=std::ranges::find(game.actor_events_,"card_taken",&ActorEvent::name);
+            assert(cue!=game.actor_events_.end() && cue->kind==ActorEvent::Kind::sound);
+            assert(cue->category=="effect" && !cue->entity && !cue->environment_sound);
+        }
+        game.dispatch_actor_events();
+        if(game.entities_[handle-1].alive || !game.host_inventory_contains(item) || !heard(sound))
+            throw std::runtime_error(std::string("Incomplete scripted pickup for ")+item+" alive "+
+                std::to_string(game.entities_[handle-1].alive)+" inventory "+std::to_string(game.host_inventory_contains(item))+
+                " audio "+std::to_string(heard(sound)));
+        check_channel(sound);
+    };
+    enter("6");
+    collect("obj_c4_bomb","c4_alindi");
+    enter("9");
+    const auto use_door=[&] {
+        const auto& triggers=game.level_->triggers;
+        const auto door=std::ranges::find(triggers,"tunnel_door_01_open_1",&Trigger::name);
+        assert(door!=triggers.end());
+        game.host_set_position(game.player_,(door->bounds.minimum+door->bounds.maximum)*.5f);
+        GameInput key{};key.use=true;
+        game.update(.05f,key);
+        game.update(.05f,{});
+        if(!game.cinematic_ || game.input_processing_)throw std::runtime_error("Tunnel door did not process Use");
+    };
+    const auto wait_for=[&](const char* name) {
+        for(int i=0;i<65 && !heard(name);++i)advance();
+        if(!heard(name))throw std::runtime_error(std::string("Missing scripted sound ")+name);
+    };
+    const auto wait_control=[&](int seconds) {
+        for(int i=0;i<seconds*60+3 && !game.controlled_player();++i)advance();
+        if(!game.controlled_player())throw std::runtime_error("Tunnel sequence failed to return control");
+    };
+    const auto take_card=[&](int delay) {
+        collect("anahtar","kart_alma");
+        assert(game.cinematic_ && !game.input_processing_ && !heard("bir_kart_buldum"));
+        const auto acquired=game.game_tick_;
+        wait_for("bir_kart_buldum");
+        check_channel("bir_kart_buldum");
+        assert(game.game_tick_-acquired>=1000 && game.game_tick_-acquired<=1017);
+        const auto spoken=game.game_tick_;
+        wait_control(delay);
+        assert(game.game_tick_-spoken>=delay*1000 && game.game_tick_-spoken<=delay*1000+17);
+    };
+    const auto before_card=temporary/"before-card.psv";
+    game.save(before_card);
+    use_door();
+    wait_for("giris_reddedildi");
+    assert(game.host_svar_value("kapiyi_denedi")==1 && !game.host_svar_value("tunel_kapisi_acidi"));
+    wait_for("kapi_kart_olmadan_acilmaz");
+    wait_control(3);
+    take_card(1);
+    game.load(before_card);
+    take_card(4);
+    game.save_checkpoint("_card");
+    game.host_inventory_remove("anahtar");
+    assert(!game.host_inventory_contains("anahtar"));
+    game.load_checkpoint(Game::checkpoint_path("_card"));
+    game.update(0,{}); // Fresh checkpoint dispatch resets the movement deadline.
+    assert(game.host_inventory_contains("anahtar"));
+    use_door();
+    wait_for("giris_onaylandi");
+    assert(game.host_svar_value("tunel_kapisi_acidi")==1 && !game.host_svar_value("durum_tunnel"));
+    wait_for("tunel_kapi_acilma");
+    assert(game.host_svar_value("durum_tunnel")==1);
+    wait_control(8);
+    assert(heard("demek_kart_burayi_aciyormus") && !heard("iste_kapi_acildi"));
+}
+} // namespace pusu
+
 namespace {
 // Compare skipped-frame playback to an uninterrupted RGBA decode on stdin.
 int compare_video(const pusu::AssetStore& assets,const char* path,std::string_view frames) {
@@ -296,6 +409,7 @@ int main(int argc,char** argv) {
             return 0;
         }
         pusu::game_save_check(game); // The guarded helper owns boot/new_game/first update.
+        pusu::game_pickup_check(game,temporary);
         // Follow the helicopter script through its fullscreen movie and scene handoff.
         game.start_chapter("14");
         constexpr auto movie="textures/3te_white_room/shd_dm_islemi_3";

@@ -888,7 +888,8 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
                             actors_.add_inventory(pickup_actor,e.name);
                             if (scene_equal(e.name,"anahtar")) {
                                 ActorEvent sound;
-                                sound.kind=ActorEvent::Kind::sound;sound.entity=pickup_actor;
+                                // 0041648b via 0041f710 passes a null position for the direct 2D cue.
+                                sound.kind=ActorEvent::Kind::sound;
                                 sound.name="card_taken";sound.category="effect";
                                 actor_events_.push_back(std::move(sound));
                             }

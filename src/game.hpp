@@ -285,6 +285,7 @@ private:
     MediaSnapshot read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;
     friend void game_save_check(Game&);
+    friend void game_pickup_check(Game&,const std::filesystem::path&);
     Matrix attachment_world(std::uint32_t handle, std::string_view attachment);
     bool has_attachment(std::uint32_t handle, std::string_view attachment) const;
     double animation_duration(std::uint32_t handle, std::string_view clip);
