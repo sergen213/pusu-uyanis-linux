@@ -241,6 +241,17 @@ int main(int argc,char** argv) {
         advance_animation_controller(fine,200,tick,nullptr,false,true);
     assert(coarse.start_tick==267 && coarse.sample_tick==82);
     assert(fine.start_tick==coarse.start_tick && fine.sample_tick==coarse.sample_tick);
+    // A reversal at full weight resumes immediately, even when first drawn later.
+    for(float blend:{1.f,.802f,.60399997f}) {
+        coarse=fine=incoming;
+        coarse.blend=fine.blend=blend;
+        advance_animation_controller(coarse,200,249,nullptr,false,true);
+        for(unsigned tick=151;tick<=249;++tick)
+            advance_animation_controller(fine,200,tick,nullptr,false,true);
+        const unsigned delay=blend==1.f?0u:blend==.802f?33u:66u;
+        assert(coarse.start_tick==100+delay && coarse.sample_tick==149-delay);
+        assert(fine.start_tick==coarse.start_tick && fine.sample_tick==coarse.sample_tick);
+    }
     advance_animation_controller(incoming,200,200);
     advance_animation_controller(outgoing,200,200);
     assert(near(incoming.blend,.3f)&&near(outgoing.blend,.7f));

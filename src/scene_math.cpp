@@ -268,18 +268,22 @@ void advance_animation_controller(AnimationControllerState& state,std::uint32_t 
         }
     } else if(state.flags&12) {
         const bool incoming=state.flags&8;
-        const auto weight=[&](float base,std::uint32_t ms) {
-            const long double ticks=static_cast<float>(ms);
-            return static_cast<float>(base+(ticks/1000)*(incoming?6:-6));
-        };
-        // Full fades start at pause_tick. Preserve partial reversals and older checkpoint weights.
-        const float initial=incoming?0.f:1.f;
-        const bool full=player_clock && state.blend==weight(initial,state.fade_tick-state.pause_tick);
-        state.blend=full ? weight(initial,now-state.pause_tick) : weight(state.blend,now-state.fade_tick);
-        state.fade_tick=now;
+        // Player fades move six thousandths per ms, even when reversed partway through.
+        const auto elapsed=now-state.fade_tick;
+        const double scaled=state.blend*1000.;
+        const double units=player_clock?std::round(scaled):0;
+        if(player_clock && units>=0 && units<=1000 &&
+           std::abs(scaled-units)<=1000*std::numeric_limits<float>::epsilon()) {
+            const auto remaining=static_cast<std::uint32_t>(incoming?1000-units:units);
+            state.fade_tick+=std::min(elapsed,(remaining+5)/6);
+            state.blend=static_cast<float>((units+(incoming?6.:-6.)*elapsed)/1000);
+        } else {
+            // Retain the original incremental path for scripts and arbitrary checkpoint weights.
+            const long double ticks=static_cast<float>(elapsed);
+            state.blend=static_cast<float>(state.blend+(ticks/1000)*(incoming?6:-6));
+            state.fade_tick=now;
+        }
         if((incoming && state.blend>=1) || (!incoming && state.blend<=0)) {
-            // Resume on the first integral millisecond at 6/s, even after a delayed draw.
-            if(full)state.fade_tick=state.pause_tick+(1000u+5)/6;
             if(!incoming) {reset_animation_controller(state);return;}
             state.blend=1;state.flags&=~8u;
             play_animation_controller(state,state.animation_mode,state.fade_tick);

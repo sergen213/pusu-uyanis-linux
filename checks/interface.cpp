@@ -60,6 +60,33 @@ void game_projection_check(Game& game,const std::filesystem::path& snapshot) {
         game.media_.update(dt);
         game.update(dt,input);
     };
+    const auto reversals=snapshot.parent_path()/"reversals.psv";
+    for(int i=0;i<30;++i)step(1.f/30);
+    assert(game.controlled_player());
+    game.save(reversals);
+
+    // Interrupt crouch and locomotion fades before they reach full weight.
+    std::vector<std::vector<Matrix>> poses;
+    for(int hz:{30,60,120,144,240,15}) {
+        game.load(reversals);
+        step(0);
+        for(int i=30;i<180;i+=2) {
+            GameInput move{};
+            move.forward_down=i%8<4;
+            move.walk=i%12<6;
+            move.crouch=i%16<8;
+            const int frames=(i+2)*hz/30-i*hz/30;
+            const int span=(i+2)*65536/30-i*65536/30;
+            for(int j=0;j<frames;++j)step(((j+1)*span/frames-j*span/frames)/65536.f,move);
+            const auto pose=game.controlled_pose();
+            assert(!pose.empty());
+            if(hz==30)poses.emplace_back(pose.begin(),pose.end());
+            assert(std::ranges::equal(pose,poses.at((i-30)/2)));
+        }
+        std::cout<<"Harabe reversals "<<hz<<" Hz matched "<<poses.size()<<" poses"<<std::endl;
+    }
+    assert(poses.front()!=poses.back());
+    game.load(snapshot);
     step(0);
     for(int i=0;i<118;++i)step(1.f/30);
     GameInput input{};

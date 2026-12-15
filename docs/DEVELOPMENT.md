@@ -431,9 +431,11 @@ animation on slot 5 at 4600 ms, including the clip start tick, at the same
 six rates. It verifies that the action finishes within the next second.
 The controlled player now selects clips on movement polls. Scripted actors
 still select at render time. The elapsed reload deadline can occur
-between polls. Pose sampling continues on every draw. Full player fades
-use elapsed time from the pause tick and resume on the first millisecond
-at full weight. Partial reversals retain their existing blend. Player
+between polls. Pose sampling continues on every draw. Player fades advance
+six thousandths per millisecond and resume at the first millisecond of
+full weight, including mid-fade reversals. The cadence check interrupts
+crouching and walking at 75 shared boundaries. It compares the player
+pose at 15, 30, 60, 120, 144 and 240 updates per second. Player
 loops carry integer milliseconds so the original float truncation cannot
 add a millisecond each time a different frame observes the wrap.
 These scheduling changes target consistent native playback across rates.
