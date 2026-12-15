@@ -50,6 +50,10 @@ public:
     std::uint64_t resource_revision() const noexcept { return resource_revision_; }
     void show_menu(std::string_view page = "ana_sayfa");
     void hide_menu();
+    std::optional<float> credits_scroll() const noexcept {
+        if(menu_visible_ && !loading_visible_ && active_page_=="emegi_gecenler")return scroll_;
+        return std::nullopt;
+    }
     bool captures_input() const noexcept { return menu_visible_ || binding_ != nullptr || loading_visible_; }
     bool wants_relative_mouse() const noexcept { return !captures_input(); }
     void show_hud(bool value) noexcept { hud_visible_=value; }

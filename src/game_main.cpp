@@ -69,8 +69,9 @@ Options options(int argc, char** argv) {
         else throw std::runtime_error("Unknown argument: " + std::string(argument));
     }
     if (int(result.list) + int(result.capabilities) + int(result.help) +
-        int(!result.report.empty()) + int(!result.chapter.empty()) > 1)
-        throw std::runtime_error("Choose one of --list-renderers, --capabilities, --chapter, --self-test or --help");
+        int(!result.report.empty() || !result.chapter.empty()) > 1 ||
+        (!result.report.empty() && !result.chapter.empty() && result.chapter!=pusu::Game::chapter_level("14")))
+        throw std::runtime_error("Only --chapter 14 supports --self-test. Other launch modes are exclusive.");
     return result;
 }
 void isolate_chapter(const std::string& chapter) {
@@ -414,8 +415,54 @@ struct SelfTest {
         event.key.state=SDL_RELEASED;
         push(event);
     }
+    bool finale{}, movie{}, turned{}, father_scene{}, final_walk{}, credits_done{};
+    std::optional<float> first_scroll;
+    float scroll_delta{};
+    static constexpr std::array<std::string_view,5> route{
+        "bitis_demosu_helikopter","beyaz_odaya_gecis_2013","beyaz_oda_2013","bitis_demosu_2013","end_game"};
+    std::vector<std::uint32_t> entries;
+
+    void start_finale() {
+        finale=true;
+        cues={{{"sound/demo/fatihin_yakalanisi.ogg"},{"sound/demo/fatihin_sorgulanmasi.ogg"},
+               {"sound/demo/beyaz_odaya_gecis.ogg"},{"sound/demo/bitis_demosu.ogg"}}};
+    }
+    std::string_view finale_action(const pusu::Game& game) {
+        if(game.level_name()!=route[2])return {};
+        const auto* player=game.controlled_player();
+        if(!player)return {};
+        // Align with the final corridor. The father sequence turns the player toward the exit.
+        if(father_scene){final_walk=true;return "forward";}
+        if(player->position.x>=50)turned=true;
+        return turned?"left":"forward";
+    }
+    void present_finale(const Window& window,const pusu::Game& game,const pusu::RenderScene& scene,
+                        const pusu::Interface& ui,const pusu::Media& media) {
+        window.drawable_size(width,height);
+        if(!load_ms && scene.level)load_ms=elapsed();
+        if(game.level_name()!=level){
+            level=game.level_name();
+            if(entries.size()>=route.size() || level!=route[entries.size()])
+                throw std::runtime_error("Unexpected finale transition to "+level);
+            entries.push_back(scene.tick_milliseconds);
+        }
+        observe_audio(media,scene.tick_milliseconds);
+        if(level==route[0] && !movie)
+            movie=std::ranges::any_of(ui.draw_data(),[](const auto& q){
+                return q.full_viewport && q.shader=="textures/3te_white_room/shd_dm_islemi_3";
+            });
+        if(!control_ms && level==route[2] && game.controlled_player())control_ms=elapsed();
+        if(level==route[2] && turned && !game.controlled_player())father_scene=true;
+        if(level==route.back() && game.menu_visible() && !ui.draw_data().empty()){
+            if(auto offset=ui.credits_scroll()){
+                if(!first_scroll)first_scroll=offset;
+                scroll_delta=*first_scroll-*offset;
+            }
+        }
+    }
     void presented(const Window& window, pusu::Game& game, const pusu::RenderScene& scene,
                    const pusu::Interface& ui, const pusu::Media& media) {
+        if(finale)return present_finale(window,game,scene,ui,media);
         const auto now=Clock::now();
         if (!menu) {
             if (!game.menu_visible() || ui.draw_data().empty()) throw std::runtime_error("Missing main menu");
@@ -497,20 +544,25 @@ struct SelfTest {
             return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
         };
         const auto distance=displacement(before,after), camera=displacement(camera_before,camera_after);
-        if (error.empty() && (!resumed || restore!=Restore::done || times.empty() || !std::isfinite(distance) || distance<=0 ||
-                              !std::isfinite(camera) || camera<=0))
-            error="Incomplete replay or missing player or camera displacement";
-        if (error.empty() && (door02.value_or(0)<1000 || door04.value_or(0)<1000))
-            error="Opening door animation missed the scripted one-second pause";
-        if (error.empty() && (movement.obstacle!="int_door_04" || !movement.first_contact ||
-                              movement.steps<=movement.first_contact || !(movement.travelled>=0 &&
-                              movement.travelled<movement.requested)))
-            error="Missing opening door collision during forward movement";
+        if(finale){
+            if(error.empty() && (!credits_done || !movie || !final_walk || entries.size()!=route.size()))
+                error="Incomplete chapter 14 replay or missing fullscreen movie";
+        } else {
+            if (error.empty() && (!resumed || restore!=Restore::done || times.empty() || !std::isfinite(distance) || distance<=0 ||
+                                  !std::isfinite(camera) || camera<=0))
+                error="Incomplete replay or missing player or camera displacement";
+            if (error.empty() && (door02.value_or(0)<1000 || door04.value_or(0)<1000))
+                error="Opening door animation missed the scripted one-second pause";
+            if (error.empty() && (movement.obstacle!="int_door_04" || !movement.first_contact ||
+                                  movement.steps<=movement.first_contact || !(movement.travelled>=0 &&
+                                  movement.travelled<movement.requested)))
+                error="Missing opening door collision during forward movement";
+        }
         for (const auto& cue : cues)
             if (error.empty() && (!cue.id || cue.furthest<=cue.first))
                 error="No observed mixer progress for "+std::string(cue.path);
         std::ostringstream json;
-        json << R"({"id":"new_game_walk_pause","engine_commit":)" << json_string(PUSU_REVISION)
+        json << R"({"id":)" << json_string(finale?"chapter_14_credits":"new_game_walk_pause") << R"(,"engine_commit":)" << json_string(PUSU_REVISION)
              << R"(,"renderer":)" << json_string(renderer) << R"(,"hardware":{"gpu":)" << json_string(device)
              << R"(,"driver":)" << json_string(driver) << R"(,"cpu_count":)" << SDL_GetCPUCount()
              << R"(},"width":)" << width << R"(,"height":)" << height << R"(,"msaa":)" << msaa
@@ -527,8 +579,18 @@ struct SelfTest {
              << R"(,"fsr_dispatches":)" << counts.upscaled
              << R"(,"vulkan_native_presentations":)" << counts.native
              << R"(,"generated_presentations":)" << counts.generated
-             << R"(,"passed":)" << error.empty()
-             << R"(,"expected":"New Game, surlar_1 intro, player and camera movement, door collision, paused doors 02 and 04, pause and resume, reload opening checkpoint, advancing demo, Fatih and music audio")"
+             << R"(,"passed":)" << error.empty();
+        if(finale){
+            json << R"(,"expected":"Chapter 14 movie, four advancing sounds, white room input, final scene and scrolling credits")"
+                 << R"(,"observed":{"level":)" << json_string(level) << R"(,"movie":)" << movie
+                 << R"(,"turned":)" << turned << R"(,"father_scene":)" << father_scene
+                 << R"(,"final_walk":)" << final_walk << R"(,"credits_scroll":)" << scroll_delta
+                 << R"(,"transitions":[)";
+            for(std::size_t i=0;i<entries.size();++i)
+                json << (i?",":"") << R"({"level":)" << json_string(route[i]) << R"(,"tick":)" << entries[i] << "}";
+            json << "]";
+        } else {
+            json << R"(,"expected":"New Game, surlar_1 intro, player and camera movement, door collision, paused doors 02 and 04, pause and resume, reload opening checkpoint, advancing demo, Fatih and music audio")"
              << R"(,"observed":{"menu":)" << menu << R"(,"level":)" << json_string(level)
              << R"(,"intro":)" << intro << R"(,"controlled":)" << walking << R"(,"paused":)" << paused
              << R"(,"resumed":)" << resumed << R"(,"distance":)" << (std::isfinite(distance)?std::to_string(distance):"null")
@@ -543,8 +605,9 @@ struct SelfTest {
              << R"(,"camera_distance":)" << (std::isfinite(camera)?std::to_string(camera):"null")
              << R"(,"playing_sounds":)" << sounds << R"(,"visible_skinned_objects":)" << animated
              << R"(,"door02_pause_ms":)" << (door02 ? std::to_string(*door02) : "null")
-             << R"(,"door04_pause_ms":)" << (door04 ? std::to_string(*door04) : "null")
-             << R"(,"audio":[)";
+             << R"(,"door04_pause_ms":)" << (door04 ? std::to_string(*door04) : "null");
+        }
+        json << R"(,"audio":[)";
         for (const auto& cue : cues)
             json << (&cue==cues.data() ? "" : ",") << R"({"path":)" << json_string(cue.path)
                  << R"(,"id":)" << cue.id << R"(,"first_tick":)" << cue.tick
@@ -662,7 +725,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
     while (!closing && !game.wants_quit()) {
-        if (test && test->elapsed()>300000) throw std::runtime_error("Self-test timed out after 300 seconds");
+        if (test && test->elapsed()>(test->finale?660000:300000)) throw std::runtime_error("Self-test timed out");
         pusu::GameInput input;
         bool pause{};
         SDL_Event event{};
@@ -729,7 +792,14 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             int count{};
             const Uint8* keys = SDL_GetKeyboardState(&count);
             std::array<Uint8,SDL_NUM_SCANCODES> replay{};
-            if (test && test->walking && test->capture.empty()) {
+            if(test && test->finale){
+                const auto action=test->finale_action(game);
+                if(!action.empty()){
+                    const auto key=interface.binding(action);
+                    if(key==SDL_SCANCODE_UNKNOWN)throw std::runtime_error("Missing finale movement binding");
+                    replay.at(key)=1;
+                }
+            } else if (test && test->walking && test->capture.empty()) {
                 const auto forward=interface.binding("forward");
                 if (forward==SDL_SCANCODE_UNKNOWN) throw std::runtime_error("No forward key");
                 replay.at(forward)=1;
@@ -780,7 +850,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         renderer.render(scene, interface.draw_data());
         if (capture_screen&&(!renderer.vulkan()||renderer.vulkan()->frame_ready())) screenshot(window,renderer.vulkan());
         std::filesystem::path evidence;
-        if (end_walk && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
+        if ((end_walk || (test && test->finale && test->scroll_delta>=60)) && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
             evidence=screenshot(window,renderer.vulkan());
         if (renderer.present()) {
             if(test) {
@@ -794,6 +864,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             renderer.after_present(scene, interface.draw_data());
             if (test) {
                 test->presented(window,game,scene,interface,media);
+                if(test->finale && !evidence.empty()){
+                    test->capture=std::move(evidence);
+                    test->credits_done=true;
+                    break;
+                }
                 if (!evidence.empty()) {
                     test->movement=game.end_movement_trace();
                     test->times.pop_back(); // Exclude synchronous readback and PNG encoding.
@@ -899,7 +974,7 @@ int main(int argc, char** argv) {
             std::cout <<
                 "Usage: pusu-game [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --chapter ID [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
-                "       pusu-game --self-test NEW.json [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
+                "       pusu-game --self-test NEW.json [--chapter 14] [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --list-renderers\n"
                 "       pusu-game --capabilities\n\n"
                 "--data DIR        Original game data extracted by the native installer.\n"
@@ -921,7 +996,10 @@ int main(int argc, char** argv) {
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
         const InstalledActivity activity;
         if (request.capabilities) { capabilities(); return 0; }
-        if (!request.report.empty()) test.open(request.report);
+        if (!request.report.empty()) {
+            test.open(request.report);
+            if(!request.chapter.empty())test.start_finale();
+        }
         auto settings = pusu::read_settings(request.settings);
         if (!request.renderer.empty()) settings.renderer = request.renderer;
         if (settings.renderer != "opengl" && settings.renderer != "vulkan")
@@ -943,7 +1021,7 @@ int main(int argc, char** argv) {
         test.msaa=settings.msaa;
         {
             pusu::AssetStore assets(request.data);
-            if (!request.chapter.empty()) isolate_chapter(request.chapter);
+            if (!test.file && !request.chapter.empty()) isolate_chapter(request.chapter);
             pusu::MaterialLibrary materials(assets);
             Window window(settings, false);
             Images images;

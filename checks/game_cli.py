@@ -61,6 +61,14 @@ def check(binary: Path) -> None:
         assert run("--self-test", str(report)).returncode != 0
         assert report.read_bytes() == original
 
+        finale = root / "finale.json"
+        failed = run("--chapter", "14", "--self-test", str(finale), "--data", str(root / "absent"))
+        assert failed.returncode != 0
+        result = json.loads(finale.read_bytes())
+        assert result["id"] == "chapter_14_credits" and not result["passed"] and result["failure"]
+        assert not result["observed"]["transitions"] and not result["evidence"]
+        assert len(result["observed"]["audio"]) == 4
+
         settings = root / "settings.ini"
         settings.write_text("width=not-a-number\n", encoding="utf-8")
         # Valid selectors reach the ordinary settings loader before opening a window.
