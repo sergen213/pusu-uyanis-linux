@@ -280,6 +280,15 @@ int main(int argc,char** argv) {
     subtitle.update_clock(1066);assert(subtitle.frame().rgba.empty());subtitle.update_clock(1067);assert(!subtitle.frame().rgba.empty());const auto first=subtitle.frame().seconds;assert(first>0);
     subtitle.update_clock(1133);assert(subtitle.frame().seconds==first);subtitle.update_clock(1134);assert(subtitle.frame().seconds>first);subtitle.update_clock(6676);assert(subtitle.frame().seconds==0);
     {const auto load=static_cast<std::uint32_t>(-51);pusu::VideoTexture tv(assets,"textures/3te_missions/tv_haydarpasa_1.avi",load);assert(tv.frame().rgba.empty());tv.update_clock(load+1);assert(!tv.frame().rgba.empty()&&tv.frame().seconds==0);tv.update_clock(16);assert(tv.frame().seconds>0);}
+    {
+        pusu::VideoTexture tv(assets,"textures/3te_missions/tv_surlar_1.avi",0);
+        // The first two boundaries catch integer division, the last catches extended precision.
+        for(auto [tick,index]:{std::pair{2046u,30}, {4092u,61}, {26155u,396}, {32604u,494}}){
+            tv.update_clock(tick);
+            const auto frame=tv.frame();
+            assert(!frame.rgba.empty() && std::llround(frame.seconds*500000/33333)==index);
+        }
+    }
     std::array<Uint8,SDL_NUM_SCANCODES> keyboard{};
     keyboard[SDL_SCANCODE_W]=1;assert(ui.action_down("forward",keyboard,0));keyboard[SDL_SCANCODE_W]=0;
     keyboard[SDL_SCANCODE_SPACE]=1;assert(ui.action_down("jump",keyboard,0));keyboard[SDL_SCANCODE_SPACE]=0;

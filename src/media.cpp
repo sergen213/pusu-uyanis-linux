@@ -815,10 +815,10 @@ struct VideoTexture::Impl {
     void refresh(std::uint32_t now){
         if(static_cast<std::uint32_t>(now-last)<=1000u/rate)return;
         last=now;
-        // 401768 explicitly rounds elapsed milliseconds to FLOAT32; the
-        // subsequent x87 operations and _ftol truncation use extended precision.
-        const long double elapsed=static_cast<float>(static_cast<std::uint32_t>(now-start));
-        auto index=static_cast<std::uint64_t>(((elapsed/1000.L)*1000.L)/milliseconds);
+        // 00401768 stores float elapsed time. The patched game's x87 control
+        // word at 004017a6 was 0x027f (53 bits). Both rounding steps matter.
+        const double elapsed=static_cast<float>(static_cast<std::uint32_t>(now-start));
+        auto index=static_cast<std::uint64_t>(((elapsed/1000.)*1000.)/milliseconds);
         if(index>=count){start=now;index=0;}
         movie.select_frame(static_cast<std::uint32_t>(index));
     }

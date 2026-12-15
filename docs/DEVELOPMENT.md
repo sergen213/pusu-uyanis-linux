@@ -169,6 +169,12 @@ for name in tv_haydarpasa_1 tv_surlar_1 Askeri_us_1 Giris_demosu_bolum_{1,2} Hay
 done
 ```
 
-The supplied clips use 66 ms steps in the engine. This comparison samples inside each interval. At exactly 32,604 ms, the native elapsed-time calculation selects frame 493 instead of the mathematical quotient 494. The pixel test does not establish original Windows timing at boundaries. Both paths use FFmpeg. This check covers indexed decoding and looping before GPU upload. It excludes gallery playback, dialogue synchronization and rendered subtitle placement.
+The supplied clips use 66 ms steps in the engine. This comparison samples inside each interval. Both paths use FFmpeg. This check covers indexed decoding and looping before GPU upload. It excludes gallery playback, dialogue synchronization and rendered subtitle placement.
 
 The imported-data `check_interface` also starts chapter 14 and advances the game at 60 updates per simulated second. It checks that the helicopter scene emits a fullscreen TV overlay using `tv_surlar_1.avi` for the scripted 4,000 ms and hands off to `beyaz_odaya_gecis_2013`. This exercises the script, UI draw list and material lookup. It does not measure real-time audio sync or establish campaign completion.
+
+### AVI clock precision
+
+The patched Windows executable (SHA-256 `06c7030a11ad224a4eeef00026936196dbfcc4b698dfad9736b46ed7f7f1eb2f`) stores elapsed time as a float at `00401768`. It divides by 1,000, multiplies by 1,000 and divides by the integer sample duration before truncation. The x87 control word was `0x027f` at the sample comparison in a private Wine test with a TV material assigned to visible walls. This selects 53-bit precision and nearest rounding. The debugger captured one observation at 26,155 ms, sample 396 of 1,160. Wine subsequently reported a stack overflow. The observation establishes the active precision in this run. It does not directly measure any boundary where precision affects the result.
+
+The native clock now uses double precision for the three operations after the float store. The imported interface test checks zero-based TV indices 30, 61 and 494 at 2,046, 4,092 and 32,604 ms, respectively. These predictions come from reproducing the instruction sequence with the observed x87 control word. The previous extended-precision calculation gave 31, 62 and 493. Simplifying the expression to integer division also changes the first two results. Avoid fast-math reassociation here.
