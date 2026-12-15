@@ -24,6 +24,8 @@ The [chapter 14 replay](DEVELOPMENT.md#chapter-14-replay) on `c9aa2bf` reached s
 
 The ray-query run used filtered two-bounce diffuse lighting, AO, contact shadows, FSR at 686×515 and frame generation. It recorded 4,891 upscales, 5,053 native and 4,839 generated presentation requests. Synchronization validation reported no errors. The scene clock advanced 382.310 seconds between the first observed sound and credits, compared with 381.052 on OpenGL and 381.062 on Vulkan raster without validation. Rendering load and validation settings differed. Exact timing parity remains open.
 
+The Vulkan raster repeat with synchronization validation reached credits without a validation error, but the final sound was first observed **23.636 seconds** after scene entry. The other runs measured 5.013–5.038 seconds. The mixer cursor reached only 80.922 seconds in the repeat. A concurrent build overlapped the scene entry. Its effect is unknown. The verifier reports the offset and furthest cursor separately because the replay checks progression and cannot certify synchronization.
+
 ### Checkpoint audio
 
 A checkpoint could report the expected music position while playing samples from another Ogg page. The native decoder now discards the prefix before publishing a restored stream and prepares the existing audio buffer before playback. The save format is unchanged.

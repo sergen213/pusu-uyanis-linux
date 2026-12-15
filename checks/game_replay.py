@@ -55,7 +55,9 @@ def verify_finale(result):
             or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
             or struct.unpack_from(">II", image, 16) != (result["width"], result["height"])):
         raise RuntimeError("incomplete or incorrectly sized credits PNG")
-    print(json.dumps(dict(scene_ticks=ticks, credits_scroll=state["credits_scroll"])))
+    print(json.dumps(dict(scene_ticks=ticks, credits_scroll=state["credits_scroll"],
+                          final_sound_offset_ms=state["audio"][-1]["first_tick"] - ticks[3],
+                          final_sound_furthest_seconds=state["audio"][-1]["furthest_seconds"])))
 
 
 def verify(directory, renderer, rays, require_audio=False, require_ao=False, require_gpu=False, require_gi=False, require_contacts=False,
