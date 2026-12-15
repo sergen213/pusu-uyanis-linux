@@ -596,6 +596,19 @@ def _check_elf_identity(source: Path, digest: str, pins: dict[Path, str]) -> Non
         raise ValueError("expected_elf_sha256 original binary identity mismatch: " + str(source))
 
 
+def _check_portable_paths(value, key=""):
+    # Supplied evidence is published verbatim. Never silently rewrite its selectors.
+    if isinstance(value, dict):
+        for field, item in value.items():
+            _check_portable_paths(item, field)
+    elif isinstance(value, list):
+        for item in value:
+            _check_portable_paths(item, key)
+    elif key in {"path", "files", "globs", "notices", "copyright_files"} and isinstance(value, str):
+        if Path(value).is_absolute():
+            raise ValueError(f"portable manifest requires relative provenance paths in {key}")
+
+
 def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir: Path, *, strict: bool = True, portable: bool = False) -> list[dict]:
     """Bundle genuine available materials and aggregate unresolved obligations.
 
@@ -611,6 +624,8 @@ def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir
     provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
     if not isinstance(provenance, dict) or provenance.get("version") != 1:
         raise ValueError("provenance must be an object with version 1")
+    if portable:
+        _check_portable_paths(provenance)
     identity_pins = provenance.get("expected_elf_sha256", {})
     if not isinstance(identity_pins, dict):
         raise ValueError("expected_elf_sha256 must map relative original-file paths to SHA256")

@@ -200,6 +200,15 @@ def check_portable_inputs():
             else:
                 raise AssertionError("portable display names bypassed original file pins")
         assert outputs[0] == outputs[1]
+        for override in ({"files": [str(elf)]}, {"notices": [{"path": str(elf)}]}):
+            entry = {"package": "test", "version": "1", "files": ["runtime"], "origin": "fixture", **override}
+            provenance.write_text(json.dumps({"version": 1, "packages": [entry]}))
+            try:
+                bundle_licenses([record], provenance, base / "absolute", strict=False, portable=True)
+            except ValueError as error:
+                assert "relative provenance paths" in str(error)
+            else:
+                raise AssertionError("absolute override leaked into portable provenance")
 
 
 def main():

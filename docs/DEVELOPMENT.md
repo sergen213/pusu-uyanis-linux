@@ -61,7 +61,10 @@ For independent build directories, add `--portable-manifest` to
 inputs by filename and SHA-256. The builder still checks each original path,
 owner and supplied hash before writing metadata. An unattributed private
 ELF keeps its unresolved obligations and uses a digest-based notice directory.
-Keep the producer's provenance file for the original path mapping.
+Use paths relative to the provenance file for file selectors and notice
+entries. Portable mode rejects absolute paths in those fields because the
+manifest preserves supplied provenance. Keep the producer's provenance
+file for the original path mapping.
 
 Compare both images with `sha256sum` after rebuilding in separate roots.
 The option leaves supplied notices, artwork records and binaries intact.
