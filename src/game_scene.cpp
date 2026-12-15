@@ -566,7 +566,8 @@ void Game::advance_character_controllers(std::uint32_t only) {
             if(animation==animations_.end()) {reset_animation_controller(playback);continue;}
             const auto* master=character_controller(playback.entity,playback.master_channel);
             advance_animation_controller(playback,animation_duration_ms(animation->second),game_tick_,master,
-                master && scene_equal(master->clip,playback.master_clip));
+                master && scene_equal(master->clip,playback.master_clip),
+                playback.entity==player_ && controlled_player());
         }
 }
 

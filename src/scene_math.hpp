@@ -86,7 +86,7 @@ void fade_animation_controller(AnimationControllerState& state,std::uint32_t fla
                                std::uint32_t duration,std::uint32_t now) noexcept;
 void advance_animation_controller(AnimationControllerState& state,std::uint32_t duration,
                                   std::uint32_t now,const AnimationControllerState* master=nullptr,
-                                  bool master_matches=false) noexcept;
+                                  bool master_matches=false,bool player_clock=false) noexcept;
 // Output spans are caller-owned; the mesh and clips remain borrowed.
 struct AnimationLayer;
 class PoseEvaluator {

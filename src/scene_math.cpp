@@ -257,7 +257,7 @@ void fade_animation_controller(AnimationControllerState& state,std::uint32_t fla
 }
 void advance_animation_controller(AnimationControllerState& state,std::uint32_t duration,
                                   std::uint32_t now,const AnimationControllerState* master,
-                                  bool master_matches) noexcept {
+                                  bool master_matches,bool player_clock) noexcept {
     if(!state.active || (state.flags&3)==3)return;
     if(duration!=0 && (state.flags&3)==2 && state.animation_mode==3)
         state.sample_tick=duration-state.sample_tick;
@@ -266,21 +266,23 @@ void advance_animation_controller(AnimationControllerState& state,std::uint32_t 
         if(!master || !master->active || (master->flags&3)==3 || !master_matches) {
             reset_animation_controller(state);return;
         }
-    } else if(state.flags&8) {
-        const long double ticks=static_cast<float>(std::uint32_t(now-state.fade_tick));
-        state.blend=static_cast<float>((ticks/1000)*6+state.blend);
+    } else if(state.flags&12) {
+        const bool incoming=state.flags&8;
+        const auto weight=[&](float base,std::uint32_t ms) {
+            const long double ticks=static_cast<float>(ms);
+            return static_cast<float>(base+(ticks/1000)*(incoming?6:-6));
+        };
+        // Full fades start at pause_tick. Preserve partial reversals and older checkpoint weights.
+        const float initial=incoming?0.f:1.f;
+        const bool full=player_clock && state.blend==weight(initial,state.fade_tick-state.pause_tick);
+        state.blend=full ? weight(initial,now-state.pause_tick) : weight(state.blend,now-state.fade_tick);
         state.fade_tick=now;
-        if(state.blend>=1) {
+        if((incoming && state.blend>=1) || (!incoming && state.blend<=0)) {
+            // Resume on the first integral millisecond at 6/s, even after a delayed draw.
+            if(full)state.fade_tick=state.pause_tick+(1000u+5)/6;
+            if(!incoming) {reset_animation_controller(state);return;}
             state.blend=1;state.flags&=~8u;
-            play_animation_controller(state,state.animation_mode,now);
-        }
-    } else if(state.flags&4) {
-        const long double ticks=static_cast<float>(std::uint32_t(now-state.fade_tick));
-        state.blend=static_cast<float>(state.blend-(ticks/1000)*6);
-        state.fade_tick=now;
-        if(state.blend<=0) {
-            state.blend=0;state.flags&=~4u;
-            reset_animation_controller(state);return;
+            play_animation_controller(state,state.animation_mode,state.fade_tick);
         }
     }
     if(state.animation_mode==4) {controller_sample(state);return;}
@@ -296,7 +298,8 @@ void advance_animation_controller(AnimationControllerState& state,std::uint32_t 
             if(state.animation_mode==0) {reset_animation_controller(state);return;}
             if(state.animation_mode==2) {
                 state.sample_tick%=duration;
-                state.start_tick=controller_anchor(now,state.sample_tick);
+                // Repeating FTOL at different draw times loses up to one millisecond per loop.
+                state.start_tick=player_clock ? now-state.sample_tick : controller_anchor(now,state.sample_tick);
             } else if(state.animation_mode==1 || state.animation_mode==3) {
                 state.sample_tick=duration-5;
                 state.start_tick=controller_anchor(now,duration-1);

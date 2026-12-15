@@ -413,8 +413,14 @@ A separate fresh chapter 2 replay in `--cadence` compares the dependent
 animation on slot 5 at 4600 ms, including the clip start tick, at the same
 six rates. It verifies that the action finishes within the next second.
 The controlled player now selects clips on movement polls. Scripted actors
-still select at render time. Pose sampling continues on every draw, so
-small blend differences remain possible between rates.
+still select at render time. The elapsed reload deadline can occur
+between polls. Pose sampling continues on every draw. Full player fades
+use elapsed time from the pause tick and resume on the first millisecond
+at full weight. Partial reversals retain their existing blend. Player
+loops carry integer milliseconds so the original float truncation cannot
+add a millisecond each time a different frame observes the wrap.
+These scheduling changes target consistent native playback across rates.
+The original clock conversion remains covered by the non-player tests.
 
 ## Chapter 2 replay
 

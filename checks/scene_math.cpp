@@ -235,6 +235,12 @@ int main(int argc,char** argv) {
     incoming.blend=0;
     fade_animation_controller(incoming,8,200,150);
     fade_animation_controller(outgoing,4,200,150);
+    auto coarse=incoming,fine=incoming;
+    advance_animation_controller(coarse,200,349,nullptr,false,true);
+    for(unsigned tick=151;tick<=349;++tick)
+        advance_animation_controller(fine,200,tick,nullptr,false,true);
+    assert(coarse.start_tick==267 && coarse.sample_tick==82);
+    assert(fine.start_tick==coarse.start_tick && fine.sample_tick==coarse.sample_tick);
     advance_animation_controller(incoming,200,200);
     advance_animation_controller(outgoing,200,200);
     assert(near(incoming.blend,.3f)&&near(outgoing.blend,.7f));
@@ -315,6 +321,10 @@ int main(int argc,char** argv) {
     assert(looped.sample_tick==199&&looped.loop);
     advance_animation_controller(looped,200,200);
     assert(looped.sample_tick==0&&looped.start_tick==200);
+    auto player_loop=looped;
+    advance_animation_controller(player_loop,200,450,nullptr,false,true);
+    advance_animation_controller(player_loop,200,451,nullptr,false,true);
+    assert(player_loop.start_tick==400 && player_loop.sample_tick==51);
     advance_animation_controller(looped,200,450);
     assert(looped.sample_tick==50);
     ramp_pose.evaluate(looped.elapsed,true,animated);
