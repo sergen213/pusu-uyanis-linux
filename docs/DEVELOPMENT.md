@@ -407,6 +407,15 @@ produce the same view and random state at 15, 30, 60, 120, 144 and 240 Hz.
 This changes the random sequence compared with previous native builds.
 The check covers simulation state and projection geometry only.
 
+### Player animation timing
+
+A separate fresh chapter 2 replay in `--cadence` compares the dependent
+animation on slot 5 at 4600 ms, including the clip start tick, at the same
+six rates. It verifies that the action finishes within the next second.
+The controlled player now selects clips on movement polls. Scripted actors
+still select at render time. Pose sampling continues on every draw, so
+small blend differences remain possible between rates.
+
 ## Chapter 2 replay
 
 Use the installed game data to run the Harabe movement and reload scenario. The game creates a separate profile beside each new report. This diagnostic chapter start does not count as campaign progress.

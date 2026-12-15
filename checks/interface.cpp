@@ -22,6 +22,38 @@
 #include <tuple>
 
 namespace pusu {
+void game_layer_check(Game& game,const std::filesystem::path& transition) {
+    GameInput input{};
+    input.fire=true;
+    const auto step=[&](float dt,GameInput value={}) {
+        game.media_.update(dt);
+        game.update(dt,value);
+    };
+    bool matched=true;
+    game.start_chapter("2");
+    for(int i=0;i<118;++i)step(1.f/30);
+    step(1.f/30,input);
+    for(int i=0;i<3;++i)step(1.f/30);
+    game.runtime_.invoke("ekrani_salla");
+    assert(game.controlled_player() && game.controlled_player()->shoot_flag);
+    game.save(transition);
+    std::string clip;
+    std::uint32_t start{};
+    for(int hz:{30,60,120,144,240,15}) {
+        game.load(transition);
+        for(int i=0;i<hz*16/30;++i)step(1.f/hz);
+        if(hz*16%30)step((hz*16%30)/(30.f*hz));
+        const auto layer=game.controlled_animation(5);
+        std::cout<<"Harabe layer "<<hz<<" Hz "<<layer.clip<<" start "<<layer.start_tick<<std::endl;
+        if(hz==30) {clip=layer.clip;start=layer.start_tick;}
+        matched &= game.game_tick_==4600 && !clip.empty() &&
+                   layer.clip==clip && layer.start_tick==start;
+        for(int i=0;i<hz;++i)step(1.f/hz);
+        assert(game.controlled_player() && !game.controlled_player()->shoot_flag);
+    }
+    assert(matched && "dependent animation changed with draw schedule");
+}
+
 void game_projection_check(Game& game,const std::filesystem::path& snapshot) {
     game.load(snapshot);
     const auto step=[&](float dt,GameInput input={}) {
@@ -506,6 +538,14 @@ int main(int argc,char** argv) {
         SDL_setenv("SDL_AUDIODRIVER","dummy",1);
         pusu::MaterialLibrary materials(assets);pusu::Settings runtime_settings;pusu::Interface runtime_ui(assets,runtime_settings,materials);
         pusu::Media media(assets,runtime_settings);
+        if(cadence && argc==3) {
+            // First chapter update needs a fresh clock, independent of the movement fixture.
+            pusu::Interface ui(assets,runtime_settings,materials);
+            pusu::Game replay(assets,materials,runtime_settings,ui,media);
+            ui.set_media(media);
+            replay.boot();
+            pusu::game_layer_check(replay,temporary/"transition.psv");
+        }
         pusu::Game game(assets,materials,runtime_settings,runtime_ui,media);
         runtime_ui.set_action_handler([&](const pusu::MenuAction& value){game.action(value);});
         struct UnbindGameActions {pusu::Interface& ui;~UnbindGameActions(){ui.set_action_handler({});}} unbind{runtime_ui};

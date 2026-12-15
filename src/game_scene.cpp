@@ -678,7 +678,7 @@ void Game::update_animations(float) {
             if(restore_camera) selected_camera_=previous_camera;
         }
     }
-    actors_.prepare_render(game_tick_,33);
+    actors_.prepare_render(game_tick_,33,controlled_player()!=nullptr);
     dispatch_actor_events();
 }
 

@@ -220,7 +220,8 @@ public:
     RenderCamera camera(bool movement_camera);
     Matrix frame(EntityHandle actor, int selector) const;
     void set_position(EntityHandle actor, Vec3 position);
-    void prepare_render(std::uint32_t render_tick, std::uint32_t interval);
+    void advance_player_animation();
+    void prepare_render(std::uint32_t render_tick, std::uint32_t interval, bool player_controlled);
     void grant_weapon(EntityHandle actor, WeaponKind weapon, int ammunition);
     void grant_weapon(EntityHandle actor, std::string_view weapon, int ammunition);
     bool take_weapon(EntityHandle actor, std::array<int, 5>& pickup);

@@ -296,6 +296,7 @@ private:
     MediaSnapshot read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;
     friend void game_save_check(Game&);
+    friend void game_layer_check(Game&,const std::filesystem::path&);
     friend void game_projection_check(Game&,const std::filesystem::path&);
     friend void game_death_check(Game&,const std::filesystem::path&);
     friend void game_shake_check(Game&,const std::filesystem::path&);

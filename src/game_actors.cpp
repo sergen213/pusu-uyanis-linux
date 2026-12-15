@@ -2414,7 +2414,11 @@ Matrix ActorRuntime::frame(EntityHandle entity, int selector) const {
     return original_actor_frame(*actor, selector);
 }
 
-void ActorRuntime::prepare_render(std::uint32_t render_tick, std::uint32_t interval) {
+void ActorRuntime::advance_player_animation() {
+    if (auto* actor = player()) dispatch_animation(*actor, time_);
+}
+
+void ActorRuntime::prepare_render(std::uint32_t render_tick, std::uint32_t interval, bool player_controlled) {
     // 00435ed0: after PKA sampling, raw frame0 uses 00444990/reset0.
     const auto displaced = [](float previous, float current) {
         return std::abs(static_cast<long double>(previous) - current) >
@@ -2437,7 +2441,7 @@ void ActorRuntime::prepare_render(std::uint32_t render_tick, std::uint32_t inter
                 if (combat_.frame_changed) combat_.frame_changed(actor.entity, true);
             }
         }
-        dispatch_animation(actor, render_tick);
+        if (!player_controlled || actor.entity != player_entity_) dispatch_animation(actor, render_tick);
     }
 }
 

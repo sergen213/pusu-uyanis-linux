@@ -586,6 +586,8 @@ void Game::update_player(float seconds,const GameInput& input) {
     const bool blood=interface_.blood_enabled();
     for(auto& actor:actors_.actors()) if(!actor.retired) actor.blood_enabled=blood;
     actors_.update(seconds,input,collision_.get());
+    // Slot completion changes gameplay state. Select clips once per movement poll.
+    if(controlled_player())actors_.advance_player_animation();
     dispatch_actor_events();
 }
 void Game::update_events(EventPass pass) {
