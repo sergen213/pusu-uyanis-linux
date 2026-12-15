@@ -29,6 +29,47 @@ template<class F> void rejected(F&& f) {
     try { f(); } catch (const std::exception&) { failed = true; }
     assert(failed);
 }
+void check_enhanced_ui(const std::filesystem::path& temporary) {
+    namespace fs = std::filesystem;
+    const auto game = fs::canonical(temporary) / "game";
+    const auto pack = game.parent_path() / "pack";
+    constexpr const char* files[] = {
+#include "enhanced_ui_files.inc"
+    };
+    for (const auto name : files) {
+        fs::create_directories((game / name).parent_path());
+        fs::create_directories((pack / name).parent_path());
+        save(game / name, {'O'});
+        save(pack / name, {'E'});
+    }
+    constexpr auto extra = "textures/3te_interface/unlisted.tga";
+    save(game / extra, {'O'});
+    save(pack / extra, {'E'});
+    save(pack / "unlisted.txt", {'E'});
+    const auto atlas = pack / "textures/3te_text/menu_alt_baslik.tga";
+    fs::remove(atlas);
+    pusu::AssetStore assets(game);
+    assert(!assets.use_enhanced_ui(temporary / "missing"));
+    assert(!assets.use_enhanced_ui(pack));
+    assert(assets.text("font/fonts.lst") == "O");
+    assert(assets.text("textures/3te_interface/menu_panel.tga") == "O");
+    fs::create_symlink(game / "font/fonts.lst", atlas);
+    assert(!assets.use_enhanced_ui(pack));
+    fs::remove(atlas);
+    const auto uppercase = atlas.parent_path() / "MENU_ALT_BASLIK.TGA";
+    save(uppercase, {'E'});
+    assert(assets.use_enhanced_ui(pack));
+    for (const auto name : files) assert(assets.text(name) == "E");
+    assert(assets.path("TEXTURES\\3te_text\\menu_alt_baslik.tga") == uppercase);
+    assert(assets.text("FONT\\FONTS.LST") == "E");
+    assert(assets.text(extra) == "O" && !assets.contains("unlisted.txt"));
+    const pusu::AssetStore original(game);
+    assert(assets.names("font") == original.names("font"));
+    assert(original.text("font/fonts.lst") == "O");
+    fs::remove(uppercase);
+    fs::create_symlink(game / "font/fonts.lst", uppercase);
+    rejected([&] { (void)assets.text("textures/3te_text/menu_alt_baslik.tga"); });
+}
 }
 
 int main(int argc, char** argv) {
@@ -262,6 +303,8 @@ int main(int argc, char** argv) {
     rejected([&] { (void)implicit.resolve(std::string_view("bad\0name", 8)); });
     rejected([&] { (void)implicit.resolve(std::string(8193, 'a')); });
     assert(implicit.resolve(std::string(8192, 'a')).name.size() == 8192);
+
+    check_enhanced_ui(temporary);
 
     // Optional full original-data run: compare every recovered shader/UI byte
     // against independently decoded golden files, then parse all shaders.

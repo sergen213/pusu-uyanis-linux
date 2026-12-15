@@ -7,7 +7,7 @@ native installer and launcher. Original artwork remains subject to its
 original rights holders' rights; this notice does not claim a new public
 licence or grant rights to distribute the rest of the game.
 
-The AppImage includes only the named installer illustration and application
-icon, not the original game's asset library. Other assets must be imported
+The Enhanced UI edition also includes restored menu and HUD textures and
+font metrics derived from the original media. Other assets must be imported
 from the user's own original disc image. The native implementation's authorship
 and third-party library licence/source notices are recorded separately.

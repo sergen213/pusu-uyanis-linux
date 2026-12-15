@@ -30,9 +30,11 @@ int main() {
     assert(!missing.fsr_upscale && !missing.fsr_frame_generation);
     assert(missing.fsr_quality=="custom");
     assert(!missing.restore_opening_dialogue);
+    assert(!missing.enhanced_ui);
     assert(!missing.buffer_use);
     auto expected = missing;
     expected.restore_opening_dialogue = true;
+    expected.enhanced_ui = true;
     expected.buffer_use = true;
     expected.renderer = "vulkan";
     expected.width = 1920; expected.height = 1080;
@@ -69,6 +71,7 @@ int main() {
     assert(actual.bloom == expected.bloom && actual.ray_tracing == expected.ray_tracing);
     assert(actual.master_volume == expected.master_volume && actual.sfx_volume == expected.sfx_volume && actual.music_volume == expected.music_volume);
     auto same_enhancements = [](const pusu::Settings& a, const pusu::Settings& b) {
+        assert(a.enhanced_ui == b.enhanced_ui);
         assert(a.render_scale == b.render_scale);
         assert(a.ray_shadows == b.ray_shadows && a.ray_reflections == b.ray_reflections);
         assert(a.ray_ao == b.ray_ao);
@@ -99,6 +102,7 @@ int main() {
     assert(vulkan.renderer == "vulkan" && vulkan.ray_tracing);
     same_enhancements(vulkan, ray_preference);
     auto inverse = ray_preference;
+    inverse.enhanced_ui = false;
     inverse.ray_shadows = !inverse.ray_shadows;
     inverse.ray_reflections = !inverse.ray_reflections;
     inverse.ray_ao = !inverse.ray_ao;
@@ -128,6 +132,7 @@ int main() {
     const auto legacy = pusu::read_settings(file);
     assert(legacy.display_index == -1 && legacy.refresh_hz == 0 && legacy.gamepad);
     assert(legacy.renderer == "opengl" && !legacy.ray_tracing);
+    assert(!legacy.enhanced_ui);
     assert(legacy.ray_shadows && legacy.ray_reflections && legacy.hdr_tonemapping && legacy.exposure_ev == 0);
     assert(!legacy.virtual_light_enabled && legacy.virtual_light_azimuth == 0 && legacy.virtual_light_elevation == 60);
     assert(legacy.virtual_light_red == 1 && legacy.virtual_light_green == 1 && legacy.virtual_light_blue == 1 && legacy.virtual_light_strength == .25f);
@@ -172,7 +177,7 @@ int main() {
         const auto recovered = pusu::read_settings(file);
         assert(!recovered.fsr_upscale && !recovered.fsr_frame_generation);
     }
-    for (const auto& key : {"ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce", "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "temporal_upscale", "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping", "virtual_light_enabled"}) {
+    for (const auto& key : {"enhanced_ui", "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce", "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "temporal_upscale", "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping", "virtual_light_enabled"}) {
         for (const auto& value : {"true", "-1", "2"}) {
             { std::ofstream stream(file); stream << key << '=' << value << '\n'; }
             rejects([&] { (void)pusu::read_settings(file); });

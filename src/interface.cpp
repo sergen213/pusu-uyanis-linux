@@ -69,7 +69,6 @@ Interface::Interface(const AssetStore& assets,Settings& settings,const MaterialL
     initialize_materials();
     quads_.reserve(8192);load_fonts();load_hud();
     int key_count{};const auto* initial_keys=SDL_GetKeyboardState(&key_count);std::copy_n(initial_keys,std::min<std::size_t>(key_count,key_state_.size()),key_state_.begin());buttons_=SDL_GetMouseState(nullptr,nullptr);
-    SDL_DisplayMode desktop;if(SDL_GetDesktopDisplayMode(0,&desktop)!=0)throw std::runtime_error(SDL_GetError());desktop_width_=desktop.w;
     for(const auto page:{"ana_sayfa","ayarlar_goruntu","ayarlar_kontroller","ayarlar_ses","cikis_onay","emegi_gecenler","oyun_yukle","yeni_oyun_onay"})load_page(page);
     auto& controls=pages_.at("ayarlar_kontroller").controls;
     const auto controls_path=user_data_directory()/"controls.cfg";
@@ -460,27 +459,66 @@ void Interface::update(float seconds,const HudState& hud){
     if(h>.4f){health_low_=false;health_yellow_=true;}else{const float interval=1000/(3+7*(1-2.5f*h));if(!health_low_){health_low_=true;health_deadline_ms_=std::trunc(now_ms+interval);}if(health_deadline_ms_<now_ms){health_yellow_=!health_yellow_;const float step=std::trunc(interval);health_deadline_ms_+=std::ceil((now_ms-health_deadline_ms_)/step)*step;}}
     rebuild(hud);
 }
+std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress) {
+    // Keep the image and both bar layers in the same authored menu viewport.
+    std::array<InterfaceQuad,3> quads{};
+    quads[0].rect={0,0,1024,768};
+    quads[0].shader=shader;
+    quads[0].mask_legacy_margins=true;
+    quads[1].rect={102.4f,721.92f,819.2f,7.68f};
+    quads[1].shader="progress_bar_transparent";
+    quads[2].rect=quads[1].rect;
+    quads[2].rect.width*=progress;
+    quads[2].uv.width=progress;
+    quads[2].shader="progress_bar";
+    return quads;
+}
+
 void Interface::rebuild(const HudState& hud) {
     quads_.clear();
     console_pending_count_=0;
-    if(loading_visible_){const float left=(1024-1024*.8f)*.5f,top=768-768*.06f;quads_.push_back({{0,0,1024,768},{0,0,1,1},{1,1,1,1},loading_shader_,0,{},false,true});quads_.push_back({{left,top,1024*.8f,768*.01f},{0,0,1,1},{1,1,1,1},"progress_bar_transparent",0,{},false,true});quads_.push_back({{left,top,1024*.8f*loading_progress_,768*.01f},{0,0,loading_progress_,1},{1,1,1,1},"progress_bar",0,{},false,true});finalize_resources();return;}
+    if(loading_visible_){
+        const auto loading=loading_quads(loading_shader_,loading_progress_);
+        quads_.assign(loading.begin(),loading.end());
+        finalize_resources();
+        return;
+    }
     rebuild_console(hud.game_tick);
     if(!menu_visible_&&hud_visible_){
+        // Project each anchored group at one uniform scale. Keep normalized
+        // coordinates so internal render resolution changes don't move the HUD.
+        const float scale=std::min(drawable_width_/1024.f,drawable_height_/768.f);
+        const float sx=scale*1024/drawable_width_,sy=scale*768/drawable_height_;
+        const auto anchor=[&](std::size_t first,float x,float y){
+            for(auto& q:std::span(quads_).subspan(first)){
+                auto& r=q.rect;
+                r={x+(r.x-x)*sx,y+(r.y-y)*sy,r.width*sx,r.height*sy};
+                q.full_viewport=true;
+            }
+        };
+        const auto health_begin=quads_.size();
         const auto panel=[&](std::string_view name)->const Panel*{for(const auto& p:panels_)if(p.name==name)return &p;return nullptr;};
         const auto draw=[&](const Panel* p){if(p&&p->visible&&!p->shader.empty())quads_.push_back({p->rect,{0,0,1,1},p->color,p->shader});};
         const auto* fill=panel(health_yellow_?"health_panel_health":"health_panel_health_red");if(fill&&fill->visible){auto rect=fill->rect;const float fraction=std::clamp(hud.health,0.0f,1.0f);rect.y+=rect.height*(1-fraction);rect.height*=fraction;quads_.push_back({rect,{0,1-fraction,1,fraction},fill->color,fill->shader});}
         draw(panel(health_yellow_?"health_panel_base_yellow":"health_panel_base_red"));
+        anchor(health_begin,1024,768);
         if(hud.damage_direction>=0&&hud.damage_direction<10&&hud.damage_elapsed<=.5588235259056091f){
             constexpr std::string_view masks[]={"take_hit_top","take_hit_bottom","take_hit_right","take_hit_left","take_hit_topleft","take_hit_topright","take_hit_bottomleft","take_hit_bottomright","take_hit_all","take_hit_all"};
             const float alpha=std::trunc(255*std::clamp(1-2*std::max(0.0f,hud.damage_elapsed-.05882352963089943f),0.0f,1.0f))/255;
             quads_.push_back({{0,0,1024,768},{.01f,.01f,.98f,.98f},{1,1,1,alpha},masks[hud.damage_direction],0,{},false,true});
         }
+        const auto inventory_begin=quads_.size();
         draw(panel("weapon_panel_base"));const Panel* icon=nullptr;for(const auto& p:panels_)if(p.name.starts_with("gun_")&&p.shader==hud.weapon_shader){icon=&p;break;}
         if(icon){draw(icon);char magazine[24],ammunition[24];const auto m=std::to_chars(magazine,magazine+sizeof magazine,hud.magazine),a=std::to_chars(ammunition,ammunition+sizeof ammunition,hud.ammunition);const Vec2 scale{1.28f,1.28f};
             const auto label=[&](std::string_view name,std::string_view value,int align){const auto* p=panel(name);if(!p||!p->visible)return;const float width=text_width(p->font,value,scale),height=fonts_.at(p->font).height*scale.y;float x=p->rect.x;if(align==1)x+=p->rect.width*.5f-static_cast<int>(width)/2;else if(align==2)x+=p->rect.width-width;text(p->font,value,{std::trunc(x),std::trunc(p->rect.y+p->rect.height*.5f-height*.5f)},p->color,scale);};
             label("weapon_ammo_in_magazine",{magazine,static_cast<std::size_t>(m.ptr-magazine)},2);label("weapon_ammo_slash","/",1);label("weapon_ammo_total",{ammunition,static_cast<std::size_t>(a.ptr-ammunition)},0);label("weapon_name",hud.weapon_name,0);
         }
-        if(hud.crosshair&&!hud.camera_blocked&&!hud.scope_visible){const float side=desktop_width_/160.0f;quads_.push_back({{512-side*.5f,384-side*.5f,side,side},{0,0,1,1},{1,1,1,1},"crosshair_single"});}
+        anchor(inventory_begin,0,768);
+        if(hud.crosshair&&!hud.camera_blocked&&!hud.scope_visible){
+            const float side=std::max(12.f,4.f/scale);
+            quads_.push_back({{512-side*.5f,384-side*.5f,side,side},{0,0,1,1},{1,1,1,1},"crosshair_single"});
+            anchor(quads_.size()-1,512,384);
+        }
         if(hud.scope_visible){
             const auto scope=[&](std::string_view shader,float x0,float y0,float x1,float y1,float rotation=0,bool mask_margins=false){quads_.push_back({{x0,y0,x1-x0,y1-y0},{.01f,.01f,.98f,.98f},{1,1,1,1},shader,rotation,{512,384},mask_margins});};
             scope("scope_leftline_thick",1024*.16f,383,1024*.36f,386);scope("scope_leftline_slim",1024*.335f,384,1024*.485f,385);scope("scope_rightline_thick",1024*.64f,383,1024*.84f,386);scope("scope_rightline_slim",1024*.515f,384,1024*.665f,385);
@@ -490,7 +528,11 @@ void Interface::rebuild(const HudState& hud) {
             scope("scope_inner_left_highlight",1024*.01f,768*.07f,1024*.41f,768*.93f,hud.scope_angle_degrees);scope("scope_inner_right_highlight",1024*.59f,768*.07f,1024*.99f,768*.93f,hud.scope_angle_degrees);
             scope("scope_glass_left_highlight",1024*.17f,768*.2f,1024*.37f,768*.8f,-hud.scope_angle_degrees);scope("scope_glass_right_highlight",1024*.63f,768*.2f,1024*.83f,768*.8f,-hud.scope_angle_degrees);
         }
-        if(!hud.notification.empty())text("notification_font",hud.notification,{5,5},{1,0,0,1});
+        if(!hud.notification.empty()){
+            const auto first=quads_.size();
+            text("notification_font",hud.notification,{5,5},{1,0,0,1});
+            anchor(first,0,0);
+        }
     }
     if(menu_visible_) {
         auto& page=pages_.at(active_page_);const Control* help=nullptr;

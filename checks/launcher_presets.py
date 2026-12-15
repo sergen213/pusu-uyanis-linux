@@ -43,6 +43,8 @@ def check(args):
         if "vulkan" in backends:
             config = config.replace("renderer=opengl", "renderer=vulkan")
         config += "fsr_upscale=1\nfsr_frame_generation=1\nhdr_tonemapping=0\n"
+    ui_available = ((args.bin / "pusu-launcher").resolve().parent.parent / "share/pusu/enhanced-ui/font/fonts.lst").is_file()
+    config += "enhanced_ui=1\n"
     profile.write_text(config)
     Atspi.init()
     child = subprocess.Popen([args.bin / "pusu-launcher", "--settings", profile, "--data", args.data])
@@ -66,6 +68,8 @@ def check(args):
                 for relation in node.get_relation_set():
                     if relation.get_relation_type() == Atspi.RelationType.LABELLED_BY:
                         buttons[relation.get_target(0).get_name()] = node
+        game_ui = buttons["Game UI:"]
+        assert sensitive(game_ui) == ui_available
         bounce = buttons["Second diffuse bounce"]
         diffuse = buttons["Filter indirect diffuse lighting"]
         temporal = buttons["Temporal upscaling"]
@@ -184,6 +188,9 @@ def check(args):
         original = save("original")
         assert original["restore_opening_dialogue"] == "1"
         assert original["buffer_use"] == "1"
+        assert original["enhanced_ui"] == "1"
+        if ui_available:
+            assert game_ui.select_child(0)
         click("Restore missing opening dialogue")
         assert original["temporal_upscale"] == "0" and not sensitive(temporal)
         assert original["renderer"] == "opengl" and original["anisotropy"] == "1"
@@ -193,6 +200,11 @@ def check(args):
         enhanced = save("enhanced")
         assert enhanced["restore_opening_dialogue"] == "0"
         assert enhanced["buffer_use"] == "1"
+        assert enhanced["enhanced_ui"] == ("0" if ui_available else "1")
+        if ui_available:
+            assert game_ui.select_child(1)
+            assert save("enhanced-ui") == dict(enhanced, enhanced_ui="1")
+            assert game_ui.select_child(0)
         assert enhanced["temporal_upscale"] == "0" and not sensitive(temporal)
         best = backends.get("vulkan", backends["opengl"])
         assert enhanced["renderer"] == best["name"] and enhanced["ray_tracing"] == "0"

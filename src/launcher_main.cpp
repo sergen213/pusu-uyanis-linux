@@ -194,7 +194,7 @@ struct Launcher {
     std::mutex update_mutex;
     double update_fraction{};
     std::string update_message;
-    GtkWidget *window{}, *grid{}, *status{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
+    GtkWidget *window{}, *grid{}, *status{}, *game_ui{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
     std::vector<pusu::DisplayInfo> displays;
     std::vector<pusu::DisplayMode> exclusive;
     GtkWidget *fsr_upscale{}, *fsr_quality{}, *fsr_frame_generation{};
@@ -270,6 +270,9 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     if (!backend->available) throw std::runtime_error(backend->name + " is unavailable: " + backend->error);
     pusu::Settings settings = ui.settings;
     settings.renderer = backend->name;
+    // A build without the artwork must not erase the preference for one that has it.
+    if (gtk_widget_get_sensitive(ui.game_ui))
+        settings.enhanced_ui = gtk_combo_box_get_active(GTK_COMBO_BOX(ui.game_ui)) == 1;
     auto value = [&](GtkWidget* widget) {
         if (commit_text && gtk_widget_get_sensitive(widget) && g_object_get_data(G_OBJECT(widget), "edited")) {
             gtk_spin_button_update(GTK_SPIN_BUTTON(widget));
@@ -493,7 +496,7 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
         settings.ray_gi_filter = false;
         settings.ray_area_lights = rays && backend->ray_area_lights;
     }
-    // Leave resolution, refresh, VSync, audio, input, FOV and lamp parameters alone.
+    // Leave UI artwork, resolution, refresh, VSync, audio, input, FOV and lamp parameters alone.
     ui.updating = true;
     ui.pending_msaa = settings.msaa;
     ui.pending_anisotropy = settings.anisotropy;
@@ -732,9 +735,9 @@ int graphical_launcher(Launcher& ui) {
     gtk_container_set_border_width(GTK_CONTAINER(ui.window), 16);
     auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
     gtk_container_add(GTK_CONTAINER(ui.window), box);
-    const auto artwork = pusu::executable_directory() / "../share/pusu/installer.png";
+    const auto artwork = pusu::executable_directory().parent_path() / "share/pusu";
     GdkPixbuf* pixels = nullptr;
-    try { pixels = pusu::load_setup_artwork(artwork, 640, 150); }
+    try { pixels = pusu::load_setup_artwork(artwork / "installer.png", 640, 150); }
     catch (...) { gtk_widget_destroy(ui.window); throw; }
     auto* banner = gtk_image_new_from_pixbuf(pixels);
     g_object_unref(pixels);
@@ -854,6 +857,16 @@ int graphical_launcher(Launcher& ui) {
     ui.enhanced = preset("_2 Enhanced", "Prefer Vulkan raster with supported filtering, MSAA, bloom and tone mapping.");
     ui.traced = preset("_3 Ray-Traced", "Requires Vulkan ray queries. Enable supported ray effects without adding a directional light.");
     ui.restore = preset("_0 Restore saved", "Restore the last saved preset controls. Leave display, input and audio edits unchanged.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 1);
+    std::error_code pack_error;
+    const bool has_ui_pack = fs::is_regular_file(artwork / "enhanced-ui/font/fonts.lst", pack_error);
+    ui.game_ui = gtk_combo_box_text_new();
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.game_ui), has_ui_pack ? "Original" : "Original (Enhanced not installed)");
+    if (has_ui_pack) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.game_ui), "Enhanced");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.game_ui), has_ui_pack && ui.settings.enhanced_ui ? 1 : 0);
+    gtk_widget_set_sensitive(ui.game_ui, has_ui_pack);
+    attach(ui, 1, "Game U_I:", ui.game_ui,
+        "Choose original or higher-resolution menus and HUD. Graphics presets and renderer changes leave this choice unchanged.");
     gtk_widget_set_sensitive(ui.grid, FALSE);
     ui.status = gtk_label_new("Querying native renderers and actual hardware capabilities…");
     gtk_label_set_line_wrap(GTK_LABEL(ui.status), TRUE);

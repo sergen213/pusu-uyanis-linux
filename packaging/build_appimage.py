@@ -356,6 +356,22 @@ def has_activity_marker(game):
     return found
 
 
+def bundle_enhanced_ui(source, destination):
+    """Copy only the runtime's UI allowlist, never the surrounding game tree."""
+    root = source.resolve(strict=True)
+    files = {}
+    for line in (HERE.parent / "src/enhanced_ui_files.inc").read_text().splitlines():
+        name = json.loads(line.removesuffix(","))
+        item = root / name
+        if item.resolve() != item or not item.is_file() or not item.stat().st_size:
+            raise ValueError(f"Missing, empty or linked enhanced UI file: {name}")
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(item, target)
+        files[name] = digest(target)
+    return files
+
+
 def package(args):
     patchelf = str(args.patchelf.resolve(strict=True)) if args.patchelf else tool("patchelf")
     appimagetool = tool("appimagetool")
@@ -435,6 +451,9 @@ def package(args):
                 "appimagetool": {"path": str(Path(appimagetool).resolve()), "sha256": digest(Path(appimagetool))},
             },
         }
+        if args.enhanced_ui:
+            manifest["enhanced_ui_sha256"] = bundle_enhanced_ui(args.enhanced_ui, share / "enhanced-ui")
+            manifest["game_assets"] = "Enhanced UI only; original game requires the user's own disc image."
         if source_prefix:
             manifest["source_delivery"] = {
                 "kind": "source-companions", "companions": companions,
@@ -485,6 +504,8 @@ def main():
                         help="Record input basenames and hashes instead of absolute build paths in generated metadata")
     parser.add_argument("--redistributable", action="store_true",
                         help="Require complete dependency copyright/source evidence; does not grant project or artwork redistribution rights")
+    parser.add_argument("--enhanced-ui", type=Path,
+                        help="Embed a complete restored UI tree, separate from imported game data")
     parser.add_argument("--art", type=Path, default=HERE / "art/installer.png")
     parser.add_argument("--icon", type=Path, default=HERE / "art/pusu.png")
     parser.add_argument("--art-provenance", type=Path, default=HERE / "art/provenance.json")

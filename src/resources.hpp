@@ -36,10 +36,12 @@ struct ShaderNameEqual {
     }
 };
 
-// Indexed Windows-style names; only relative entries physically contained in root.
+// Indexed Windows-style names; relative entries must stay inside their source root.
 class AssetStore {
 public:
     explicit AssetStore(std::filesystem::path root);
+    // Before loading assets, activate the bundled UI only if the entire set is present.
+    bool use_enhanced_ui(const std::filesystem::path& directory);
     const std::filesystem::path& root() const noexcept { return root_; }
     bool contains(std::string_view logical_name) const;
     // Original optional opens: safe non-filename identifiers are unavailable.
@@ -71,8 +73,13 @@ private:
             return true;
         }
     };
-    std::filesystem::path root_;
-    std::unordered_map<std::string, std::filesystem::path, NameHash, NameEqual> files_;
+    struct Entry {
+        std::filesystem::path relative;
+        bool enhanced_ui{};
+    };
+    std::filesystem::path resolve(const Entry& entry) const;
+    std::filesystem::path root_, ui_root_;
+    std::unordered_map<std::string, Entry, NameHash, NameEqual> files_;
 };
 
 // Missing PM retains its logical resource/part, but has no geometry. Present

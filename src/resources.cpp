@@ -292,7 +292,7 @@ AssetStore::AssetStore(fs::path root) : root_(fs::canonical(std::move(root))) {
         for (const auto& entry : fs::directory_iterator(root_ / relative)) {
             const auto child = relative / entry.path().filename();
             const auto key = resource_name(child.generic_string());
-            if (!files_.emplace(key, child).second)
+            if (!files_.emplace(key, Entry{child}).second)
                 resource_error("case-insensitive asset path collision");
             const auto resolved = fs::canonical(entry.path());
             if (!resource_contained(root_, resolved)) resource_error("symlink escapes asset root");
@@ -308,6 +308,34 @@ AssetStore::AssetStore(fs::path root) : root_(fs::canonical(std::move(root))) {
         }
     };
     index(index, fs::path {});
+}
+
+bool AssetStore::use_enhanced_ui(const fs::path& directory) {
+    constexpr std::string_view names[] = {
+#include "enhanced_ui_files.inc"
+    };
+    // Atlas sizes, glyph metrics and font scales must change as a unit.
+    try {
+        if (fs::canonical(directory) != fs::absolute(directory).lexically_normal()) return false;
+        AssetStore pack(directory);
+        for (const auto name : names) {
+            const auto size = fs::file_size(pack.path(name));
+            if (size == 0 || size > resource_limit) return false;
+        }
+        ui_root_ = std::move(pack.root_);
+        for (const auto name : names) {
+            auto item = pack.files_.find(name);
+            files_.insert_or_assign(item->first, Entry{std::move(item->second.relative), true});
+        }
+        return true;
+    } catch (const std::runtime_error&) {
+        // A missing or unsafe optional pack must not prevent starting the original game.
+        return false;
+    }
+}
+
+fs::path AssetStore::resolve(const Entry& entry) const {
+    return resource_resolve(entry.enhanced_ui ? ui_root_ : root_, entry.relative);
 }
 
 bool AssetStore::contains(std::string_view logical_name) const {
@@ -327,7 +355,7 @@ std::optional<Mesh> read_runtime_mesh(const AssetStore& assets, std::string_view
 fs::path AssetStore::path(std::string_view logical_name) const {
     const auto found = files_.find(resource_name(logical_name));
     if (found == files_.end()) resource_error("asset not found: " + std::string(logical_name));
-    const auto resolved = resource_resolve(root_, found->second);
+    const auto resolved = resolve(found->second);
     if (!fs::is_regular_file(resolved) && !fs::is_directory(resolved))
         resource_error("asset is no longer a regular file or directory");
     return resolved;
@@ -336,8 +364,8 @@ fs::path AssetStore::path(std::string_view logical_name) const {
 std::vector<std::uint8_t> AssetStore::bytes(std::string_view logical_name) const {
     const auto found = files_.find(resource_name(logical_name));
     if (found == files_.end()) resource_error("asset not found: " + std::string(logical_name));
-    const auto resolved = resource_resolve(root_, found->second);
-    return resource_decode(resource_read(resolved), found->second.filename().string());
+    const auto resolved = resolve(found->second);
+    return resource_decode(resource_read(resolved), found->second.relative.filename().string());
 }
 
 std::string AssetStore::text(std::string_view logical_name) const {
@@ -739,10 +767,9 @@ std::vector<std::string> AssetStore::names(std::string_view prefix) const {
         key.push_back('/');
     }
     std::vector<std::string> names;
-    for (const auto& [indexed, relative] : files_) {
+    for (const auto& [indexed, entry] : files_) {
         if (!indexed.starts_with(key)) continue;
-        const auto resolved = resource_resolve(root_, relative);
-        if (fs::is_regular_file(resolved)) names.push_back(relative.generic_string());
+        if (fs::is_regular_file(resolve(entry))) names.push_back(entry.relative.generic_string());
     }
     std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
         return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),

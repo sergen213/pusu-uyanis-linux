@@ -820,12 +820,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         int width{}, height{};
         state.window.drawable_size(width,height);
         if (width <= 0 || height <= 0) return;
-        std::array<pusu::InterfaceQuad,3> quads;
-        quads[0].rect = {0,0,1024,768}; quads[0].shader = shader;
-        quads[1].rect = {102.4f,721.92f,819.2f,7.68f}; quads[1].shader = "progress_bar_transparent";
-        quads[2].rect = {102.4f,721.92f,819.2f*progress,7.68f}; quads[2].uv.width = progress;
-        quads[2].shader = "progress_bar";
-        for (auto& quad : quads) quad.full_viewport = true;
+        const auto quads = pusu::loading_quads(shader, progress);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
         for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
@@ -1104,8 +1099,7 @@ public:
 };
 class InstalledActivity {
 public:
-    InstalledActivity() {
-        const auto root = std::filesystem::canonical("/proc/self/exe").parent_path().parent_path();
+    explicit InstalledActivity(const std::filesystem::path& root) {
         if (!std::filesystem::exists(std::filesystem::symlink_status(root / ".pusu-native-owned"))) return;
         // ponytail: match the importer's parent-wide lock; split by root if parallel installs matter.
         fd_ = ::open(root.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -1154,7 +1148,8 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
-        const InstalledActivity activity;
+        const auto runtime_root = std::filesystem::canonical("/proc/self/exe").parent_path().parent_path();
+        const InstalledActivity activity(runtime_root);
         if (request.capabilities) { capabilities(); return 0; }
         if (!request.report.empty()) {
             test.open(request.report);
@@ -1185,6 +1180,8 @@ int main(int argc, char** argv) {
         test.msaa=settings.msaa;
         {
             pusu::AssetStore assets(request.data);
+            if (settings.enhanced_ui && !assets.use_enhanced_ui(runtime_root / "share/pusu/enhanced-ui"))
+                std::cerr << "Enhanced UI pack unavailable or incomplete; using original UI.\n";
             if (test.file && !test.finale && !test.harabe && settings.restore_opening_dialogue) {
                 constexpr auto authored = "sound/dialog/indoor_small/mafya-GAIN_04.ogg";
                 constexpr auto corrected = "sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg";

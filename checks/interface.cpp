@@ -924,7 +924,41 @@ int main(int argc,char** argv) {
     hud.scope_visible=false;hud.health=.75f;hud.crosshair=true;hud.camera_blocked=true;hud.game_tick=1500;hud.camera_transition_tick=1000;ui.show_hud(true);
     for(int frame=0;frame<2;++frame){ui.update(3,hud);int bars=0;bool visible_health=false;for(const auto& quad:ui.draw_data()){if(quad.native_bar_fraction){++bars;assert(*quad.native_bar_fraction==.5f);}assert(quad.shader!="crosshair_single");if(quad.shader=="health_panel_health")visible_health=true;}assert(bars==2&&visible_health);}
     hud.game_tick=250;hud.camera_transition_tick=static_cast<std::uint32_t>(-250);ui.update(0,hud);for(const auto& quad:ui.draw_data())if(quad.native_bar_fraction)assert(*quad.native_bar_fraction==.5f);
-    ui.set_loading("weapon_panel_gun_pistol_cz75",.5f,true);ui.update(0,hud);assert(ui.captures_input());const auto loading=ui.draw_data();assert(loading.size()==3&&loading[0].shader=="weapon_panel_gun_pistol_cz75"&&loading[1].shader=="progress_bar_transparent"&&loading[2].shader=="progress_bar");for(const auto& quad:loading)assert(quad.full_viewport&&!quad.font_atlas);assert(loading[2].uv.width==.5f&&std::abs(loading[2].rect.width-409.6f)<.01f);
+    {
+        auto frame=hud;
+        frame.camera_blocked=false;
+        frame.weapon_shader="weapon_panel_gun_pistol_cz75";
+        frame.weapon_name="CZ75";
+        frame.damage_direction=2;
+        for(auto [w,h]:{std::pair{1024,768},{320,200},{1281,721},{1280,1024},{1280,800},
+                        {1920,1080},{2520,1080},{3840,1080},{720,720},{540,960},{320,16384},{16384,200}}){
+            ui.set_drawable_size(w,h);
+            ui.update(0,frame);
+            const float scale=std::min(w/1024.f,h/768.f);
+            bool health=false,icon=false,center=false,damage=false;
+            for(const auto& q:ui.draw_data()){
+                const auto r=q.rect;
+                const float x=r.x*w/1024,y=r.y*h/768,width=r.width*w/1024,height=r.height*h/768;
+                if(q.shader=="health_panel_health"){
+                    assert(q.full_viewport&&std::abs(w-x-84*scale)<.01f&&std::abs(h-y-height-25*scale)<.01f);
+                    assert(std::abs(width-64*scale)<.01f&&std::abs(height-96*scale)<.01f);
+                    health=true;
+                }else if(q.shader==frame.weapon_shader){
+                    assert(q.full_viewport&&x>=0&&x+width<=512*scale&&y>=h-260*scale&&y+height<=h+.01f);
+                    icon=true;
+                }else if(q.shader=="crosshair_single"){
+                    assert(q.full_viewport&&std::abs(width-height)<.01f&&std::abs(2*x+width-w)<.01f&&std::abs(2*y+height-h)<.01f);
+                    center=true;
+                }else if(q.shader=="take_hit_right"){
+                    assert(q.full_viewport&&r.width==1024&&r.height==768);
+                    damage=true;
+                }
+            }
+            assert(health&&icon&&center&&damage);
+        }
+        ui.set_drawable_size(1024,768);
+    }
+    ui.set_loading("weapon_panel_gun_pistol_cz75",.5f,true);ui.update(0,hud);assert(ui.captures_input());const auto loading=ui.draw_data();assert(loading.size()==3&&loading[0].shader=="weapon_panel_gun_pistol_cz75"&&loading[1].shader=="progress_bar_transparent"&&loading[2].shader=="progress_bar");for(const auto& quad:loading)assert(!quad.full_viewport&&!quad.font_atlas);assert(loading[0].mask_legacy_margins&&loading[2].uv.width==.5f&&std::abs(loading[2].rect.width-409.6f)<.01f);
     ui.set_loading("weapon_panel_gun_pistol_cz75",.75f,true);ui.set_loading("",1,false);ui.update(0,hud);assert(!ui.captures_input());
     const auto console_count=[](const pusu::Interface& value){const auto quads=value.draw_data();return std::count_if(quads.begin(),quads.end(),[](const auto& quad){return quad.drawable_pixel_coordinates;});};
     std::string font_shader,font_metrics;

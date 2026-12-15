@@ -82,6 +82,7 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
         return value == "1";
     };
     if (key == "renderer") s.renderer = value;
+    else if (key == "enhanced_ui") s.enhanced_ui = boolean();
     else if (key == "width") s.width = number<int>(value, key);
     else if (key == "height") s.height = number<int>(value, key);
     else if (key == "display_index") s.display_index = number<int>(value, key);
@@ -231,6 +232,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
         text += '\n';
     };
     field("renderer", settings.renderer);
+    field("enhanced_ui", settings.enhanced_ui);
     field("width", settings.width); field("height", settings.height);
     field("display_index", settings.display_index); field("refresh_hz", settings.refresh_hz);
     field("gamepad", settings.gamepad);
