@@ -38,11 +38,12 @@ struct VirtualPad {
     }
 };
 
-int pump(pusu::Gamepad& pad) {
+int pump(pusu::Gamepad& pad, bool* retry = nullptr) {
     int buttons = 0;
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         pad.event(event);
+        if (retry && pad.accepts(event) && pusu::Interface::retry_released(event)) *retry = true;
         if (event.type == SDL_CONTROLLERBUTTONDOWN && pad.accepts(event)) ++buttons;
     }
     return buttons;
@@ -183,6 +184,18 @@ int main(int argc,char** argv) try {
         second.button(SDL_CONTROLLER_BUTTON_DPAD_DOWN, true);
         second.button(SDL_CONTROLLER_BUTTON_DPAD_LEFT, true);
         check(pump(pad) == 0, "secondary controller leaked button events");
+        bool retry = false;
+        second.button(SDL_CONTROLLER_BUTTON_BACK,true);
+        pump(pad,&retry);
+        second.button(SDL_CONTROLLER_BUTTON_BACK,false);
+        pump(pad,&retry);
+        check(!retry,"secondary controller requested retry");
+        first.button(SDL_CONTROLLER_BUTTON_BACK,true);
+        pump(pad,&retry);
+        check(!retry,"checkpoint retry on button down");
+        first.button(SDL_CONTROLLER_BUTTON_BACK,false);
+        pump(pad,&retry);
+        check(retry,"missing checkpoint retry on Back release");
         first.detach();
         pump(pad);
         input = {};

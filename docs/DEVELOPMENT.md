@@ -178,7 +178,7 @@ For the tested import, replace `--opening-audio` with `--restored-dialogue` in t
 
 ### Checkpoint retry
 
-After the death animation finishes, release Return or keypad Enter to reload the last ordinary checkpoint saved or loaded this session. Escape opens the menu. Continue resumes the current scene when a level is already active.
+After the death animation finishes, release Return, keypad Enter or the active controller’s Back (Select) button to reload the last ordinary checkpoint saved or loaded this session. Escape opens the menu. Continue resumes the current scene when a level is already active.
 
 ### Display and input options
 

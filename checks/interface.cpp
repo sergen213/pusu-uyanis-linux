@@ -547,6 +547,7 @@ int main(int argc,char** argv) {
     };
     const auto tap=[&](Uint8 button){pad(button,true);pad(button,false);};
     ui.show_menu("ana_sayfa");ui.set_control_enabled("oyuna_devam",false);action.clear();
+    tap(SDL_CONTROLLER_BUTTON_BACK);assert(action.empty());
     pad(SDL_CONTROLLER_BUTTON_A,false);assert(action.empty());
     SDL_Event lost{};lost.type=SDL_WINDOWEVENT;lost.window.event=SDL_WINDOWEVENT_FOCUS_LOST;
     pad(SDL_CONTROLLER_BUTTON_A,true);ui.input(lost,{},true);

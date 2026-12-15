@@ -1703,8 +1703,18 @@ void game_save_check(Game& game) {
     require(save_glyphs()==0);
     game.load_checkpoint(Game::checkpoint_path("_retry_test"));
     require(game.retry_checkpoint_=="surlar_1_0");
+    SDL_Event enter{};
+    enter.type=SDL_KEYUP;
+    for(auto key:{SDL_SCANCODE_RETURN,SDL_SCANCODE_KP_ENTER}) {
+        enter.key.keysym.scancode=key;
+        require(Interface::retry_released(enter));
+    }
+    SDL_Event back{};
+    back.type=SDL_CONTROLLERBUTTONUP;
+    back.cbutton.button=SDL_CONTROLLER_BUTTON_BACK;
     GameInput retry;
-    retry.retry=true;
+    retry.retry=Interface::retry_released(back);
+    require(retry.retry);
     game.update(0,retry);
     require(game.pending_level_.empty());
     game.actors_.hurt(game.player_,100000);
@@ -1713,6 +1723,7 @@ void game_save_check(Game& game) {
     for(int i=0;i<300 && game.actors_.find(game.player_)->combat_state==4;++i)
         game.update(.033f,{});
     require(game.actors_.find(game.player_)->combat_state==5);
+    require(!game.interface_.input(back,{0,0},false));
     retry.pause=true;
     game.update(0,retry);
     require(!game.menu_ && game.pending_level_=="surlar_1_0" && game.pending_image_ && game.pending_checkpoint_);

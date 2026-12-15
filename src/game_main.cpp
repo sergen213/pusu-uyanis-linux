@@ -791,9 +791,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 // 004576a0 and 0045d760 dispatch Escape on release, in separate game/menu routes.
                 if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
                     pause = true;
-                if (event.type == SDL_KEYUP && (event.key.keysym.scancode == SDL_SCANCODE_RETURN ||
-                    event.key.keysym.scancode == SDL_SCANCODE_KP_ENTER))
-                    input.retry = true;
+                if (interface.retry_released(event)) input.retry = true;
             }
         }
         if (closing || game.wants_quit()) break;
