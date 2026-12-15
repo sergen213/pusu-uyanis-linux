@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -19,6 +20,47 @@
 #include <tuple>
 
 namespace {
+// Compare skipped-frame playback to an uninterrupted RGBA decode on stdin.
+int compare_video(const pusu::AssetStore& assets,const char* path,std::string_view frames) {
+    unsigned count{};
+    const auto end=frames.data()+frames.size();
+    const auto [ptr,error]=std::from_chars(frames.data(),end,count);
+    if(error!=std::errc{} || ptr!=end || !count || count>1160){
+        std::cerr<<"Expected a material video frame count between 1 and 1160\n";
+        return 2;
+    }
+    pusu::VideoTexture even(assets,path,0),odd(assets,path,0);
+    const auto info=even.frame();
+    std::vector<std::uint8_t> pixels(std::size_t(info.width)*info.height*4),first;
+    // All nine material clips use 66 ms sample steps. Enter frame zero by looping.
+    const unsigned loop=count*66+1;
+    even.update_clock(loop);
+    double previous=0;
+    for(unsigned i=0;i<count;++i){
+        auto& texture=i%2?odd:even;
+        texture.update_clock((i%2?0:loop)+i*66+2);
+        const auto frame=texture.frame();
+        if(i==0 ? frame.seconds!=0 : !(frame.seconds>previous)){
+            std::cerr<<path<<" unexpected video timestamp at frame "<<i<<'\n';
+            return 1;
+        }
+        previous=frame.seconds;
+        if(!std::cin.read(reinterpret_cast<char*>(pixels.data()),pixels.size()) ||
+           !std::ranges::equal(pixels,frame.rgba)){
+            std::cerr<<path<<" RGBA mismatch or short reference at frame "<<i<<" selected seconds "<<frame.seconds<<'\n';
+            return 1;
+        }
+        if(!i)first=pixels;
+    }
+    odd.update_clock(loop+2);
+    if(odd.frame().seconds!=0 || !std::ranges::equal(first,odd.frame().rgba) || std::cin.peek()!=EOF || std::cin.bad()){
+        std::cerr<<path<<" loop mismatch or excess reference data\n";
+        return 1;
+    }
+    std::cout<<path<<" matched "<<count<<" frames and loop\n";
+    return 0;
+}
+
 using ResourceSet=std::set<std::tuple<std::string,bool,bool>>;
 struct ResourceSnapshot {
     std::uint64_t revision;
@@ -42,8 +84,10 @@ struct ResourceSetCheck {
 }
 
 int main(int argc,char** argv) {
+    if(argc==5 && std::string_view(argv[2])=="--compare-video")
+        return compare_video(pusu::AssetStore(argv[1]),argv[3],argv[4]);
     const bool cadence=(argc==3 || argc==4) && std::string_view(argv[2])=="--cadence";
-    if(argc!=2 && !cadence){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--cadence [BABA_EVI_CHECKPOINT]]\n";return 2;}
+    if(argc!=2 && !cadence){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--cadence [BABA_EVI_CHECKPOINT] | --compare-video PATH FRAMES]\n";return 2;}
     const auto temporary=std::filesystem::temp_directory_path()/("pusu-interface-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(temporary);
     struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{temporary};

@@ -147,3 +147,26 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 VK_LOADE
 ```
 
 The replay checks four audio cursors, camera and player movement, the first blocked door sweep, pause, resume and checkpoint reload. [Results and limits](PROGRESS.md) describe what the replay covers.
+
+## AVI texture regression with imported data
+
+Use Bash and FFmpeg with the imported asset root. The two native video textures alternate even and odd frames, forcing each decoder to skip samples. The checker compares every RGBA byte to a sequential decode on stdin and checks the first frame again after looping. The expected counts come from the nine imported material clips.
+
+```bash
+set -eo pipefail
+root=${ASSET_ROOT%/}
+for name in tv_haydarpasa_1 tv_surlar_1 Askeri_us_1 Giris_demosu_bolum_{1,2} Haydarpasa_giris_demosu Karadeniz_transfer Magara_1_giris Son_demo; do
+    case "$name" in
+        tv_haydarpasa_1) count=708 ;;
+        tv_surlar_1) count=1160 ;;
+        Giris_demosu_bolum_1) count=86 ;;
+        *) count=87 ;;
+    esac
+    path="textures/3te_subtitle/$name.avi"
+    if [[ $name == tv_* ]]; then path="textures/3te_missions/$name.avi"; fi
+    ffmpeg -v error -i "$root/$path" -fps_mode passthrough -pix_fmt rgba -f rawvideo pipe:1 |
+        build/bin/check_interface "$root" --compare-video "$path" "$count"
+done
+```
+
+The supplied clips use 66 ms steps in the engine. This comparison samples inside each interval. At exactly 32,604 ms, the native elapsed-time calculation selects frame 493 instead of the mathematical quotient 494. The pixel test does not establish original Windows timing at boundaries. Both paths use FFmpeg. This check covers indexed decoding and looping before GPU upload. It excludes gallery playback, dialogue synchronization and rendered subtitle placement.
