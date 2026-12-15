@@ -61,6 +61,10 @@ def check(binary: Path) -> None:
         if (source / ".git").exists():
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
             assert observed["engine_commit"] == head, (observed["engine_commit"], head)
+        else:
+            revision = (source / "cmake/source-revision.txt").read_text().strip()
+            if revision != "$Format:%H$":
+                assert observed["engine_commit"] == revision, (observed["engine_commit"], revision)
         assert observed["renderer"] == "opengl" and not observed["observed"]["menu"]
         assert not observed["frame_ms"] and not observed["evidence"]
         assert run("--self-test", str(report)).returncode != 0

@@ -1,6 +1,7 @@
 # Deny by default; only reviewed source and required UI inputs enter Git.
 *
 !/.gitignore
+!/.gitattributes
 !/README.md
 !/docs/
 !/docs/DEVELOPMENT.md
@@ -52,6 +53,7 @@
 !/checks/baba_evi.py
 
 !/cmake/
+!/cmake/source-revision.txt
 !/cmake/embed_spirv.cmake
 !/cmake/write_activity_marker.cmake
 

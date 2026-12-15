@@ -16,6 +16,39 @@ Install development headers/libraries and tools matching `CMakeLists.txt`. Distr
 
 Both renderer stacks and the GTK/importer dependencies are required by the current build, even if you intend to use only OpenGL. Compiling does not require the original game asset library; the two retained installer/launcher PNGs are build inputs.
 
+## Private source companion
+
+Create a reproducible native source archive from a commit. Run from the
+repository root. The path exclusions leave out the two disc-derived PNGs
+and historical release manifests. Keep the archive private. It does not
+establish permission to distribute the game, project or dependency sources.
+
+```sh
+set -eo pipefail
+out=$(mktemp -d)
+rev=$(git rev-parse --verify HEAD)
+name="pusu-native-$rev"
+git archive --format=tar --prefix="$name/" "$rev" -- \
+    . ':(exclude)packaging/art/*.png' ':(exclude)packaging/public-provenance.json' \
+    ':(exclude)packaging/licenses/pusu-native/public-build.json' \
+    | gzip -n > "$out/$name.tar.gz"
+(cd "$out" && sha256sum "$name.tar.gz" > SHA256SUMS && tar xzf "$name.tar.gz")
+test "$(cat "$out/$name/cmake/source-revision.txt")" = "$rev"
+cmake -S "$out/$name" -B "$out/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DPUSU_SETUP_ART_DIR="$PWD/packaging/art" -DPUSU_MSI_ROOT="$PWD/.work/disc/tools/usr"
+```
+
+Adjust the MSI development prefix as in the normal build. The optional
+FSR build still needs DXC. For AppImage packaging, supply the matching
+local PNGs with `--art` and `--icon` and their record with `--art-provenance`.
+The normal checkout uses its existing artwork by default.
+
+Git expands `cmake/source-revision.txt` for commit archives. A checkout
+uses its own HEAD. A copy without Git metadata or a substituted revision
+reports `unknown` unless configured with `-DPUSU_SOURCE_COMMIT=<full-sha1>`.
+Conflicts fail configuration. The marker identifies the base commit,
+so record local changes separately.
+
 ## Configure, build and check
 
 The CMake default for `PUSU_MSI_ROOT` points into the unpublished `.work/disc/tools/usr` tree. **Override it with your actual libmsi/libgcab development prefix.** For dependencies installed under `/usr`:
