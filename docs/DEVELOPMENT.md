@@ -219,6 +219,19 @@ RGB pixels every time a view returns. It also checks the scene tick across
 backends, validation logs and a visible difference between raster and
 ray-query output. Each run keeps PNGs, settings, logs and a hash summary.
 
+For live movement, use the same isolated display and a separate output directory.
+
+```sh
+python3 checks/camera_return.py build "$ASSET_ROOT" /var/tmp/pusu-camera-walk --walk
+```
+
+This repeats the Harabe self-test in two fresh processes per backend. It captures
+22 consecutive frames around the walk at simulated ticks 3133–3833 ms and the
+final gameplay frame. The test compares the camera positions and ticks across
+backends and the RGB pixels within each backend. Each run must also pass the
+Harabe gameplay, HUD and audio checks. A repeatable artifact could appear in
+both runs. Inspect the PNGs before drawing conclusions about flicker.
+
 This isolates repeatability with a frozen world, no HUD and no temporal
 upscaling. Synchronous readback changes frame scheduling. A pass does
 not rule out flicker during live simulation or physical presentation.

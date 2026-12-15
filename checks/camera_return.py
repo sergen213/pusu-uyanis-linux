@@ -1,7 +1,8 @@
-"""Repeat a frozen Harabe camera sweep on OpenGL, Vulkan and ray queries."""
+"""Repeat a live walk or frozen Harabe camera sweep on OpenGL, Vulkan and ray queries."""
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 
 from PIL import Image
 
+import game_replay
 from ray_ao import build_probe
 
 
@@ -39,6 +41,51 @@ PROBE = r"""
 """
 
 
+WALK = r"""
+        if(harabe && test->sample>=34 && test->sample<=55) {
+            const auto& p=scene.camera.position;
+            std::cerr<<"Walk "<<test->sample<<" "<<scene.tick_milliseconds<<" "
+                     <<std::hexfloat<<p.x<<" "<<p.y<<" "<<p.z<<std::defaultfloat<<'\n';
+            capture_screen=true;
+        }
+"""
+
+
+def rgb_digest(path):
+    with Image.open(path) as image:
+        if image.size != (1024, 768):
+            raise RuntimeError(f"Unexpected drawable size in {path}")
+        return hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
+
+
+def verify_walk(run, mode):
+    game_replay.verify(run, "opengl" if mode == "opengl" else "vulkan", mode == "rt", harabe=True)
+    lines = (run / "game.log").read_text(errors="replace").splitlines()
+    events = [line for line in lines if line.startswith(("Walk ", "Screenshot: "))]
+    if [line.split()[0] for line in events] != ["Walk", "Screenshot:"] * 22 + ["Screenshot:"]:
+        raise RuntimeError(f"Missing or out-of-order walk captures in {run}")
+    samples = [line.split() for line in events[:-1:2]]
+    images = [Path(line.split('"')[1]).resolve() for line in events[1::2] + events[-1:]]
+    final, = json.loads((run / "report.json").read_bytes())["evidence"]
+    folder = run.resolve() / "report.json.data/pusu/screenshots"
+    if (len(set(images)) != 23 or images[-1] != Path(final)
+            or any(path.parent != folder for path in images)):
+        raise RuntimeError(f"Unexpected walk evidence paths in {run}")
+    ticks = [int(row[2]) for row in samples]
+    positions = [row[3:] for row in samples]
+    # The chapter grants control at 2 s. Sample numbers are logged after the update.
+    if ([int(row[1]) for row in samples] != list(range(34, 56))
+            or ticks != [2000 + n * 1000 // 30 for n in range(34, 56)]
+            or any(len(p) != 3 or not all(math.isfinite(float.fromhex(v)) for v in p) for p in positions)
+            or len({tuple(p) for p in positions}) < 2):
+        raise RuntimeError(f"Invalid Harabe camera path or clock in {run}")
+    views = {tick: rgb_digest(path) for tick, path in zip(ticks, images[:-1], strict=True)}
+    final_digest = rgb_digest(images[-1])
+    if len(set(views.values()) | {final_digest}) != len(images):
+        raise RuntimeError(f"Repeated walk frame in {run}")
+    return {"ticks": ticks, "positions": positions, "rgb_sha256": views, "final_rgb_sha256": final_digest}
+
+
 def verify(run, mode):
     log = (run / "game.log").read_text(errors="replace")
     if mode != "opengl" and ('Inserted device layer "VK_LAYER_KHRONOS_validation"' not in log
@@ -55,10 +102,7 @@ def verify(run, mode):
     views = {}
     for _, shift, filename in samples:
         path, = run.glob(f"pusu-chapter-*/pusu/screenshots/{filename}")
-        with Image.open(path) as image:
-            if image.size != (1024, 768):
-                raise RuntimeError(f"Unexpected drawable size in {path}")
-            digest = hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
+        digest = rgb_digest(path)
         if views.setdefault(shift, digest) != digest:
             raise RuntimeError(f"Changed pixels at camera offset {shift} in {path}")
     if len(set(views.values())) != len(views):
@@ -66,7 +110,7 @@ def verify(run, mode):
     return {"camera": camera, "samples": len(samples), "rgb_sha256": views}
 
 
-def replay(binary, data, run, mode):
+def replay(binary, data, run, mode, walk=False):
     run.mkdir()
     settings = run / "settings.ini"
     settings.write_text(f"renderer={'opengl' if mode == 'opengl' else 'vulkan'}\n"
@@ -77,10 +121,11 @@ def replay(binary, data, run, mode):
     if mode != "opengl":
         env.update(VK_LOADER_DEBUG="layer", VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation",
                    VK_LAYER_VALIDATE_SYNC="1")
+    extra = ["--self-test", run / "report.json"] if walk else []
     with (run / "game.log").open("w") as log:
-        subprocess.run([binary, "--data", data, "--chapter", "2", "--settings", settings],
+        subprocess.run([binary, "--data", data, "--chapter", "2", "--settings", settings, *extra],
                        env=env, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
-    return verify(run, mode)
+    return verify_walk(run, mode) if walk else verify(run, mode)
 
 
 def main():
@@ -89,14 +134,24 @@ def main():
     parser.add_argument("data", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--no-rt", action="store_true", help="Only compare OpenGL and Vulkan raster")
+    parser.add_argument("--walk", action="store_true", help="Repeat live Harabe movement in fresh processes")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(mode=0o700, parents=True)
     modes = ("opengl", "vulkan") if args.no_rt else ("opengl", "vulkan", "rt")
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        binary = build_probe(args.build.resolve(), Path(tmp), PROBE, fixed_step=True)
-        results = {m: replay(binary, args.data.resolve(), out / m, m) for m in modes}
-    if len({r["camera"].split()[1] for r in results.values()}) != 1:
+        binary = build_probe(args.build.resolve(), Path(tmp), WALK if args.walk else PROBE, fixed_step=not args.walk)
+        results = {m: replay(binary, args.data.resolve(), out / m, m, args.walk) for m in modes}
+        if args.walk:
+            for m in modes:
+                repeat = replay(binary, args.data.resolve(), out / (m+"-repeat"), m, True)
+                if repeat != results[m]:
+                    raise RuntimeError(f"Walk changed across processes in {m}")
+    if args.walk:
+        if any((r["ticks"], r["positions"]) != (results["opengl"]["ticks"], results["opengl"]["positions"])
+               for r in results.values()):
+            raise RuntimeError("Live camera path differs across renderers")
+    elif len({r["camera"].split()[1] for r in results.values()}) != 1:
         raise RuntimeError("Scene ticks differ across renderers")
     if "rt" in results and results["rt"]["rgb_sha256"] == results["vulkan"]["rgb_sha256"]:
         raise RuntimeError("Ray queries made no visible difference")
