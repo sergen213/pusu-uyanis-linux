@@ -40,7 +40,7 @@ public:
     bool frame_ready() const noexcept;
     struct FrameCounts {
         std::uint64_t upscaled{}, native{}, generated{};
-        std::uint64_t fsr_starts{}, fsr_discontinuities{}, fsr_timeouts{};
+        std::uint64_t fsr_starts{}, fsr_discontinuities{}, fsr_timeouts{}, fsr_color_resets{};
     };
     FrameCounts frame_counts() const noexcept;
     // Read the interpolated presentation with current HUD before present.

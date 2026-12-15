@@ -355,9 +355,22 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
     const bool resources=config.anisotropy!=settings.anisotropy;
     const bool history_changed=config.hdr_tonemapping!=settings.hdr_tonemapping;
     if(acquired)throw std::runtime_error("Vulkan settings must be applied before frame acquisition");
-    const bool diffuse_changed=(config.ray_gi&&config.ray_gi_filter)!=(settings.ray_gi&&settings.ray_gi_filter)||
-        (config.ray_gi&&config.ray_gi_filter&&config.ray_gi_second_bounce!=settings.ray_gi_second_bounce);
-    if(resources||history_changed||diffuse_changed||config.reference_fov!=settings.reference_fov)ao_history.valid=fsr_valid=false;
+    const bool lighting_changed=rt_enabled&&(
+        config.ray_shadows!=settings.ray_shadows||config.ray_reflections!=settings.ray_reflections||
+        config.ray_ao!=settings.ray_ao||config.ray_contacts!=settings.ray_contacts||
+        config.ray_area_lights!=settings.ray_area_lights||config.ray_gi!=settings.ray_gi||
+        (config.ray_gi&&config.ray_gi_second_bounce!=settings.ray_gi_second_bounce)||
+        (config.ray_gi&&config.ray_ao&&config.ray_ao_filter&&config.ray_gi_filter!=settings.ray_gi_filter)||
+        config.virtual_light_enabled!=settings.virtual_light_enabled||
+        (config.virtual_light_enabled&&(config.virtual_light_azimuth!=settings.virtual_light_azimuth||
+            config.virtual_light_elevation!=settings.virtual_light_elevation||
+            config.virtual_light_strength!=settings.virtual_light_strength||
+            config.virtual_light_red!=settings.virtual_light_red||config.virtual_light_green!=settings.virtual_light_green||
+            config.virtual_light_blue!=settings.virtual_light_blue)));
+    if(resources||history_changed||lighting_changed||config.reference_fov!=settings.reference_fov)ao_history.valid=fsr_valid=false;
+    // Optical flow sees post-processed color. Upscaling and AO operate before these adjustments.
+    if(config.fsr_frame_generation&&(config.gamma!=settings.gamma||config.bloom!=settings.bloom||
+       (config.hdr_tonemapping&&config.exposure_ev!=settings.exposure_ev)))fsr_color_changed=true;
     if(resources)wait_idle();
     settings=config;samples=config.msaa?static_cast<VkSampleCountFlagBits>(config.msaa):VK_SAMPLE_COUNT_1_BIT;
     if(resources)refresh_samplers();

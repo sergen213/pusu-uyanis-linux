@@ -71,3 +71,9 @@ The pan probe also flips the camera upside down at a fixed position and viewing 
 ### History reset diagnostics
 
 The self-test counts one reason per reset, in renderer decision order. `fsr_starts` counts first use, invalid history and scene generation changes. `fsr_discontinuities` counts rejected camera or simulation continuity. `fsr_timeouts` counts wall-clock intervals over 500 ms when history was otherwise reusable. A cut during a long frame counts as a discontinuity. The pan probe keeps its camera and simulation fixed across a 550 ms delay and requires interpolation to stop for that frame and resume on the next frame. Run it without competing GPU workloads. Its log records shot numbers, render-start intervals and actual reset decisions.
+
+`fsr_color_resets` counts frames where only optical flow and frame interpolation restart. Gamma, bloom and active HDR exposure change the image after upscaling. When these settings change, the renderer presents the native image once and keeps the upscaler's depth, motion and color history. A simultaneous camera cut or new scene takes precedence and counts only once.
+
+Changes to ray lighting affect the world before upscaling. They invalidate the lighting and reconstruction histories together. With FSR active, this appears as a new `fsr_starts` event. The pan test changes brightness and checks the result with native readback. The `--rt` variant also toggles reflections. Both require interpolation to resume on the following unchanged view. A volume adjustment on the recovery frame must leave generation active.
+
+The ray-query check also turns off temporal AO and then changes the saved diffuse filter setting. The latter has no effect without an AO guide. It must preserve the current frame history and generation cadence.

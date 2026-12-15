@@ -215,7 +215,7 @@ void VulkanRenderer::State::destroy_targets() noexcept {
     for(auto& image:swap_images){if(image.framebuffer)vkDestroyFramebuffer(device,image.framebuffer,nullptr);image.framebuffer={};}
     if(output_render_pass)vkDestroyRenderPass(device,output_render_pass,nullptr);output_render_pass={};
     fsr.reset();
-    fsr_active=fsr_valid=generated_pending=false;
+    fsr_active=fsr_valid=generated_pending=fsr_color_changed=false;
     fsr_index=0;
     destroy_fsr_inputs();
     destroy_image(fsr_output);destroy_image(fsr_interpolated);
@@ -313,8 +313,11 @@ void VulkanRenderer::State::record_interpolation(VkCommandBuffer cmd,std::span<c
     transition_image(cmd,fsr_interpolated,VK_IMAGE_LAYOUT_GENERAL,
                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+    const bool reset=fsr_reset||fsr_color_changed;
+    if(fsr_color_changed&&!fsr_reset)++frame_counts.fsr_color_resets;
+    fsr_color_changed=false;
     fsr->interpolate({cmd,fsr_image(fsr_hudless.color,fsr_color|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT),
-        fsr_image(fsr_interpolated,fsr_storage),fsr_frame_ms,camera.near_plane,1.e11f,fsr_fov,fsr_reset,fsr_index,{}});
+        fsr_image(fsr_interpolated,fsr_storage),fsr_frame_ms,camera.near_plane,1.e11f,fsr_fov,reset,fsr_index,{}});
     sampled_layout(*this,cmd,fsr_interpolated);
     // Interpolate only world colour. Paint the current native UI onto both outputs.
     auto compose=[&](Target& target,Image& source) {
@@ -323,7 +326,7 @@ void VulkanRenderer::State::record_interpolation(VkCommandBuffer cmd,std::span<c
         screen_draw(*this,cmd,post_pipeline,source,source,copy);
         record_interface(cmd,quads);
     };
-    generated_pending=!fsr_reset;
+    generated_pending=!reset;
     if(generated_pending) {
         compose(fsr_generated_target,fsr_interpolated);
         end_target(cmd,fsr_generated_target);

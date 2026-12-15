@@ -236,7 +236,7 @@ struct VulkanRenderer::State {
     vk_detail::Image fsr_output,fsr_interpolated;
     vk_detail::Target fsr_hudless,fsr_generated_target;
     std::array<float,2> fsr_offset{};
-    bool fsr_reset{},fsr_valid{},generated_pending{};
+    bool fsr_reset{},fsr_valid{},generated_pending{},fsr_color_changed{};
     std::uint64_t fsr_index{},fsr_generation{};
     float fsr_frame_ms{},fsr_fov{},fsr_period_ms{};
     std::chrono::steady_clock::time_point fsr_clock{};

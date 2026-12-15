@@ -103,13 +103,16 @@ PROBE = r"""
                     <<" starts="<<after.fsr_starts-before.fsr_starts
                     <<" discontinuities="<<after.fsr_discontinuities-before.fsr_discontinuities
                     <<" timeouts="<<after.fsr_timeouts-before.fsr_timeouts
+                    <<" color="<<after.fsr_color_resets-before.fsr_color_resets
                     <<" generated="<<after.generated-before.generated<<"\n";
-                const bool start_history=name=="first" || name=="resume";
+                const bool start_history=name=="first" || name=="resume" || name=="lighting" || name=="unfiltered";
+                const bool color=name=="gamma";
                 const bool timeout=name=="timeout";
-                const bool discontinuity=!pair && !start_history && !timeout;
+                const bool discontinuity=!pair && !start_history && !timeout && !color;
                 if(after.fsr_starts-before.fsr_starts!=start_history ||
                    after.fsr_discontinuities-before.fsr_discontinuities!=discontinuity ||
-                   after.fsr_timeouts-before.fsr_timeouts!=timeout)
+                   after.fsr_timeouts-before.fsr_timeouts!=timeout ||
+                   after.fsr_color_resets-before.fsr_color_resets!=color)
                     throw std::runtime_error("Unexpected FSR reset reason at shot "+std::to_string(sequence)+" "+name);
                 if(after.native!=before.native+1||after.generated!=before.generated+pair||
                     after.upscaled!=before.upscaled+1)
@@ -134,10 +137,31 @@ PROBE = r"""
             SDL_Delay(550);
             shot(17,false,"timeout");
             shot(17,true);
+            // A brightness change must not interpolate from the old color response.
+            config.gamma=2.f;
+            renderer.apply_settings(config);
+            shot(17,false,"gamma");
+            config.master_volume=.5f;
+            renderer.apply_settings(config);
+            shot(17,true);
+            if(config.ray_tracing) {
+                config.ray_reflections=false;
+                renderer.apply_settings(config);
+                shot(17,false,"lighting");
+                shot(17,true);
+                config.ray_ao_filter=false;
+                renderer.apply_settings(config);
+                shot(17,false,"unfiltered");
+                // Without the AO guide, changing the saved GI filter preference has no effect.
+                config.ray_gi_filter=false;
+                renderer.apply_settings(config);
+                shot(17,true);
+            }
             const auto end=vk->frame_counts();
             std::cout<<"FSR resets "<<end.fsr_starts-baseline.fsr_starts<<" "
                 <<end.fsr_discontinuities-baseline.fsr_discontinuities<<" "
-                <<end.fsr_timeouts-baseline.fsr_timeouts<<"\n";
+                <<end.fsr_timeouts-baseline.fsr_timeouts<<" "
+                <<end.fsr_color_resets-baseline.fsr_color_resets<<"\n";
             break;
         }
 """
@@ -156,6 +180,8 @@ def compare(out, width, height):
 
     for name in ("first", "cut", "resume"):
         read(name)
+    if ImageStat.Stat(read("gamma")).mean[0] <= ImageStat.Stat(read("timeout")).mean[0]:
+        raise RuntimeError("Gamma change did not brighten the scene")
     previous, generated, current = map(read, ("previous", "current-generated", "current"))
     world = (0, 0, width, 700 * height // 768)
     # Keep the sample inside fully covered pixels at fractional viewport scales.
@@ -219,11 +245,11 @@ if __name__ == "__main__":
         raise RuntimeError(f"Missing or failed Vulkan validation in {log}")
     result = compare(out, width, height)
     resets, = (s for s in text.splitlines() if s.startswith("FSR resets "))
-    starts, discontinuities, timeouts = map(int, resets.split()[2:])
-    # First and loading resume, two translations and two rolls, one long wall interval.
-    if (starts, discontinuities, timeouts) != (2, 4, 1):
+    starts, discontinuities, timeouts, color = map(int, resets.split()[2:])
+    # First, resume, optional reflection and AO changes, two translations and two rolls, one long wall interval, gamma.
+    if (starts, discontinuities, timeouts, color) != (2 + 2 * int(args.rt), 4, 1, 1):
         raise RuntimeError(f"Unexpected FSR history reset counts: {resets}")
-    result["history"] = dict(starts=starts, discontinuities=discontinuities, timeouts=timeouts)
+    result["history"] = dict(starts=starts, discontinuities=discontinuities, timeouts=timeouts, color=color)
     if args.rt:
         line, = (s for s in text.splitlines() if s.startswith("FSR ray guide "))
         receivers, accumulated, diffuse, animated = map(int, line.split()[3:])

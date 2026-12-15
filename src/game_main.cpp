@@ -580,6 +580,7 @@ struct SelfTest {
              << R"(,"fsr_starts":)" << counts.fsr_starts
              << R"(,"fsr_discontinuities":)" << counts.fsr_discontinuities
              << R"(,"fsr_timeouts":)" << counts.fsr_timeouts
+             << R"(,"fsr_color_resets":)" << counts.fsr_color_resets
              << R"(,"vulkan_native_presentations":)" << counts.native
              << R"(,"generated_presentations":)" << counts.generated
              << R"(,"passed":)" << error.empty();
