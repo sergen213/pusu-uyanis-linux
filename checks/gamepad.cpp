@@ -118,34 +118,39 @@ void gameplay(const char* root) {
              <<" -> "<<magazine()<<", reserve "<<spare<<" -> "<<reserve()<<'\n';
     const auto snapshot=std::filesystem::path(path)/"stick.psv";
     game.save(snapshot);
-    device.axis(SDL_CONTROLLER_AXIS_RIGHTX,20480);
-    device.axis(SDL_CONTROLLER_AXIS_RIGHTY,-12288);
-    std::array<pusu::Matrix,3> reference{};
-    bool matched=true;
-    for(int hz:{30,60,120,144,240,15}) {
-        game.load(snapshot);
-        game.update(0,{});
-        const auto before=game.view().view;
-        // Exact binary fractions sum to one second. 15 Hz needs multiple polls per frame.
-        for(int i=0;i<hz;++i) {
-            const float elapsed=((i+1)*65536/hz-i*65536/hz)/65536.f;
-            pump(pad);
-            pusu::GameInput look{};
-            pad.poll(look);
-            media.update(elapsed);
-            game.update(elapsed,look);
-            if((i+1)%(hz/3)==0) {
-                auto& expected=reference[(i+1)/(hz/3)-1];
-                if(hz==30)expected=game.view().view;
-                matched &= expected==game.view().view;
+    auto check_look=[&](Sint16 rx,Sint16 ry) {
+        device.axis(SDL_CONTROLLER_AXIS_RIGHTX,rx);
+        device.axis(SDL_CONTROLLER_AXIS_RIGHTY,ry);
+        std::array<pusu::Matrix,3> reference{};
+        bool matched=true;
+        for(int hz:{30,60,120,144,240,15}) {
+            game.load(snapshot);
+            game.update(0,{});
+            const auto before=game.view().view;
+            // Exact binary fractions sum to one second. 15 Hz needs multiple polls per frame.
+            for(int i=0;i<hz;++i) {
+                const float elapsed=((i+1)*65536/hz-i*65536/hz)/65536.f;
+                pump(pad);
+                pusu::GameInput look{};
+                pad.poll(look);
+                media.update(elapsed);
+                game.update(elapsed,look);
+                if((i+1)%(hz/3)==0) {
+                    auto& expected=reference[(i+1)/(hz/3)-1];
+                    if(hz==30)expected=game.view().view;
+                    matched &= expected==game.view().view;
+                }
             }
+            const auto view=game.view().view;
+            check(view!=before && game.controlled_player(),"right stick did not move the Harabe camera");
+            std::cout<<"Harabe stick "<<hz<<" Hz tick "<<game.frame().tick_milliseconds
+                     <<" view "<<view[0]<<" "<<view[4]<<" "<<view[8]<<" z "<<view[14]<<std::endl;
         }
-        const auto view=game.view().view;
-        check(view!=before && game.controlled_player(),"right stick did not move the Harabe camera");
-        std::cout<<"Harabe stick "<<hz<<" Hz tick "<<game.frame().tick_milliseconds
-                 <<" view "<<view[0]<<" "<<view[4]<<" "<<view[8]<<std::endl;
-    }
-    check(matched,"right stick camera changed with presentation rate");
+        check(matched,"right stick camera changed with presentation rate");
+    };
+    check_look(20480,-12288);
+    check_look(32767,0);
+    check_look(32767,-32768);
     ui.set_action_handler({});
     device.detach();
 }

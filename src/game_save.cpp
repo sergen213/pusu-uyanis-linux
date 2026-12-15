@@ -10,6 +10,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <source_location>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -256,7 +257,9 @@ void validate_envelope(std::istringstream& input) {
 #ifdef PUSU_GAME_SAVE_CHECK
 // Exercises the bounded save codec and its actual authored Game consumers.
 void game_save_check(Game& game) {
-    const auto require=[](bool condition){if(!condition)throw std::runtime_error("save codec check failed");};
+    const auto require=[](bool condition,std::source_location at=std::source_location::current()) {
+        if(!condition)throw std::runtime_error("save codec check failed at line "+std::to_string(at.line()));
+    };
     std::ostringstream output(std::ios::binary);SaveWriter w{output};
     w.u32(0x12345678);w.u64(0x0123456789abcdefULL);w.real(-12.5f);w.real(0.125);
     w.flag(true);w.text(std::string_view("owned\0bytes",11));w.matrix(identity_matrix());

@@ -649,6 +649,7 @@ void Game::update(float seconds,const GameInput& supplied) {
     game_tick_=now;time_=static_cast<double>(now)*.001;
     if(!menu_&&level_) {
         pending_mouse_.x+=supplied.mouse_x;pending_mouse_.y+=supplied.mouse_y;
+        const auto live_camera=[&]{return !selected_camera_ && !camera_blocked_ && controlled_player();};
         if(next_tick_==0) {next_tick_=now;scheduler_ready_=true;}
         GameInput input=supplied;input.mouse_x=pending_mouse_.x;input.mouse_y=pending_mouse_.y;
         while(native_tick_due(next_tick_,now)) {
@@ -660,6 +661,7 @@ void Game::update(float seconds,const GameInput& supplied) {
             }
             pending_mouse_={};input.mouse_x=input.mouse_y=0;
             next_tick_+=native_interval_ms;
+            if(live_camera()) actors_.advance_camera_distance();
             // During blocked input, a stalled presentation can merge several
             // scripted deadlines. Service overdue timers on existing movement
             // ticks so a later callback cannot replace an earlier one's target.
@@ -693,7 +695,7 @@ void Game::update(float seconds,const GameInput& supplied) {
         advance_character_controllers();
         for(auto& e:entities_)if(e.alive)evaluate_character_model(e.model,e.handle);
         if(player_&&!selected_camera_) {
-            camera_=actors_.camera(collision_.get());
+            camera_=actors_.camera(live_camera());
             entity(main_camera_).orientation=camera_.frame0;
             entity(main_camera_).position=camera_.position;
         } else update_camera_scene();

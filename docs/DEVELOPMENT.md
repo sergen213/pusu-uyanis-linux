@@ -230,10 +230,14 @@ In settings, `display_index=-1` selects automatic placement. Explicit indices st
 
 Run `build/bin/check_gamepad "$ASSET_ROOT"` for the virtual-controller
 Harabe replay. After walking and reloading, the test restores one checkpoint
-and holds the right stick for one simulated second. It compares the complete
+for each one-second right-stick hold (partial diagonal, full horizontal and
+full diagonal). It compares the complete
 camera matrix at each third of a second at 15, 30, 60, 120, 144 and 240
 updates per second. Held stick motion is applied at each 33 ms movement
-poll. Relative mouse motion is consumed only once. These are simulated
+poll. During ordinary player control, camera obstruction and distance recovery
+also advance on these polls. A changed pose at a scripted handoff can still
+rebind the camera between ticks. Relative mouse motion is consumed only once.
+These are simulated
 schedules and do not measure the display refresh rate.
 
 For a live loading cancellation check, run on an isolated graphical session with original assets. Set `TMPDIR` outside the asset root with enough room for a copy of the import (about 830 MiB for the tested data). The temporary copy excludes `textures/cubemaps` so the engine must capture the first face. The check expects the interrupted self-test to fail and verifies that pending capture files are removed.

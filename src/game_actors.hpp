@@ -216,7 +216,8 @@ public:
     void script_animation(EntityHandle actor);
     void capture_home_position(EntityHandle actor);
     void capture_home_forward(EntityHandle actor);
-    RenderCamera camera(CollisionWorld* collision);
+    void advance_camera_distance();
+    RenderCamera camera(bool movement_camera);
     Matrix frame(EntityHandle actor, int selector) const;
     void set_position(EntityHandle actor, Vec3 position);
     void prepare_render(std::uint32_t render_tick, std::uint32_t interval);

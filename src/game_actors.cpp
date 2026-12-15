@@ -2108,7 +2108,14 @@ Matrix ActorRuntime::place_camera(ActorState& actor, const Matrix& base) {
         state.near = true;
     return candidate;
 }
-RenderCamera ActorRuntime::camera(CollisionWorld*) {
+void ActorRuntime::advance_camera_distance() {
+    // Sample obstructions crossed between draws without replaying shake or hit effects.
+    auto* actor = player();
+    if (actor && actor->combat_state != 4 && actor->combat_state != 5 &&
+        !actor->shake_active && !combat_.camera_update_blocked())
+        actor->player_camera.world = place_camera(*actor, actor->orientation);
+}
+RenderCamera ActorRuntime::camera(bool movement_camera) {
     auto* selected = player();
     if (!selected) throw std::runtime_error("player camera has no player");
     auto& actor = *selected;
@@ -2126,6 +2133,7 @@ RenderCamera ActorRuntime::camera(CollisionWorld*) {
         }
         // 0041f780 shake mutates the player body, not a render-only offset.
         if (actor.shake_active) {
+            movement_camera = false;
             if (original_elapsed_ms(time_, actor.shake_time) <= actor.shake_duration * 1000) {
                 player_yaw(actor, original_random_between(random_state_, -actor.shake_yaw, actor.shake_yaw));
                 if (combat_.frame_changed) combat_.frame_changed(actor.entity, false);
@@ -2150,7 +2158,11 @@ RenderCamera ActorRuntime::camera(CollisionWorld*) {
             state.death_orientation = base;
             state.desired_distance = 250;
         }
-        state.world = place_camera(actor, base);
+        // A script can hand control back or move the player between polls.
+        // Rebind a changed pose immediately, without advancing recovery on idle draws.
+        if (!movement_camera || dead ||
+            state.world != player_camera_matrix(base, state, state.special ? 0.f : state.distance))
+            state.world = place_camera(actor, base);
     }
     return RenderCamera{{state.world[12], state.world[13], state.world[14]},
         inverse_rigid(state.world), state.world, 4, 20000, state.fov};
