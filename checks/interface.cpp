@@ -22,6 +22,43 @@
 #include <tuple>
 
 namespace pusu {
+void game_death_check(Game& game,const std::filesystem::path& snapshot) {
+    std::array<Matrix,3> reference{};
+    bool matched=true;
+    for(int hz:{30,60,120,144,240,15,3}) {
+        game.load(snapshot);
+        game.update(0,{});
+        const auto start=game.game_tick_;
+        game.actors_.hurt(game.player_,100000);
+        const auto& state=game.actors_.player()->player_camera;
+        assert(state.death_captured && start>=34);
+        auto expected=state.death_orientation;
+        unsigned rolls=0;
+        for(int i=0;i<hz;++i) {
+            const float dt=((i+1)*65536/hz-i*65536/hz)/65536.f;
+            game.media_.update(dt);
+            game.update(dt,{});
+            const auto elapsed=game.game_tick_-start;
+            // The original strict > 1000/30 gate opens after 34 integer ms.
+            while(rolls<=elapsed/34) {
+                rotate_world(expected,{0,.3f,0});
+                ++rolls;
+            }
+            for(int column:{0,4,8})for(int row=0;row<3;++row)
+                matched &= expected[column+row]==state.death_orientation[column+row];
+            matched &= state.death_roll_time==start+34*(rolls-1);
+            if((i+1)%(hz/3)!=0)continue;
+            auto& view=reference[(i+1)/(hz/3)-1];
+            if(hz==30)view=game.view().view;
+            matched &= view==game.view().view;
+        }
+        std::cout<<"Harabe death "<<hz<<" Hz last "<<state.death_roll_time-start
+                 <<" basis "<<state.death_orientation[0]<<" expected "<<expected[0]
+                 <<" view "<<game.view().view[14]<<std::endl;
+    }
+    assert(matched && "death camera depends on presentation rate");
+}
+
 void game_shake_check(Game& game,const std::filesystem::path& snapshot) {
     struct Sample {
         Matrix body,view;
@@ -505,7 +542,10 @@ int main(int argc,char** argv) {
                 }
             };
             for(int hz:{30,60,120,144,240})run(hz,false);
-            if(!saved)pusu::game_shake_check(game,snapshot);
+            if(!saved) {
+                pusu::game_shake_check(game,snapshot);
+                pusu::game_death_check(game,snapshot);
+            }
             if(saved)for(int hz:{30,60,120,144,240})run(hz,true);
             if(measured) {
                 std::cout<<"Measured frames "<<intervals.size()<<'\n';

@@ -385,6 +385,18 @@ same random sequence. The engine still checks authored script timers
 during frame updates. This is a native high-refresh adaptation. The test
 invokes a script directly and does not verify a campaign trigger.
 
+### Harabe death camera
+
+The same imported-data cadence check also applies lethal damage directly
+after restoring the Harabe snapshot. At 3, 15, 30, 60, 120, 144 and 240
+updates per second it compares every roll against repeated 0.3-degree
+steps and samples the full view matrix at thirds of a second. The first
+step is already eligible at death in this fixture. Each subsequent step
+requires 34 integer milliseconds. A delayed draw carries the remaining
+time into the next step. Camera collision samples the animated body on
+movement polls while the rendered view follows the current body pose.
+This diagnostic does not test a particular enemy encounter.
+
 ## Chapter 2 replay
 
 Use the installed game data to run the Harabe movement and reload scenario. The game creates a separate profile beside each new report. This diagnostic chapter start does not count as campaign progress.

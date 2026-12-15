@@ -666,7 +666,15 @@ void Game::update(float seconds,const GameInput& supplied) {
             // The recurring explosion callback, camera shake and particles
             // share the gameplay random stream, even with an empty blast queue.
             if(fixed_effects) update_events(EventPass::explosions);
-            if(live_camera()) actors_.advance_player_camera(camera_);
+            const auto* player=actors_.player();
+            const bool death_camera=processing_ && !selected_camera_ && player &&
+                (player->combat_state==4 || player->combat_state==5);
+            if(death_camera) {
+                // Sample col_govde at this poll, including every catch-up step.
+                advance_character_controllers(player_);
+                evaluate_character_model(entity(player_).model,player_);
+            }
+            if(death_camera || live_camera()) actors_.advance_player_camera(camera_);
             if(fixed_effects) update_particles(native_interval_ms/1000.f);
             // During blocked input, a stalled presentation can merge several
             // scripted deadlines. Service overdue timers on existing movement

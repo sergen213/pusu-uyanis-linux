@@ -554,11 +554,11 @@ void Game::character_animation_event(const ActorEvent& event) {
             reset_animation_controller(playback);
 }
 
-void Game::advance_character_controllers() {
+void Game::advance_character_controllers(std::uint32_t only) {
     // 00448120 walks the actual six slots ascending, so aim sees advanced torso weights.
     for(int channel=0;channel!=6;++channel)
         for(auto& playback:character_playbacks_) {
-            if(!playback.active || playback.channel!=channel)continue;
+            if(!playback.active || playback.channel!=channel || (only && playback.entity!=only))continue;
             const auto animation=animations_.find(playback.clip);
             if(animation==animations_.end()) {reset_animation_controller(playback);continue;}
             const auto* master=character_controller(playback.entity,playback.master_channel);

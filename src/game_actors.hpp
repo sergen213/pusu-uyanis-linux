@@ -317,6 +317,7 @@ private:
     void select(ActorState&, WeaponKind);
     bool camera_obstructed(const ActorState&, const Matrix&) const;
     void advance_shake(ActorState&);
+    Matrix death_camera_base(ActorState&);
     Matrix place_camera(ActorState&, const Matrix&);
 };
 } // namespace pusu

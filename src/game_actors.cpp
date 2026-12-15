@@ -2123,12 +2123,36 @@ static RenderCamera player_view(const PlayerCameraState& state) {
     return RenderCamera{{state.world[12], state.world[13], state.world[14]},
         inverse_rigid(state.world), state.world, 4, 20000, state.fov};
 }
+Matrix ActorRuntime::death_camera_base(ActorState& actor) {
+    auto& state = actor.player_camera;
+    // 0041faf0 captures at death; retain exact captured basis throughout.
+    auto& base = state.death_orientation;
+    if (combat_.has_attachment(actor.entity, "col_govde")) {
+        const Matrix body = combat_.attachment(actor.entity, "col_govde");
+        base[12] = body[12]; base[13] = body[13]; base[14] = body[14];
+    }
+    // 0041fa31 tests elapsed > 1000 * float(1/30) with a millisecond
+    // clock. Keep the first eligible tick and carry late draws forward.
+    constexpr double interval = 34;
+    const double next = state.death_roll_time == 0
+        ? std::max(interval, actor.combat_time) : state.death_roll_time + interval;
+    if (time_ >= next) {
+        const auto missed = static_cast<std::uint32_t>((time_ - next) / interval);
+        state.death_roll_time = next + missed * interval;
+        // Skip whole turns after a long gap, retaining individual 0.3 degree steps.
+        for (auto steps = (missed + 1) % 1200; steps; --steps)
+            rotate_world(base, {0, .3f, 0});
+    }
+    state.desired_distance = 250;
+    return base;
+}
 void ActorRuntime::advance_player_camera(RenderCamera& camera) {
     auto* actor = player();
-    if (!actor || actor->combat_state == 4 || actor->combat_state == 5 ||
-        combat_.camera_update_blocked()) return;
+    if (!actor) return;
+    const bool dead = actor->combat_state == 4 || actor->combat_state == 5;
+    if (!dead && combat_.camera_update_blocked()) return;
     advance_shake(*actor);
-    actor->player_camera.world = place_camera(*actor, actor->orientation);
+    actor->player_camera.world = place_camera(*actor, dead ? death_camera_base(*actor) : actor->orientation);
     camera = player_view(actor->player_camera);
 }
 RenderCamera ActorRuntime::camera(bool movement_camera) {
@@ -2147,30 +2171,22 @@ RenderCamera ActorRuntime::camera(bool movement_camera) {
             event.phase = 0;
             emit(std::move(event));
         }
-        if (!movement_camera || dead) advance_shake(actor);
+        if (!movement_camera && !dead) advance_shake(actor);
         Matrix base = actor.orientation;
         if (dead) {
             mouse_active_weight_ = mouse_base_weight_;
             state.fov = 90;
             combat_.set_camera_fov(90);
-            // 0041faf0 captures at death; retain exact captured basis throughout.
-            base = state.death_orientation;
-            if (combat_.has_attachment(actor.entity, "col_govde")) {
-                const Matrix body = combat_.attachment(actor.entity, "col_govde");
-                base[12] = body[12]; base[13] = body[13]; base[14] = body[14];
-            }
-            if (original_elapsed_ms(time_, state.death_roll_time) > 1000 * .03333333507180214f) {
-                state.death_roll_time = time_;
-                rotate_world(base, {0, .3f, 0});
-            }
-            state.death_orientation = base;
-            state.desired_distance = 250;
+            // Follow the current attachment, retaining the last simulated boom length.
+            base = death_camera_base(actor);
+            state.world = player_camera_matrix(base, state, state.special ? 0.f : state.distance);
+        } else {
+            // A script can hand control back or move the player between polls.
+            // Rebind a changed pose immediately, without advancing recovery on idle draws.
+            if (!movement_camera ||
+                state.world != player_camera_matrix(base, state, state.special ? 0.f : state.distance))
+                state.world = place_camera(actor, base);
         }
-        // A script can hand control back or move the player between polls.
-        // Rebind a changed pose immediately, without advancing recovery on idle draws.
-        if (!movement_camera || dead ||
-            state.world != player_camera_matrix(base, state, state.special ? 0.f : state.distance))
-            state.world = place_camera(actor, base);
     }
     return player_view(state);
 }
@@ -2780,6 +2796,8 @@ static void actor_load_camera(ActorSaveReader& r, PlayerCameraState& c) {
     c.ray_origin = r.vector();
     c.half_width = r.real(); c.half_height = r.real(); c.recovery_acceleration = r.real();
     c.recovery_time = r.real64(); c.death_roll_time = r.real64();
+    if (c.death_roll_time < 0 || c.death_roll_time > std::numeric_limits<std::uint32_t>::max())
+        throw std::runtime_error("invalid death camera checkpoint time");
     c.recovering = r.flag(); c.death_captured = r.flag();
     c.scope_visible = r.flag(); c.scope_entry_completed = r.flag();
     c.scope_fov = r.real(); c.scope_rotation_anchor = r.real();

@@ -296,6 +296,7 @@ private:
     MediaSnapshot read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;
     friend void game_save_check(Game&);
+    friend void game_death_check(Game&,const std::filesystem::path&);
     friend void game_shake_check(Game&,const std::filesystem::path&);
     friend void game_pickup_check(Game&,const std::filesystem::path&);
     Matrix attachment_world(std::uint32_t handle, std::string_view attachment);
@@ -328,7 +329,7 @@ private:
     ActorAnimationController animation_controller(std::uint32_t handle,int channel) const noexcept;
     void character_animation_event(const ActorEvent&);
     void host_character_pair(const ActorEvent&);
-    void advance_character_controllers();
+    void advance_character_controllers(std::uint32_t only=0);
     void bind_character_layer(Entity::Model&,const Animation&,int channel);
     void rebind_character_model(Entity&);
     void evaluate_character_model(Entity::Model&,std::uint32_t handle);
