@@ -104,6 +104,13 @@ PROBE = r"""
                     <<" discontinuities="<<after.fsr_discontinuities-before.fsr_discontinuities
                     <<" timeouts="<<after.fsr_timeouts-before.fsr_timeouts
                     <<" generated="<<after.generated-before.generated<<"\n";
+                const bool start_history=name=="first" || name=="resume";
+                const bool timeout=name=="timeout";
+                const bool discontinuity=!pair && !start_history && !timeout;
+                if(after.fsr_starts-before.fsr_starts!=start_history ||
+                   after.fsr_discontinuities-before.fsr_discontinuities!=discontinuity ||
+                   after.fsr_timeouts-before.fsr_timeouts!=timeout)
+                    throw std::runtime_error("Unexpected FSR reset reason at shot "+std::to_string(sequence)+" "+name);
                 if(after.native!=before.native+1||after.generated!=before.generated+pair||
                     after.upscaled!=before.upscaled+1)
                     throw std::runtime_error("Unexpected presentation counts at shot "+std::to_string(sequence)+
@@ -124,13 +131,10 @@ PROBE = r"""
             shot(17,false,"roll",false,true);
             shot(17,true,"",false,true);
             shot(17,false,"unroll");
-            const auto steady=vk->frame_counts();
             SDL_Delay(550);
             shot(17,false,"timeout");
             shot(17,true);
             const auto end=vk->frame_counts();
-            if(end.fsr_timeouts!=steady.fsr_timeouts+1)
-                throw std::runtime_error("Missing wall-clock history reset");
             std::cout<<"FSR resets "<<end.fsr_starts-baseline.fsr_starts<<" "
                 <<end.fsr_discontinuities-baseline.fsr_discontinuities<<" "
                 <<end.fsr_timeouts-baseline.fsr_timeouts<<"\n";
