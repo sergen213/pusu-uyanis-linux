@@ -2055,8 +2055,8 @@ void ActorRuntime::set_player_input_mode(bool processing, bool use_only, bool me
     menu_visible_ = menu;
 }
 
-bool ActorRuntime::camera_obstructed(const ActorState& actor, const Matrix& candidate) const {
-    const auto& state = actor.player_camera;
+bool ActorRuntime::camera_obstructed(const ActorState& actor, const PlayerCameraState& state,
+                                     const Matrix& candidate) const {
     const Vec3 position{candidate[12], candidate[13], candidate[14]};
     const Vec3 x{candidate[0], candidate[1], candidate[2]};
     const Vec3 y{candidate[4], candidate[5], candidate[6]};
@@ -2071,13 +2071,12 @@ bool ActorRuntime::camera_obstructed(const ActorState& actor, const Matrix& cand
             return true;
     return false;
 }
-Matrix ActorRuntime::place_camera(ActorState& actor, const Matrix& base) {
-    auto& state = actor.player_camera;
+Matrix ActorRuntime::place_camera(const ActorState& actor, PlayerCameraState& state, const Matrix& base) {
     if (state.special) return player_camera_matrix(base, state, 0);
     if (combat_.camera_placement_bypass()) return base; // Original console field +0x10c.
     state.ray_origin = {base[12], base[13], base[14] + 70};
     Matrix candidate = player_camera_matrix(base, state, state.distance);
-    if (!camera_obstructed(actor, candidate)) {
+    if (!camera_obstructed(actor, state, candidate)) {
         if (!state.recovering) {
             state.recovery_time = time_;
             state.recovering = true;
@@ -2091,7 +2090,7 @@ Matrix ActorRuntime::place_camera(ActorState& actor, const Matrix& base) {
             state.distance = std::min(state.desired_distance,
                 state.distance_anchor + acceleration * seconds * seconds * .5f);
             candidate = player_camera_matrix(base, state, state.distance);
-            if (camera_obstructed(actor, candidate)) {
+            if (camera_obstructed(actor, state, candidate)) {
                 state.distance = state.distance_anchor = previous;
                 candidate = player_camera_matrix(base, state, state.distance);
                 state.recovering = false;
@@ -2103,7 +2102,7 @@ Matrix ActorRuntime::place_camera(ActorState& actor, const Matrix& base) {
         do {
             distance -= 3;
             candidate = player_camera_matrix(base, state, distance);
-        } while (distance >= 0 && camera_obstructed(actor, candidate));
+        } while (distance >= 0 && camera_obstructed(actor, state, candidate));
         state.distance = state.distance_anchor = std::max(distance, 0.f);
         state.pitch_anchor = state.pitch;
         state.recovering = false;
@@ -2159,7 +2158,8 @@ void ActorRuntime::advance_player_camera(RenderCamera& camera) {
     const bool dead = actor->combat_state == 4 || actor->combat_state == 5;
     if (!dead && combat_.camera_update_blocked()) return;
     advance_shake(*actor);
-    actor->player_camera.world = place_camera(*actor, dead ? death_camera_base(*actor) : actor->orientation);
+    actor->player_camera.world = place_camera(*actor, actor->player_camera,
+        dead ? death_camera_base(*actor) : actor->orientation);
     camera = player_view(actor->player_camera);
 }
 RenderCamera ActorRuntime::camera(bool movement_camera) {
@@ -2188,11 +2188,14 @@ RenderCamera ActorRuntime::camera(bool movement_camera) {
             base = death_camera_base(actor);
             state.world = player_camera_matrix(base, state, state.special ? 0.f : state.distance);
         } else {
-            // A script can hand control back or move the player between polls.
-            // Rebind a changed pose immediately, without advancing recovery on idle draws.
-            if (!movement_camera ||
-                state.world != player_camera_matrix(base, state, state.special ? 0.f : state.distance))
-                state.world = place_camera(actor, base);
+            if (!movement_camera) {
+                state.world = place_camera(actor, state, base);
+            } else if (state.world != player_camera_matrix(base, state, state.special ? 0.f : state.distance)) {
+                // Clip the interpolated view without feeding draw-time recovery into the next poll.
+                auto draw = state;
+                state.world = place_camera(actor, draw, base);
+                state.near = draw.near;
+            }
         }
     }
     return player_view(state);

@@ -252,7 +252,10 @@ full diagonal). It compares the complete
 camera matrix at each third of a second at 15, 30, 60, 120, 144 and 240
 updates per second. Held stick motion is applied at each 33 ms movement
 poll. During ordinary player control, camera obstruction and distance recovery
-also advance on these polls. A changed pose at a scripted handoff can still
+also advance on these polls. Interpolated poses still test the view against
+the world, using a temporary recovery distance. The Harabe strafe check
+compares 75 camera matrices per schedule and requires an obstruction.
+A changed pose at a scripted handoff can still
 rebind the camera between ticks. Relative mouse motion is consumed only once.
 These are simulated
 schedules and do not measure the display refresh rate.

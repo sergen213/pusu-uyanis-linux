@@ -316,9 +316,9 @@ private:
     void animation_control(ActorState&, ActorEvent::AnimationOperation, int channel = 0);
     void animation_footstep(ActorState&, std::string_view clip);
     void select(ActorState&, WeaponKind);
-    bool camera_obstructed(const ActorState&, const Matrix&) const;
+    bool camera_obstructed(const ActorState&, const PlayerCameraState&, const Matrix&) const;
     void advance_shake(ActorState&);
     Matrix death_camera_base(ActorState&);
-    Matrix place_camera(ActorState&, const Matrix&);
+    Matrix place_camera(const ActorState&, PlayerCameraState&, const Matrix&);
 };
 } // namespace pusu
