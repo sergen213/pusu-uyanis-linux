@@ -494,17 +494,19 @@ void Renderer::render(const RenderScene& scene,std::span<const InterfaceQuad> in
 }
 void Renderer::State::draw_interface(std::span<const InterfaceQuad> interface,bool capture_only) {
     auto& s=*this;const Matrix projection=s.view_projection;
-    auto ui_extent=interface_extent(s.width,s.height);int ui_width=ui_extent[0],ui_height=ui_extent[1];glViewport((s.width-ui_width)/2,(s.height-ui_height)/2,ui_width,ui_height);
+    const auto ui=interface_viewport(s.width,s.height);
+    const auto menu_viewport=[&]{glViewport(ui.left,s.height-ui.top-ui.height,ui.width,ui.height);};
+    menu_viewport();
     s.view_projection=render_identity;s.view_projection[0]=2.0f/1024;s.view_projection[5]=-2.0f/768;s.view_projection[12]=-1;s.view_projection[13]=1;
     bool full_viewport=false,pixel_projection=false;
     for(const auto& q:interface) {
         if(capture_only&&!q.history_capture_visible)continue;
         RenderRect rect=interface_rect(q,s.width,s.height);
         if(rect.width<=0||rect.height<=0)continue;
-        if(q.mask_legacy_margins){auto bands=interface_margin_bands(s.width,s.height,ui_width,ui_height);
+        if(q.mask_legacy_margins){auto bands=interface_margin_bands(s.width,s.height,ui);
             glEnable(GL_SCISSOR_TEST);glClearColor(0,0,0,1);for(const auto& band:bands)if(band[2]>0&&band[3]>0){glScissor(band[0],band[1],band[2],band[3]);glClear(GL_COLOR_BUFFER_BIT);}glDisable(GL_SCISSOR_TEST);}
         bool native_viewport=q.full_viewport||q.native_bar_fraction.has_value()||q.drawable_pixel_coordinates;
-        if(native_viewport!=full_viewport){full_viewport=native_viewport;if(full_viewport)glViewport(0,0,s.width,s.height);else glViewport((s.width-ui_width)/2,(s.height-ui_height)/2,ui_width,ui_height);}
+        if(native_viewport!=full_viewport){full_viewport=native_viewport;if(full_viewport)glViewport(0,0,s.width,s.height);else menu_viewport();}
         if(pixel_projection!=q.drawable_pixel_coordinates){pixel_projection=q.drawable_pixel_coordinates;
             s.view_projection[0]=2.0f/(pixel_projection?s.width:1024);s.view_projection[5]=-2.0f/(pixel_projection?s.height:768);}
         Matrix model=interface_model(q,rect);

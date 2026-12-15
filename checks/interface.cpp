@@ -1,6 +1,7 @@
 #undef NDEBUG
 #include "interface.hpp"
 #include "resources.hpp"
+#include "renderer_shared.hpp"
 #include "media.hpp"
 #include "game.hpp"
 #include <algorithm>
@@ -365,6 +366,15 @@ int main(int argc,char** argv) {
     SDL_Event event{};event.type=SDL_MOUSEBUTTONDOWN;event.button.button=SDL_BUTTON_LEFT;
     ui.input(event,{90,400},false);assert(action.empty());
     event.type=SDL_MOUSEBUTTONUP;ui.input(event,{90,400},true);assert(action.empty());
+    // A single drawable row separates the New Game control from the next item.
+    auto menu_click=[&](int y) {
+        const auto mouse=pusu::interface_mouse(1281,721,1281,721,244,y);
+        action.clear();
+        ui.input(event,mouse.point,mouse.outside);
+    };
+    menu_click(399);assert(action=="yeni_oyun");
+    menu_click(400);assert(action!="yeni_oyun");
+    ui.show_menu("ana_sayfa");action.clear();
     ui.input(event,{90,400},false);assert(action=="yeni_oyun");
     ui.set_game_active(true);action.clear();ui.input(event,{90,400},false);assert(action=="yeni_oyun_onay_on_activate");
     ui.show_menu("ayarlar_kontroller");ui.input(event,{500,330},false);ui.update(0,{});

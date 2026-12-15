@@ -315,8 +315,17 @@ std::array<float,9> material_normal_matrix(const Matrix& model) {
     const float determinant=a*normal_matrix[0]+d*normal_matrix[3]+g*normal_matrix[6];for(auto& value:normal_matrix)value/=determinant;
     return normal_matrix;
 }
-std::array<int,2> interface_extent(int width,int height) {
-    int ui_width=std::min(width,height*4/3),ui_height=ui_width*3/4;return {ui_width,ui_height};
+InterfaceViewport interface_viewport(int width,int height) {
+    const int w=std::min(width,height*4/3),h=std::max(1,w*3/4);
+    // Preserve the OpenGL lower-left origin when an odd row remains above the menu.
+    return {(width-w)/2,height-h-(height-h)/2,w,h};
+}
+MousePoint interface_mouse(int width,int height,int drawable_width,int drawable_height,int x,int y) {
+    if(width<=0||height<=0||drawable_width<=0||drawable_height<=0)return {};
+    const auto ui=interface_viewport(drawable_width,drawable_height);
+    const Vec2 point{float((double(x)*drawable_width/width-ui.left)*1024/ui.width),
+                     float((double(y)*drawable_height/height-ui.top)*768/ui.height)};
+    return {point,point.x<0||point.x>=1024||point.y<0||point.y>=768};
 }
 RenderRect interface_rect(const InterfaceQuad& q,int width,int height) {
     RenderRect rect=q.rect;if(q.native_bar_fraction){int bar=native_bar_height(width,height,*q.native_bar_fraction);if(!bar)return {};
@@ -330,8 +339,9 @@ Matrix interface_model(const InterfaceQuad& q,const RenderRect& rect) {
         model[12]=q.rotation_center.x+c*x-sn*y;model[13]=q.rotation_center.y+sn*x+c*y;}
     return model;
 }
-std::array<std::array<int,4>,4> interface_margin_bands(int width,int height,int ui_width,int ui_height) {
-    int x=(width-ui_width)/2,y=(height-ui_height)/2;
+std::array<std::array<int,4>,4> interface_margin_bands(int width,int height,InterfaceViewport ui) {
+    const auto [x,top,ui_width,ui_height]=ui;
+    const int y=height-top-ui_height;
     return {{{0,0,x,height},{x+ui_width,0,width-x-ui_width,height},{x,0,ui_width,y},{x,y+ui_height,ui_width,height-y-ui_height}}};
 }
 #ifdef PUSU_RENDERER_MATH_CHECK
@@ -381,11 +391,24 @@ void renderer_math_check() {
             return ((b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x))*x_scale*y_scale;};
         if(!(signed_area(1,1)<0&&signed_area(-1,1)>0&&signed_area(-1,-1)<0))
             throw std::runtime_error("Vulkan negative viewport/CW-to-CCW signed-area contract changed");
-        if(interface_extent(1280,720)!=std::array<int,2>{960,720})throw std::runtime_error("Legacy UI centered aspect changed");
+        const auto ui=interface_viewport(1280,720);
+        if(ui.left!=160||ui.top!=0||ui.width!=960||ui.height!=720)throw std::runtime_error("Legacy UI centered aspect changed");
+        const auto odd=interface_viewport(1281,721);
+        if(odd.left!=160||odd.top!=1||odd.width!=961||odd.height!=720||
+           interface_margin_bands(1281,721,odd)[3]!=std::array<int,4>{160,720,961,1})
+            throw std::runtime_error("Odd menu padding disagrees with the drawable");
+        close(interface_mouse(1281,721,1281,721,244,399).point.y,398.f*768/720);
+        const auto scaled_mouse=interface_mouse(800,600,1200,900,400,300);
+        close(scaled_mouse.point.x,512);close(scaled_mouse.point.y,384);
+        if(scaled_mouse.outside||!interface_mouse(1281,721,1281,721,160,0).outside||
+           interface_mouse(1281,721,1281,721,160,1).outside||
+           !interface_mouse(1281,721,1281,721,1121,1).outside||
+           !interface_mouse(800,600,0,0,0,0).outside)
+            throw std::runtime_error("Menu hit test crossed drawable margins");
         InterfaceQuad q;q.rect={0,1,1024,768};q.native_bar_fraction=1;
         auto rect=interface_rect(q,1280,720);close(rect.height,14.0f*768/720);close(rect.y,768-rect.height);
         q.native_bar_fraction=0;if(interface_rect(q,1280,720).height!=0)throw std::runtime_error("Zero native bar must be omitted");
-        auto bands=interface_margin_bands(1280,720,960,720);
+        auto bands=interface_margin_bands(1280,720,ui);
         if(bands[0]!=std::array<int,4>{0,0,160,720}||bands[1]!=std::array<int,4>{1120,0,160,720})
             throw std::runtime_error("Legacy margin bands changed");
         q.native_bar_fraction.reset();q.rotation_degrees=90;q.rotation_center={};

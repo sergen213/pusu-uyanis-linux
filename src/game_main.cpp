@@ -285,19 +285,11 @@ private:
             throw std::runtime_error("Requested OpenGL VSync selection is unsupported on this display");
     }
 };
-struct MousePoint { pusu::Vec2 point; bool outside{true}; };
-MousePoint menu_mouse(const Window& window, int x, int y) {
+pusu::MousePoint menu_mouse(const Window& window, int x, int y) {
     int width{}, height{}, drawable_width{}, drawable_height{};
     SDL_GetWindowSize(window.get(), &width, &height);
     window.drawable_size(drawable_width,drawable_height);
-    if (width <= 0 || height <= 0 || drawable_width <= 0 || drawable_height <= 0) return {};
-    const float scale = std::min(float(drawable_width) / 1024, float(drawable_height) / 768);
-    const float left = (drawable_width - 1024 * scale) * 0.5f;
-    const float top = (drawable_height - 768 * scale) * 0.5f;
-    const float px = float(x) * drawable_width / width;
-    const float py = float(y) * drawable_height / height;
-    const pusu::Vec2 point{(px - left) / scale, (py - top) / scale};
-    return {point, point.x < 0 || point.x >= 1024 || point.y < 0 || point.y >= 768};
+    return pusu::interface_mouse(width,height,drawable_width,drawable_height,x,y);
 }
 std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulkan) {
     int width{}, height{};

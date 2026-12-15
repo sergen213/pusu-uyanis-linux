@@ -55,6 +55,18 @@ For a Mesa software capability check with Xvfb, run the following command. It fo
 xvfb-run -a python3 -B checks/game_cli.py build/bin/pusu-game --mesa-egl
 ```
 
+### Fractional scaling and menu hit testing
+
+Mouse input and both renderers use the same centered integer rectangle for the 1024×768 menu. When the unused vertical space is odd, the extra row sits above the menu. Full-screen effects and drawable-pixel overlays retain their separate projection.
+
+Use an isolated OpenGL and Vulkan display that can supply a 1281×721 window and drawable. The probe builds an instrumented game from the Ninja target, reads the imported main menu, sends mouse releases through its input handler and compares the rendered rows with each possible one-row shift. It requires Python and Pillow. Choose a new output directory.
+
+```sh
+python3 -B checks/menu_viewport.py build "$ASSET_ROOT" /tmp/pusu-menu-odd
+```
+
+If the compositor rounds that size, use a display that preserves odd dimensions. The tested virtual KWin display retained 1281×721 at 125% and rounded it to 1281×723 at 150%. The separate `check_interface` test checks the New Game edge using imported control data without creating a window.
+
 An optional native install is:
 
 ```sh

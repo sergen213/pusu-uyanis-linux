@@ -33,6 +33,7 @@
 !/checks/
 !/checks/*.cpp
 !/checks/game_cli.py
+!/checks/menu_viewport.py
 !/checks/game_replay.py
 !/checks/ray_ao.py
 !/checks/ao_filter.py
