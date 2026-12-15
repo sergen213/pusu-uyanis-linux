@@ -229,12 +229,21 @@ This repeats the Harabe self-test in two fresh processes per backend. It capture
 22 consecutive frames around the walk at simulated ticks 3133–3833 ms and the
 final gameplay frame. The test compares the camera positions and ticks across
 backends and the RGB pixels within each backend. Each run must also pass the
-Harabe gameplay, HUD and audio checks. A repeatable artifact could appear in
-both runs. Inspect the PNGs before drawing conclusions about flicker.
+Harabe gameplay, HUD and audio checks.
 
-This isolates repeatability with a frozen world, no HUD and no temporal
-upscaling. Synchronous readback changes frame scheduling. A pass does
-not rule out flicker during live simulation or physical presentation.
+The walk also checks for a single-frame flash on two horizontal wall seams.
+At 1024×768 the samples cover 121 pixels centered on (472, 339) at 3533 ms
+and (600, 265) at 3600 ms, measured from the top left. A pixel counts if
+its 8-bit luma drops by more than 70 relative to **both** adjacent frames.
+The test records the longest run in `summary.json` under
+`wall_edge_longest_run` and fails if four or more adjacent pixels flash. This catches a defect
+that repeats with identical frame hashes. On RADV at revision `667a051`,
+both Vulkan modes showed runs of 33 and 63 pixels and OpenGL showed zero.
+
+Only the default sweep freezes the world and hides the HUD. Both tests
+use synchronous readback, which changes frame scheduling. Inspect the PNGs
+for artifacts outside the sampled seams. Display presentation needs a
+separate check.
 
 ## Opening replay
 

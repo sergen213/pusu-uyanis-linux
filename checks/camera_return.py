@@ -58,6 +58,23 @@ def rgb_digest(path):
         return hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
 
 
+def wall_edge_dips(ticks, images):
+    # At these two seams the interior face can flash through for one frame.
+    dips = {}
+    for tick, x, y in ((3533, 472, 339), (3600, 600, 265)):
+        i = ticks.index(tick)
+        rows = []
+        for path in images[i-1:i+2]:
+            with Image.open(path) as image:
+                rows.append(image.crop((x-60, y, x+61, y+1)).convert("L").tobytes())
+        longest = streak = 0
+        for a, b, c in zip(*rows):
+            streak = streak + 1 if min(a, c) - b > 70 else 0
+            longest = max(longest, streak)
+        dips[tick] = longest
+    return dips
+
+
 def verify_walk(run, mode):
     game_replay.verify(run, "opengl" if mode == "opengl" else "vulkan", mode == "rt", harabe=True)
     lines = (run / "game.log").read_text(errors="replace").splitlines()
@@ -83,7 +100,15 @@ def verify_walk(run, mode):
     final_digest = rgb_digest(images[-1])
     if len(set(views.values()) | {final_digest}) != len(images):
         raise RuntimeError(f"Repeated walk frame in {run}")
-    return {"ticks": ticks, "positions": positions, "rgb_sha256": views, "final_rgb_sha256": final_digest}
+    return {"ticks": ticks, "positions": positions, "rgb_sha256": views, "final_rgb_sha256": final_digest,
+            "wall_edge_longest_run": wall_edge_dips(ticks, images)}
+
+
+def verify_wall_edges(results):
+    flashes = [f"{mode} at {tick} ms ({count} adjacent pixels)" for mode, run in results.items()
+               for tick, count in run["wall_edge_longest_run"].items() if count >= 4]
+    if flashes:
+        raise RuntimeError("Harabe wall seam flashed in " + ", ".join(flashes))
 
 
 def verify(run, mode):
@@ -156,6 +181,8 @@ def main():
     if "rt" in results and results["rt"]["rgb_sha256"] == results["vulkan"]["rgb_sha256"]:
         raise RuntimeError("Ray queries made no visible difference")
     (out / "summary.json").write_text(json.dumps(results, indent=2) + "\n")
+    if args.walk:
+        verify_wall_edges(results)
 
 
 if __name__ == "__main__":
