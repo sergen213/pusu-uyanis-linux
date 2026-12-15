@@ -197,6 +197,8 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 VK_LOADE
 
 The replay checks four audio cursors, camera and player movement, the first blocked door sweep, pause, resume and checkpoint reload. [Results and limits](PROGRESS.md) describe what the replay covers.
 
+For both opening and finale replays, the verifier checks the PNG header, dimensions and end marker. The report records output and internal dimensions at capture time, even if the display scale changes during playback. Vulkan counters cover the whole replay. `engine_commit` identifies the Git revision at build time and excludes any uncommitted changes from the identifier.
+
 ## Chapter 14 replay
 
 Allow about seven minutes with the window focused. Start from the repository root with imported data. Only chapter 14 supports combining `--chapter` with `--self-test`. Omit `--chapter` for the opening replay.

@@ -27,6 +27,16 @@ def verify_audio(cues, paths):
         last = cue["first_tick"]
 
 
+def verify_capture(result):
+    if len(result["evidence"]) != 1:
+        raise RuntimeError("expected exactly one replay capture")
+    image = Path(result["evidence"][0]).read_bytes()
+    if (not image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+            or struct.unpack_from(">II", image, 16) != (result["width"], result["height"])):
+        raise RuntimeError("incomplete or incorrectly sized replay PNG")
+
+
 def verify_finale(result):
     state = result["observed"]
     route = ["bitis_demosu_helikopter", "beyaz_odaya_gecis_2013", "beyaz_oda_2013",
@@ -53,13 +63,7 @@ def verify_finale(result):
     offset = state["audio"][-1]["first_tick"] - ticks[3]
     if not 5000 <= offset < 6000:
         raise RuntimeError(f"final sound first observed at {offset} ms, expected 5000 <= offset < 6000")
-    if len(result["evidence"]) != 1:
-        raise RuntimeError("missing credits capture")
-    image = Path(result["evidence"][0]).read_bytes()
-    if (not image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
-            or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
-            or struct.unpack_from(">II", image, 16) != (result["width"], result["height"])):
-        raise RuntimeError("incomplete or incorrectly sized credits PNG")
+    verify_capture(result)
     print(json.dumps(dict(scene_ticks=ticks, credits_scroll=state["credits_scroll"],
                           final_sound_offset_ms=offset,
                           final_sound_furthest_seconds=state["audio"][-1]["furthest_seconds"])))
@@ -120,8 +124,7 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
                 raise RuntimeError(f"missed opening pause {key}={value}")
     if require_audio or "audio" in state:
         verify_opening_audio(state.get("audio", []))
-    if not result["evidence"] or not all(Path(file).is_file() for file in result["evidence"]):
-        raise RuntimeError("missing gameplay readback")
+    verify_capture(result)
     frames = sorted(result["frame_ms"])
     if sum(frames) < 2999.99 or not all(math.isfinite(t) and t > 0 for t in frames):
         raise RuntimeError("invalid presentation intervals")

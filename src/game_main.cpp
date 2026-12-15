@@ -429,9 +429,8 @@ struct SelfTest {
         if(player->position.x>=50)turned=true;
         return turned?"left":"forward";
     }
-    void present_finale(const Window& window,const pusu::Game& game,const pusu::RenderScene& scene,
+    void present_finale(const pusu::Game& game,const pusu::RenderScene& scene,
                         const pusu::Interface& ui,const pusu::Media& media) {
-        window.drawable_size(width,height);
         if(!load_ms && scene.level)load_ms=elapsed();
         if(game.level_name()!=level){
             level=game.level_name();
@@ -453,13 +452,12 @@ struct SelfTest {
             }
         }
     }
-    void presented(const Window& window, pusu::Game& game, const pusu::RenderScene& scene,
+    void presented(pusu::Game& game, const pusu::RenderScene& scene,
                    const pusu::Interface& ui, const pusu::Media& media) {
-        if(finale)return present_finale(window,game,scene,ui,media);
+        if(finale)return present_finale(game,scene,ui,media);
         const auto now=Clock::now();
         if (!menu) {
             if (!game.menu_visible() || ui.draw_data().empty()) throw std::runtime_error("Missing main menu");
-            window.drawable_size(width,height);
             menu=true;
             menu_ms=elapsed();
             press_key(SDL_SCANCODE_N);
@@ -859,18 +857,19 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         std::filesystem::path evidence;
         if ((end_walk || (test && test->finale && test->scroll_delta>=60)) && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
             evidence=screenshot(window,renderer.vulkan());
+        // Keep the dimensions of the evidence frame across pause and checkpoint reload.
+        if(test && test->capture.empty()) {
+            test->width=drawable_width;
+            test->height=drawable_height;
+            if(auto* vk=renderer.vulkan())vk->scene_size(test->internal_width,test->internal_height);
+            else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
+        }
         if (renderer.present()) {
-            if(test) {
-                if(auto* vk=renderer.vulkan()){
-                    vk->scene_size(test->internal_width,test->internal_height);
-                    test->counts=vk->frame_counts();
-                }
-                else window.drawable_size(test->internal_width,test->internal_height);
-            }
+            if(test && renderer.vulkan())test->counts=renderer.vulkan()->frame_counts();
             interface.console_presented(scene.tick_milliseconds);
             renderer.after_present(scene, interface.draw_data());
             if (test) {
-                test->presented(window,game,scene,interface,media);
+                test->presented(game,scene,interface,media);
                 if(test->finale && !evidence.empty()){
                     test->capture=std::move(evidence);
                     test->credits_done=true;
