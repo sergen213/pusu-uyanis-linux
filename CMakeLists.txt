@@ -261,6 +261,8 @@ if(BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     add_test(NAME game_cli COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/checks/game_cli.py" "$<TARGET_FILE:pusu-game>")
+    add_test(NAME importer_cleanup COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_SOURCE_DIR}/checks/importer_cleanup.py" "$<TARGET_FILE:check_importer>")
     add_executable(check_display_catalog checks/display_catalog.cpp)
     target_link_libraries(check_display_catalog PRIVATE pusu_displays)
     pkg_check_modules(SDL_VIRTUAL QUIET sdl2>=2.0.14)

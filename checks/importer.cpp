@@ -404,7 +404,7 @@ static void runtime_updates(const fs::path& root) {
 }
 
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
 #ifdef NDEBUG
 #error Compile this assert-based check without NDEBUG (or pass -UNDEBUG).
 #endif
@@ -875,4 +875,8 @@ int main(int argc, char** argv) {
         }
     }
     std::cout << "Importer boundary checks passed\n";
+} catch (const std::exception& error) {
+    // Unwind PrivateDirectory even if a real media import fails.
+    std::cerr << "Importer check failed: " << error.what() << '\n';
+    return 1;
 }

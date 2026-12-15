@@ -27,6 +27,23 @@ cmake --build build --parallel
 ctest --test-dir build --output-on-failure
 ```
 
+If SDL2_mixer is installed in a private prefix, set `PKG_CONFIG_PATH` to its
+`lib/pkgconfig` directory before configuring. For local tests, also put the
+prefix's `lib` directory on `LD_LIBRARY_PATH`. The build uses a relative
+runtime path of `$ORIGIN/../lib`, so link-time discovery alone can leave
+executables unable to load the mixer.
+
+The optional real-media importer check creates several temporary copies of
+the game and cabinet files. Use a filesystem with several GiB free. For
+example, with the matching MSI and Data1.cab in the same directory, run
+
+```sh
+TMPDIR=/var/tmp build/bin/check_importer "$CUE_PATH" "$PWD/build" "$MSI_PATH"
+```
+
+The `importer_cleanup` test checks that a missing source returns an error
+and leaves no private test directory behind.
+
 If the headers/libraries use a different layout, pass all four explicit CMake cache definitions instead: `PUSU_MSI_INCLUDE` (directory containing `libmsi.h`), `PUSU_MSI_LIBRARY` (actual library file), `PUSU_GCAB_INCLUDE` (directory containing `libgcab.h`) and `PUSU_GCAB_LIBRARY` (actual library file).
 
 Use Ninja for checkout paths containing `:`: CMake's Unix Makefiles generator emits invalid Make dependencies for those paths.
