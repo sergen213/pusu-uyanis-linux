@@ -1,0 +1,227 @@
+#include "gamepad.hpp"
+#include "game.hpp"
+
+#include <cstdlib>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+
+namespace {
+void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(std::string(message)+" (SDL: "+SDL_GetError()+")");
+}
+
+struct VirtualPad {
+    int index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER,
+                                         SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+    SDL_Joystick* device = index >= 0 ? SDL_JoystickOpen(index) : nullptr;
+    VirtualPad() {
+        check(device && SDL_IsGameController(index), "attach virtual gamepad");
+    }
+    void axis(SDL_GameControllerAxis a, Sint16 value) const {
+        check(SDL_JoystickSetVirtualAxis(device, a, value) == 0, "set virtual axis");
+    }
+    void button(SDL_GameControllerButton b, bool down) const {
+        check(SDL_JoystickSetVirtualButton(device, b, down) == 0, "set virtual button");
+    }
+    void detach() const {
+        const auto id = SDL_JoystickInstanceID(device);
+        SDL_JoystickClose(device);
+        // Other detachments can renumber device indices.
+        for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+            if (SDL_JoystickGetDeviceInstanceID(i) == id) {
+                check(SDL_JoystickDetachVirtual(i) == 0, "detach virtual gamepad");
+                return;
+            }
+        }
+        check(false, "virtual gamepad not found");
+    }
+};
+
+int pump(pusu::Gamepad& pad) {
+    int buttons = 0;
+    SDL_Event event;
+    while (SDL_PollEvent(&event)) {
+        pad.event(event);
+        if (event.type == SDL_CONTROLLERBUTTONDOWN && pad.accepts(event)) ++buttons;
+    }
+    return buttons;
+}
+
+void gameplay(const char* root) {
+    auto path=(std::filesystem::temp_directory_path()/"pusu-pad-XXXXXX").string();
+    check(::mkdtemp(path.data())!=nullptr,"create private gamepad profile");
+    struct Cleanup {
+        std::string path;
+        ~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}
+    } cleanup{path};
+    check(!SDL_setenv("XDG_DATA_HOME",path.c_str(),1) && !SDL_setenv("XDG_CONFIG_HOME",path.c_str(),1) &&
+          !SDL_setenv("SDL_AUDIODRIVER","dummy",1),"isolate gamepad replay");
+    check(!SDL_setenv("SDL_VIDEODRIVER","dummy",1) && !SDL_InitSubSystem(SDL_INIT_VIDEO),"headless video");
+    pusu::Gamepad pad;
+    check(!pad.connected(),"gameplay test requires isolated virtual devices");
+    VirtualPad device;
+    pusu::AssetStore assets(root);
+    pusu::MaterialLibrary materials(assets);
+    pusu::Settings settings;
+    pusu::Interface ui(assets,settings,materials);
+    pusu::Media media(assets,settings);
+    pusu::Game game(assets,materials,settings,ui,media);
+    ui.set_action_handler([&](const pusu::MenuAction& action){game.action(action);});
+    ui.set_media(media);
+    game.boot();
+    game.start_chapter("2");
+    game.update(0,{});
+    constexpr float dt=1.f/30;
+    auto step=[&]{
+        pump(pad);
+        pusu::GameInput input{};
+        pad.poll(input,dt);
+        media.update(dt);
+        game.update(dt,input);
+    };
+    for(int i=0;i<1200 && !game.controlled_player();++i)step();
+    const auto* player=game.controlled_player();
+    check(player && pad.connected(),"Harabe player handoff");
+    const auto slot=static_cast<std::size_t>(player->weapon);
+    auto magazine=[&]{return player->weapons.at(slot).magazine;};
+    auto reserve=[&]{return std::accumulate(player->ammunition.begin(),player->ammunition.end(),0);};
+    const int loaded=magazine(),spare=reserve();
+    const float x=player->position.x;
+    check(loaded>0 && spare>0,"Harabe starting inventory");
+    // Same input windows as the independent Harabe replay at 30 updates per second.
+    for(int i=0;i<275;++i) {
+        device.axis(SDL_CONTROLLER_AXIS_LEFTY,i>=36 && i<49?-32768:0);
+        device.button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,i>=33 && i<52);
+        device.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT,i>=118 && i<124?32767:-32768);
+        device.button(SDL_CONTROLLER_BUTTON_Y,i>=152 && i<159);
+        step();
+        player=game.controlled_player();
+        check(player!=nullptr,"lost Harabe control");
+        if(i==45)check(player->movement_walk && player->position.x!=x,"walking did not move the player");
+        if(i==117)check(!player->movement_walk && magazine()==loaded,"unexpected action before trigger");
+        if(i==144)check(magazine()==loaded-1 && reserve()==spare,"trigger did not spend one round");
+    }
+    check(magazine()==loaded && reserve()==spare-1,"reload did not transfer one round");
+    std::cout<<"Harabe walk "<<x<<" -> "<<player->position.x<<", magazine "<<loaded<<" -> "<<loaded-1
+             <<" -> "<<magazine()<<", reserve "<<spare<<" -> "<<reserve()<<'\n';
+    ui.set_action_handler({});
+    device.detach();
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+    check(argc<=2,"usage: check_gamepad [ORIGINAL_ASSET_ROOT]");
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x0000/0x0000");
+    check(SDL_Init(SDL_INIT_EVENTS) == 0, "initialize events");
+    {
+        pusu::Gamepad pad;
+        check(!pad.connected(), "test requires isolated virtual devices");
+        VirtualPad first;
+        pump(pad);
+        check(pad.connected(), "hotplug");
+        first.axis(SDL_CONTROLLER_AXIS_LEFTX, 12000);
+        first.axis(SDL_CONTROLLER_AXIS_LEFTY, -12000);
+        first.axis(SDL_CONTROLLER_AXIS_RIGHTX, -8192);
+        first.axis(SDL_CONTROLLER_AXIS_RIGHTY, 8192);
+        pump(pad);
+        pusu::GameInput input{};
+        input.mouse_x = 3;
+        input.left_down = input.use = true;
+        pad.poll(input, .1);
+        check(!input.right_down && !input.forward_down && input.mouse_x == 3 && input.mouse_y == 0,
+              "deadzone drift");
+        check(input.left_down && input.use, "keyboard state lost");
+
+        first.axis(SDL_CONTROLLER_AXIS_LEFTX, 32767);
+        first.axis(SDL_CONTROLLER_AXIS_LEFTY, -32768);
+        first.axis(SDL_CONTROLLER_AXIS_RIGHTX, 32767);
+        first.axis(SDL_CONTROLLER_AXIS_RIGHTY, -32768);
+        first.button(SDL_CONTROLLER_BUTTON_A, true);
+        first.button(SDL_CONTROLLER_BUTTON_B, true);
+        first.button(SDL_CONTROLLER_BUTTON_X, true);
+        check(pump(pad) == 3, "active controller button events");
+        input = {};
+        input.mouse_x = 2;
+        pad.poll(input, .05);
+        pad.poll(input, .05);
+        check(input.forward_down && input.right_down && !input.left_down && !input.backward_down,
+              "diagonal stick movement");
+        check(input.jump && input.crouch && input.use && !input.pause && !input.fire, "action buttons");
+        check(input.mouse_x == 62 && input.mouse_y == -60, "additive relative camera motion");
+        input = {};
+        pad.poll(input, .1);
+        check(input.mouse_x == 60 && input.mouse_y == -60, "camera time scaling");
+
+        first.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT, 32767);
+        first.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 32767);
+        first.button(SDL_CONTROLLER_BUTTON_Y,true);
+        first.button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,true);
+        first.button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,true);
+        pump(pad);
+        input = {};
+        pad.poll(input,.01);
+        check(input.aim && input.fire && input.reload && input.change_weapon && input.walk,
+              "mapped gameplay actions");
+        first.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT, -32768);
+        first.axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, -32768);
+        first.button(SDL_CONTROLLER_BUTTON_Y,false);
+        first.button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,false);
+        first.button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,false);
+        pump(pad);
+        input = {};
+        pad.poll(input,.01);
+        check(!input.aim && !input.fire && !input.reload && !input.change_weapon && !input.walk,
+              "gameplay action release");
+        input.aim = input.fire = input.reload = input.change_weapon = input.walk = true;
+        pad.poll(input,.01);
+        check(input.aim && input.fire && input.reload && input.change_weapon && input.walk,
+              "keyboard and mouse actions lost");
+
+        VirtualPad second;
+        pump(pad);
+        second.button(SDL_CONTROLLER_BUTTON_DPAD_DOWN, true);
+        second.button(SDL_CONTROLLER_BUTTON_DPAD_LEFT, true);
+        check(pump(pad) == 0, "secondary controller leaked button events");
+        first.detach();
+        pump(pad);
+        input = {};
+        pad.poll(input, .1);
+        check(pad.connected() && input.backward_down && input.left_down, "D-pad after controller switch");
+        check(!input.jump && !input.crouch && !input.use && input.mouse_x == 0 && input.mouse_y == 0,
+              "stale state from previous controller");
+        second.detach();
+        pump(pad);
+        input = {};
+        pad.poll(input, .1);
+        check(!pad.connected() && !input.backward_down && !input.left_down, "device removal");
+    }
+    check(!SDL_WasInit(SDL_INIT_GAMECONTROLLER) && SDL_WasInit(SDL_INIT_EVENTS), "SDL subsystem ownership");
+    check(SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) == 0, "external controller initialization");
+    VirtualPad startup;
+    {
+        pusu::Gamepad pad;
+        check(pad.connected(), "controller present before construction");
+        startup.button(SDL_CONTROLLER_BUTTON_X, true);
+        startup.axis(SDL_CONTROLLER_AXIS_RIGHTX, -20480);
+        pump(pad);
+        pusu::GameInput input{};
+        pad.poll(input, .1);
+        check(input.use && !input.jump && !input.crouch && input.mouse_x == -30,
+              "use button and half-scale stick motion");
+        startup.button(SDL_CONTROLLER_BUTTON_X, false);
+        pump(pad);
+        input = {};
+        pad.poll(input, 0);
+        check(!input.use && input.mouse_x == 0, "button release and zero elapsed time");
+    }
+    check(SDL_WasInit(SDL_INIT_GAMECONTROLLER), "external controller owner lost subsystem");
+    startup.detach();
+    SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER);
+    if(argc==2)gameplay(argv[1]);
+    SDL_Quit();
+} catch(const std::exception& error) {
+    std::cerr<<error.what()<<'\n';
+    SDL_Quit();
+    return EXIT_FAILURE;
+}

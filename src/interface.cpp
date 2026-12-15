@@ -217,8 +217,8 @@ void Interface::load_hud() {
 }
 void Interface::set_action_handler(std::function<void(const MenuAction&)> handler){handler_=std::move(handler);}
 void Interface::set_media(Media& value){media_=&value;media_->sound("sound/menu_music.ogg",1,true,{},false,4,true);media_->pause_game(menu_visible_);}
-void Interface::show_menu(std::string_view page){auto found=pages_.find(std::string(page));if(found==pages_.end())throw std::runtime_error("Unknown original menu page "+std::string(page));if(!menu_visible_&&media_){media_->pause_game(true);media_->sound("sound/menu_music.ogg",1,true,{},false,4,true);}active_page_=page;menu_visible_=true;focus_=-1;scroll_=0;binding_=nullptr;if(page=="emegi_gecenler"){credits_interval_=33;credits_paused_=false;}if(handler_)handler_({std::string(page)+"_on_activate",{},-1});}
-void Interface::hide_menu(){if(menu_visible_&&media_)media_->pause_game(false);menu_visible_=false;binding_=nullptr;focus_=-1;}
+void Interface::show_menu(std::string_view page){auto found=pages_.find(std::string(page));if(found==pages_.end())throw std::runtime_error("Unknown original menu page "+std::string(page));if(!menu_visible_&&media_){media_->pause_game(true);media_->sound("sound/menu_music.ogg",1,true,{},false,4,true);}menu_press_.reset();active_page_=page;menu_visible_=true;focus_=-1;scroll_=0;binding_=nullptr;if(page=="emegi_gecenler"){credits_interval_=33;credits_paused_=false;}if(handler_)handler_({std::string(page)+"_on_activate",{},-1});}
+void Interface::hide_menu(){if(menu_visible_&&media_)media_->pause_game(false);menu_press_.reset();menu_visible_=false;binding_=nullptr;focus_=-1;}
 void Interface::set_text(std::string_view name,std::string_view value){for(auto& p:panels_)if(p.name==name)p.text=value;for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name)c.text=value;}
 void Interface::show_panel(std::string_view name,bool visible){for(auto& p:panels_)if(p.name==name)p.visible=visible;}
 void Interface::set_save_slots(std::span<const std::string> labels){set_list_items("oyun_yukle","list_oyun_yukle_checkpoint",labels);}
@@ -296,7 +296,7 @@ void Interface::activate(Control& c) {
         else if(c.name=="list_parlaklik")settings_.gamma=1+number(item.text)/100;
         else if(c.name=="list_fare_dikey_hareket"){invert_mouse_=c.selected!=0;persist_controls();}
         else if(c.name=="list_fare_duyarlilik"){settings_.mouse_sensitivity=number(item.text);persist_controls();}
-        else if(c.name=="list_ekran_boyutu"){const auto split=item.text.find('x');settings_.width=static_cast<int>(number(std::string_view(item.text).substr(0,split)));settings_.height=static_cast<int>(number(std::string_view(item.text).substr(split+1)));}
+        else if(c.name=="list_ekran_boyutu"){settings_.refresh_hz=0;const auto split=item.text.find('x');settings_.width=static_cast<int>(number(std::string_view(item.text).substr(0,split)));settings_.height=static_cast<int>(number(std::string_view(item.text).substr(split+1)));}
         if(active_page_=="ayarlar_goruntu"){update_graphics_options();persist_controls();}
         write_settings(settings_file_,settings_);if(handler_)handler_({c.name,item.text,c.selected});
     }else if(handler_) {
@@ -304,13 +304,98 @@ void Interface::activate(Control& c) {
         handler_({c.name,{},index});
     }
 }
+void Interface::select_control(Control& c,int direction) {
+    if(!c.enabled)return;
+    if(direction && !c.items.empty() && !c.focus) {
+        c.selected=std::clamp(c.selected+direction,0,static_cast<int>(c.items.size())-1);
+        if(media_)media_->environment_sound("effect",direction>0?"mouse_right":"mouse_left","menu",1,{},false,false);
+    } else if(media_)media_->environment_sound("effect",c.focus?"mouse_listclick":"mouse_click","menu",1,{},false,false);
+    activate(c);
+}
+
+void Interface::menu_key(SDL_Scancode key) {
+    auto& controls=pages_.at(active_page_).controls;
+    const bool main=active_page_=="ana_sayfa",load=active_page_=="oyun_yukle";
+    const bool enter=key==SDL_SCANCODE_RETURN||key==SDL_SCANCODE_KP_ENTER;
+    const int step=(key==SDL_SCANCODE_DOWN)-(key==SDL_SCANCODE_UP);
+    const int direction=(key==SDL_SCANCODE_RIGHT)-(key==SDL_SCANCODE_LEFT);
+    std::string_view shortcut;
+    if(main && key==SDL_SCANCODE_N)shortcut="yeni_oyun";
+    if(main && key==SDL_SCANCODE_C)shortcut="oyuna_devam";
+    if(main && key==SDL_SCANCODE_L)shortcut="oyun_yukle";
+    if(!enter && !step && !direction && shortcut.empty())return;
+    std::vector<int> order;
+    for(int i=0;i<static_cast<int>(controls.size());++i) {
+        const auto& c=controls[i];
+        if(c.enabled && c.z>=0 && (!c.target.empty() || (c.list&&!c.items.empty()) ||
+           c.name=="oyuna_devam" || c.name=="yeni_oyun" || c.name=="default" ||
+           c.name=="oyun_yukle_yukle" || c.name.ends_with("_evet")))order.push_back(i);
+    }
+    if(order.empty())return;
+    std::stable_sort(order.begin(),order.end(),[&](int a,int b){
+        return controls[a].rect.y<controls[b].rect.y;
+    });
+    const auto named=[&](std::string_view name){
+        return std::find_if(order.begin(),order.end(),[&](int i){return controls[i].name==name;});
+    };
+    if(!shortcut.empty()) {
+        const auto button=named(shortcut);
+        if(button!=order.end())select_control(controls[*button],0);
+        return;
+    }
+    auto current=std::find(order.begin(),order.end(),focus_);
+    if(current==order.end()) {
+        if(load)current=named("list_oyun_yukle_checkpoint");
+        if(active_page_.ends_with("_onay"))current=named(active_page_+"_hayir");
+        if(current==order.end())current=step<0?order.end()-1:order.begin();
+    } else if(step || (direction&&!controls[*current].list)) {
+        if((step?step:direction)>0)current=current+1==order.end()?order.begin():current+1;
+        else current=current==order.begin()?order.end()-1:current-1;
+    }
+    keyboard_focus_=true;
+    focus_=*current;
+    auto& control=controls[focus_];
+    if(enter && load && control.list) {
+        const auto button=named("oyun_yukle_yukle");
+        if(button!=order.end())select_control(controls[*button],0);
+    } else if(enter || (direction&&control.list&&!control.focus))
+        select_control(control,direction);
+}
+
 bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside) {
     mouse_=mouse;outside_=outside;
     if(event.type==SDL_KEYDOWN||event.type==SDL_KEYUP){const int code=event.key.keysym.scancode;if(code>=0&&code<SDL_NUM_SCANCODES)key_state_[code]=event.type==SDL_KEYDOWN;}
     if(event.type==SDL_MOUSEBUTTONDOWN||event.type==SDL_MOUSEBUTTONUP){const Uint32 bit=event.button.button>=1&&event.button.button<=32?Uint32{1}<<(event.button.button-1):0;if(event.type==SDL_MOUSEBUTTONDOWN)buttons_|=bit;else buttons_&=~bit;}
-    if(event.type==SDL_WINDOWEVENT&&event.window.event==SDL_WINDOWEVENT_FOCUS_LOST){key_state_.fill(0);buttons_=0;}
+    if(event.type==SDL_WINDOWEVENT&&event.window.event==SDL_WINDOWEVENT_FOCUS_LOST){key_state_.fill(0);buttons_=0;menu_press_.reset();}
+    if((event.type==SDL_WINDOWEVENT && event.window.event==SDL_WINDOWEVENT_MINIMIZED) ||
+       (event.type==SDL_CONTROLLERDEVICEREMOVED && menu_press_ && event.cdevice.which==menu_press_->which))
+        menu_press_.reset();
     if(loading_visible_)return true;
-    if(event.type==SDL_KEYUP&&event.key.keysym.scancode==SDL_SCANCODE_ESCAPE) {
+    auto released=event.type==SDL_KEYUP?event.key.keysym.scancode:SDL_SCANCODE_UNKNOWN;
+    if(menu_visible_ && event.type==SDL_CONTROLLERBUTTONDOWN) {
+        menu_press_=event.cbutton;
+        return true;
+    }
+    if(menu_visible_ && event.type==SDL_CONTROLLERBUTTONUP) {
+        // A gameplay press released after pausing must not activate a menu item.
+        if(!menu_press_ || menu_press_->which!=event.cbutton.which || menu_press_->button!=event.cbutton.button)
+            return true;
+        menu_press_.reset();
+        if(binding_) {
+            if(event.cbutton.button==SDL_CONTROLLER_BUTTON_B)binding_=nullptr;
+            return true;
+        }
+        switch(event.cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_A: released=active_page_=="emegi_gecenler"?SDL_SCANCODE_SPACE:SDL_SCANCODE_RETURN;break;
+        case SDL_CONTROLLER_BUTTON_B: released=SDL_SCANCODE_ESCAPE;break;
+        case SDL_CONTROLLER_BUTTON_DPAD_UP: released=SDL_SCANCODE_UP;break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: released=SDL_SCANCODE_DOWN;break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: released=SDL_SCANCODE_LEFT;break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: released=SDL_SCANCODE_RIGHT;break;
+        default:return true;
+        }
+    }
+    if(released==SDL_SCANCODE_ESCAPE) {
         if(binding_)return true;
         if(!menu_visible_)return false;
         const auto back=pages_.at(active_page_).back;if(back=="#RESUME"){if(game_active_){hide_menu();if(handler_)handler_({"oyuna_devam",{},-1});}}else show_menu(back);return true;
@@ -318,21 +403,30 @@ bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside) {
     if(!menu_visible_)return false;
     auto& controls=pages_.at(active_page_).controls;
     if(binding_)return true;
-    if(event.type==SDL_MOUSEMOTION||event.type==SDL_MOUSEBUTTONUP)update_hover();
+    if(released!=SDL_SCANCODE_UNKNOWN && active_page_!="emegi_gecenler") {
+        menu_key(released);
+        return true;
+    }
+    if(event.type==SDL_MOUSEMOTION||event.type==SDL_MOUSEBUTTONUP){keyboard_focus_=false;update_hover();}
     if(event.type==SDL_MOUSEBUTTONUP&&!outside&&event.button.button==SDL_BUTTON_LEFT&&focus_>=0) {
         auto& c=controls[focus_];
-        if(!c.items.empty()&&!c.focus){const bool right=mouse.x>=c.rect.x+c.rect.width/2;c.selected=std::clamp(c.selected+(right?1:-1),0,static_cast<int>(c.items.size())-1);if(media_)media_->environment_sound("effect",right?"mouse_right":"mouse_left","menu",1,{},false,false);}
-        else if(media_)media_->environment_sound("effect",c.focus?"mouse_listclick":"mouse_click","menu",1,{},false,false);
-        activate(c);return true;
+        select_control(c,mouse.x>=c.rect.x+c.rect.width/2?1:-1);return true;
     }
-    if(active_page_=="emegi_gecenler"){if(event.type==SDL_KEYUP&&event.key.keysym.scancode==SDL_SCANCODE_SPACE){credits_paused_=!credits_paused_;return true;}if(event.type==SDL_KEYDOWN&&(event.key.keysym.scancode==SDL_SCANCODE_DOWN||event.key.keysym.scancode==SDL_SCANCODE_UP)){credits_interval_=event.key.keysym.scancode==SDL_SCANCODE_DOWN?33:-33;credits_paused_=false;return true;}}
+    if(active_page_=="emegi_gecenler"){
+        if(released==SDL_SCANCODE_SPACE){credits_paused_=!credits_paused_;return true;}
+        const auto key=event.type==SDL_KEYDOWN?event.key.keysym.scancode:
+            event.type==SDL_CONTROLLERBUTTONUP?released:SDL_SCANCODE_UNKNOWN;
+        if(key==SDL_SCANCODE_DOWN||key==SDL_SCANCODE_UP){
+            credits_interval_=key==SDL_SCANCODE_DOWN?33:-33;credits_paused_=false;return true;
+        }
+    }
     return event.type==SDL_MOUSEMOTION||event.type==SDL_MOUSEBUTTONUP||event.type==SDL_MOUSEBUTTONDOWN||event.type==SDL_KEYDOWN||event.type==SDL_KEYUP||event.type==SDL_TEXTINPUT;
 }
 void Interface::update(float seconds,const HudState& hud){
     if(!std::isfinite(seconds)||seconds<0)throw std::runtime_error("Invalid interface frame interval");elapsed_+=seconds;
     if(binding_){if(binding_wait_)binding_wait_=false;else poll_binding();}
     if(menu_visible_&&!loading_visible_&&active_page_=="emegi_gecenler"&&!credits_paused_)scroll_=std::clamp(scroll_-seconds*1000/credits_interval_,-5575.419921875f,0.0f);
-    if(menu_visible_&&!loading_visible_&&!binding_)update_hover();
+    if(menu_visible_&&!loading_visible_&&!binding_&&!keyboard_focus_)update_hover();
     if(fade_duration_>0){fade_elapsed_+=seconds;const float fraction=fade_elapsed_/fade_duration_;fade_alpha_=fade_in_?std::min(fraction,1.0f):1-fraction;fading_=fade_alpha_>=0;if(!fading_)fade_alpha_=0;}
     if(subtitle_visible_&&subtitle_row_<4&&elapsed_-subtitle_clock_>0.05f){if(subtitle_row_finished_){++subtitle_row_;subtitle_character_=0;subtitle_row_finished_=false;}subtitle_clock_=elapsed_;if(subtitle_row_<4){++subtitle_character_;const auto size=subtitle_lines_[subtitle_row_].size();if(subtitle_character_==size||size==0){subtitle_clock_+=.5f;subtitle_row_finished_=true;}}}
     const float h=std::clamp(hud.health,0.0f,1.0f),now_ms=elapsed_*1000;
@@ -375,7 +469,8 @@ void Interface::rebuild(const HudState& hud) {
         auto& page=pages_.at(active_page_);const Control* help=nullptr;
         for(std::size_t i=0;i<page.controls.size();++i){auto& c=page.controls[i];if(!c.enabled_explicit){if(c.name=="oyuna_devam")c.enabled=game_active_;if(c.name=="oyun_yukle_yukle"){c.enabled=false;for(const auto& slot:page.controls)if(slot.name=="list_oyun_yukle_checkpoint"&&!slot.items.empty())c.enabled=true;}}
             auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);
-            const auto color=!c.enabled?c.disabled:&c==binding_?std::array<float,4>{0,0,0,1}:!binding_&&!outside_&&c.z>=0&&inside(mouse_,rect)?c.over:c.normal;
+            const bool highlight=keyboard_focus_?static_cast<int>(i)==focus_:!outside_&&c.z>=0&&inside(mouse_,rect);
+            const auto color=!c.enabled?c.disabled:&c==binding_?std::array<float,4>{0,0,0,1}:!binding_&&highlight?c.over:c.normal;
             if(c.frame){auto frame=c.frame_rect;frame.x+=rect.x;frame.y=rect.y+std::trunc((rect.height-frame.height)*.5f+.5f);quads_.push_back({frame,{0,0,1,1},color,c.frame_shader});}
             if(!c.shader.empty())quads_.push_back({rect,{0,0,1,1},color,c.shader,0,{},rect.x==0&&rect.y==0&&rect.width==1024&&rect.height==768});
             if(!c.font.empty()){const float y=rect.y+std::trunc((rect.height-fonts_.at(c.font).height)*.5f+.5f);if(c.list){const std::string_view value=c.items.empty()?std::string_view(" "):std::string_view(c.items[c.selected].text);text(c.font,"<",{rect.x,y},color,Vec2{1,1},true);text(c.font,value,{rect.x+std::trunc((rect.width-text_width(c.font,value))*.5f+.5f),y},color,Vec2{1,1},true);text(c.font,">",{rect.x+rect.width-text_width(c.font,">"),y},color,Vec2{1,1},true);}else text(c.font,c.text,{rect.x,y},color,Vec2{1,1},true);}

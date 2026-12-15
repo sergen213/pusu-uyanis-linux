@@ -7,6 +7,12 @@
 #include <numbers>
 
 namespace pusu {
+// Only at synchronous load boundaries. Leave input queued and unwind owned resources.
+struct LoadQuit {};
+inline void service_loading_events() {
+    if (SDL_QuitRequested()) throw LoadQuit{};
+}
+
 inline constexpr float pi = std::numbers::pi_v<float>;
 struct RenderNameHash {
     using is_transparent=void;
@@ -63,5 +69,22 @@ void deform_vertices(const Material&,Primitive,std::span<const std::uint32_t> in
                      std::span<const RenderVertex> posed,std::span<RenderVertex> scratch,
                      const Matrix& model,const RenderCamera&,double seconds);
 Vec3 cube_capture_center(Vec3 previous,Vec3 contribution);
+// 00450ed1 -> 004038a0 overwrites a model probe with its owner's frame-0
+// translation. Visit newest first so each new probe binds once, even when a
+// later material admission triggers another capture of the same scene.
+template<class Lookup>
+void bind_model_probes(const RenderScene& scene,Lookup lookup) {
+    for(auto it=scene.objects.rbegin();it!=scene.objects.rend();++it) {
+        if(!it->lighting_origin || !it->material_override)continue;
+        const auto& material=*it->material_override;
+        for(std::size_t i=0;i<material.passes.size();++i) {
+            if(material.passes[i].texture.kind!=MaterialTextureKind::cube_capture)continue;
+            auto& probe=lookup(material,i);
+            if(probe.center_set)continue;
+            probe.center=*it->lighting_origin;
+            probe.center_set=true;
+        }
+    }
+}
 int effective_texture_filter(int requested,bool mipmaps);
 } // namespace pusu

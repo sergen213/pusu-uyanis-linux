@@ -801,8 +801,11 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
     if(!s.reflections_pending&&s.reflection_path==key)return;
     s.reflection_path=key;
     if(!s.original.reflections)return;
-    // Separate clockwise captures from previously generated counterclockwise pixels.
-    std::string shape="cw/q"+std::to_string(s.original.reflection_divisor),part="s";
+    bind_model_probes(scene,[&](const Material& material,std::size_t pass)->auto& {
+        return s.sources.at(&material.passes[pass].texture);
+    });
+    // Keep mixed original/generated faces separate from older full recaptures.
+    std::string shape="cw-mixed/q"+std::to_string(s.original.reflection_divisor),part="s";
     for(std::size_t first=0;first<s.capture_sources.size();){std::size_t end=first+1;int side=s.capture_sources[first]->width;
         while(end<s.capture_sources.size()&&s.capture_sources[end]->width==side)++end;
         std::string run=std::to_string(side)+"x"+std::to_string(end-first);
@@ -811,31 +814,26 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
     }
     shape+="/"+(part=="s"?std::string("empty"):part);
     PrivateCubeCache private_cache(user_data_directory()/"cache",key,shape);
-    auto cache=private_cache.read(s.original.reflection_divisor);
+    std::vector<std::pair<Vec3,int>> registry;
+    for(const auto* resource:s.capture_sources)registry.emplace_back(resource->center,resource->width);
+    auto cache=private_cache.read_registry(s.original.reflection_divisor,registry);
     bool owned_cache=cache.has_value();
-    if(cache){try{validate_cube_cache_geometry(*cache);
-            if(cache->entries.size()!=s.capture_sources.size())
-                throw CubeCacheValidationError("Owned cube cache record count differs from its capture registry");
-            for(std::size_t i=0;i<s.capture_sources.size();++i){const auto* resource=s.capture_sources[i];
-                owned_cube_cache_faces(*cache,i,resource->center,resource->width);}}
-        catch(const CubeCacheValidationError& error){std::cerr<<"Invalid owned cube cache payload for "<<key<<": "<<error.what()<<'\n';cache.reset();}}
     if(!cache){owned_cache=false;cache=read_cube_cache(s.assets,"textures/cubemaps/"+key,s.original.reflection_divisor);
-        if(cache){validate_cube_cache_geometry(*cache);bool compatible=true;
-            for(const auto* resource:s.capture_sources){auto offset=cube_cache_offset(*cache,resource->center);
-                if(cube_cache_region_bytes(*cache,offset)!=std::size_t(resource->width)*resource->height*18){compatible=false;break;}}
-            if(!compatible){std::cerr<<"Original cube cache record size differs from effective capture size for "<<key<<'\n';cache.reset();}
-        }
+        if(cache)validate_cube_cache_geometry(*cache);
     }
     if(cache){
+        bool complete=true;
         glActiveTexture(GL_TEXTURE0);glBindSampler(0,0);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
         for(std::size_t i=0;i<s.capture_sources.size();++i){auto* resource=s.capture_sources[i];
+            service_loading_events();
             auto bytes=owned_cache?cube_cache_faces_at_offset(*cache,cache->entries[i].offset,resource->width):
-                cube_cache_faces(*cache,resource->center,resource->width);
+                compatible_cube_faces(*cache,resource->center,resource->width);
+            if(bytes.empty()){complete=false;continue;}
             std::size_t face_bytes=std::size_t(resource->width)*resource->height*3;glBindTexture(GL_TEXTURE_CUBE_MAP,resource->id);
             for(unsigned face=0;face<6;++face)glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,0,GL_RGB5,resource->width,resource->height,0,GL_RGB,GL_UNSIGNED_BYTE,bytes.data()+face*face_bytes);
             if(resource->mipmaps)glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
         }
-        s.reflections_pending=false;return;
+        if(complete){s.reflections_pending=false;return;}
     }
     auto output=private_cache.begin_output();
     std::vector<std::uint8_t> pixels;std::size_t largest=0;
@@ -859,7 +857,14 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
         glPixelStorei(GL_PACK_ALIGNMENT,1);glPixelStorei(GL_PACK_ROW_LENGTH,0);
         const Vec3 directions[6]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
         const Vec3 ups[6]{{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
-        for(auto* pointer:s.capture_sources){auto& resource=*pointer;s.capturing_source=&resource;output.begin_cube(resource.center);
+        for(auto* pointer:s.capture_sources){
+            service_loading_events();
+            auto& resource=*pointer;output.begin_cube(resource.center);
+            if(cache) {
+                auto bytes=compatible_cube_faces(*cache,resource.center,resource.width);
+                if(!bytes.empty()){output.copy_faces(bytes);continue;}
+            }
+            s.capturing_source=&resource;
             if(!resource.fbo){glGenFramebuffers(1,&resource.fbo);glGenRenderbuffers(1,&resource.depth);
                 glBindRenderbuffer(GL_RENDERBUFFER,resource.depth);glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,resource.width,resource.height);
                 glGenTextures(1,&resource.capture_color);glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,resource.capture_color);
@@ -867,7 +872,8 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
                 glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
                 glBindFramebuffer(GL_FRAMEBUFFER,resource.fbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,resource.capture_color,0);
                 glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,resource.depth);State::check_framebuffer();}
-            for(unsigned face=0;face<6;++face){Vec3 f=directions[face],r=cross(f,ups[face]),u=cross(r,f),eye=resource.center;
+            for(unsigned face=0;face<6;++face){
+                Vec3 f=directions[face],r=cross(f,ups[face]),u=cross(r,f),eye=resource.center;
                 s.camera.position=eye;s.camera.view={r.x,u.x,-f.x,0,r.y,u.y,-f.y,0,r.z,u.z,-f.z,0,-dot(r,eye),-dot(u,eye),dot(f,eye),1};
                 s.camera.frame0={r.x,r.y,r.z,0,u.x,u.y,u.z,0,-f.x,-f.y,-f.z,0,eye.x,eye.y,eye.z,1};
                 s.frustum=model_frustum(s.camera,90.0L*std::bit_cast<float>(std::uint32_t{0x3c0efa35}),1);++s.camera_serial;
@@ -878,6 +884,7 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
                 glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_CUBE_MAP,resource.id);glCopyTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,0,0,0,0,0,resource.width,resource.height);
                 auto bytes=std::span(pixels).first(std::size_t(resource.width)*resource.height*3);
                 glReadPixels(0,0,resource.width,resource.height,GL_RGB,GL_UNSIGNED_BYTE,bytes.data());output.face(bytes);
+                service_loading_events();
             }
             glBindTexture(GL_TEXTURE_CUBE_MAP,resource.id);if(resource.mipmaps)glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
         }

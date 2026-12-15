@@ -227,6 +227,74 @@ Owned previous_owned(const fs::path& destination) {
     }
     return owned;
 }
+void require_owned_files(const fs::path& root, const Owned& owned) {
+    for (const auto& [name, hash] : owned) regular(checked_absolute(root / name));
+}
+bool activity_lock_protocol(const fs::path& root, const Owned& owned) {
+    constexpr std::string_view marker = "share/pusu/activity-lock-version";
+    if (!owned.contains(std::string(marker))) {
+        if (fs::exists(fs::symlink_status(root / marker)))
+            fail("Activity lock protocol marker is not installation-owned");
+        return false;
+    }
+    if (read_text(root / marker, 128) !=
+        "PUSU-NATIVE-ACTIVITY-LOCK-1\n" + owned.at("bin/pusu-game") + "\n")
+        fail("Activity lock protocol marker does not match the owned game executable");
+    return true;
+}
+
+void require_idle_game(const struct stat& installed) {
+    // Legacy games have no activity lock. Identity scanning cannot exclude a
+    // legacy exec after this scan; new games also hold Destination's parent lock.
+    std::string ambiguity;
+    for (const auto& entry : fs::directory_iterator("/proc")) {
+        const auto name = entry.path().filename().string();
+        if (name.empty() || name.find_first_not_of("0123456789") != std::string::npos) continue;
+        std::ifstream status(entry.path() / "status");
+        bool known_user = false, same_user = false, no_executable = false;
+        std::string line;
+        while (std::getline(status, line)) {
+            if (line.starts_with("Uid:")) {
+                std::istringstream values(line.substr(4));
+                unsigned long real{}, effective{};
+                if (!(values >> real >> effective)) fail("Cannot determine process ownership before update");
+                known_user = true;
+                same_user = real == ::getuid() || effective == ::geteuid();
+            } else if (line.starts_with("State:")) {
+                std::istringstream values(line.substr(6));
+                char state{};
+                values >> state;
+                no_executable = state == 'Z' || state == 'X';
+            } else if (line.starts_with("Kthread:")) {
+                std::istringstream values(line.substr(8));
+                int kernel{};
+                if (values >> kernel && kernel == 1) no_executable = true;
+            }
+        }
+        if (!known_user) {
+            struct stat current{};
+            if (::lstat(entry.path().c_str(), &current) && errno == ENOENT) continue;
+            if (ambiguity.empty()) ambiguity = "Cannot inspect process ownership for PID " + name;
+            continue;
+        }
+        if (!same_user) continue;
+        struct stat executable{};
+        if (::stat((entry.path() / "exe").c_str(), &executable)) {
+            const auto error = errno;
+            struct stat current{};
+            if (error == ENOENT && (no_executable ||
+                (::lstat(entry.path().c_str(), &current) && errno == ENOENT))) continue;
+            if (ambiguity.empty())
+                ambiguity = "Cannot inspect same-user executable for PID " + name + ": " + std::strerror(error);
+            continue;
+        }
+        if (executable.st_dev == installed.st_dev && executable.st_ino == installed.st_ino)
+            fail("The installed Pusu game is running (PID " + name + "); close it before updating");
+    }
+    if (!ambiguity.empty())
+        fail(ambiguity + ". This legacy runtime has no verified activity lock; runtime update refused. "
+             "Upgrade through the native AppImage installer before using launcher updates.");
+}
 Owned inventory(const fs::path& root) {
     Owned files;
     std::set<std::string> names;
@@ -240,6 +308,12 @@ Owned inventory(const fs::path& root) {
     return files;
 }
 using Preserved = std::map<std::string, decltype(identity(fs::path{}))>;
+bool owns_directory(const Owned& owned, const std::string& name) {
+    // The manifest lists files only. User entries below an owned directory are still visited.
+    const auto prefix = name + '/';
+    const auto first = owned.lower_bound(prefix);
+    return first != owned.end() && first->first.starts_with(prefix);
+}
 Preserved preserve_unowned(const fs::path& old, const fs::path& stage, const Owned& owned) {
     Preserved preserved;
     if (!fs::exists(old)) return preserved;
@@ -261,7 +335,7 @@ Preserved preserve_unowned(const fs::path& old, const fs::path& stage, const Own
             fs::create_directories(target.parent_path());
             fs::create_hard_link(entry.path(), target);
         } else if (fs::exists(target) && !fs::is_directory(target)) fail("User directory collides with installed file");
-        else fs::create_directories(target);
+        else if (!owns_directory(owned, name)) fs::create_directories(target);
         preserved.emplace(name, original);
     }
     names.clear();
@@ -286,7 +360,7 @@ void validate_unowned(const fs::path& old, const fs::path& stage, const Owned& o
         if (S_ISREG(original.st_mode)) {
             if (!same_identity(stage / relative, original) || original.st_nlink != 2)
                 fail("Unowned user file changed during publication; reinstall refused: " + name);
-        } else if (!fs::is_directory(fs::symlink_status(stage / relative)))
+        } else if (!owns_directory(old_owned, name) && !fs::is_directory(fs::symlink_status(stage / relative)))
             fail("Preserved user directory changed during publication: " + name);
         ++count;
     }
@@ -844,6 +918,17 @@ void copy_tree(const fs::path& source, const fs::path& destination) {
         else copy_runtime_file(entry.path(), destination / relative);
     }
 }
+struct Runtime {
+    fs::path bin, lib, share;
+    explicit Runtime(const fs::path& requested) {
+        const auto runtime = checked_absolute(requested);
+        if (!fs::is_directory(runtime)) fail("Native runtime distribution is absent");
+        bin = checked_absolute(fs::is_regular_file(runtime / "pusu-game") ? runtime : runtime / "bin");
+        lib = checked_absolute(fs::is_directory(runtime / "lib") ? runtime / "lib" : bin.parent_path() / "lib");
+        share = checked_absolute(fs::is_directory(runtime / "share") ? runtime / "share" : bin.parent_path() / "share");
+        native_binary(bin / "pusu-game"); native_binary(bin / "pusu-launcher");
+    }
+};
 std::string desktop_quote(const fs::path& path) {
     std::string out = "\"";
     for (unsigned char c : path.string()) {
@@ -929,12 +1014,13 @@ struct DesktopChange {
 };
 void publish(Temporary& stage, const Destination& root, std::vector<DesktopChange>& desktop,
              const Owned* old_owned = nullptr, const Preserved* preserved = nullptr,
-             const ImportProgress& progress = {}) {
+             const ImportProgress& progress = {}, bool require_complete = false) {
     root.validate();
     if (root.existed) {
         if (!old_owned || !preserved || previous_owned(root.path) != *old_owned)
             fail("Ownership changed before atomic publication");
         validate_unowned(root.path, stage.path, *old_owned, *preserved);
+        if (require_complete) require_owned_files(root.path, *old_owned);
     }
     const auto committed = identity(stage.path);
     bool published = false, exchanged_known = false;
@@ -947,6 +1033,7 @@ void publish(Temporary& stage, const Destination& root, std::vector<DesktopChang
         if (root.existed) {
             if (!same_identity(stage.path, root.initial) || previous_owned(stage.path) != *old_owned)
                 fail("Existing root changed during atomic exchange; rolling back without deleting it");
+            if (require_complete) require_owned_files(stage.path, *old_owned);
             validate_unowned(stage.path, root.path, *old_owned, *preserved);
         }
         for (auto& change : desktop) change.apply();
@@ -1025,18 +1112,12 @@ void extract_source(const fs::path& source, const fs::path& destination, const I
 void install_source(const InstallRequest& request, const ImportProgress& progress) {
     Destination root(request.destination);
     auto old_owned = previous_owned(root.path);
-    auto runtime = checked_absolute(request.runtime_directory);
-    if (!fs::is_directory(runtime)) fail("Native runtime distribution is absent");
-    auto bin = fs::is_regular_file(runtime / "pusu-game") ? runtime : runtime / "bin";
-    auto lib = fs::is_directory(runtime / "lib") ? runtime / "lib" : bin.parent_path() / "lib";
-    auto share = fs::is_directory(runtime / "share") ? runtime / "share" : bin.parent_path() / "share";
-    bin = checked_absolute(bin); lib = checked_absolute(lib); share = checked_absolute(share);
-    native_binary(bin / "pusu-game"); native_binary(bin / "pusu-launcher");
+    const Runtime runtime(request.runtime_directory);
     Temporary stage(root.path.parent_path()), scratch(root.path.parent_path());
     extract_into(request.source, stage.path / "data", scratch.path, progress);
-    copy_runtime_file(bin / "pusu-game", stage.path / "bin/pusu-game", true);
-    copy_runtime_file(bin / "pusu-launcher", stage.path / "bin/pusu-launcher", true);
-    copy_tree(lib, stage.path / "lib"); copy_tree(share, stage.path / "share");
+    copy_runtime_file(runtime.bin / "pusu-game", stage.path / "bin/pusu-game", true);
+    copy_runtime_file(runtime.bin / "pusu-launcher", stage.path / "bin/pusu-launcher", true);
+    copy_tree(runtime.lib, stage.path / "lib"); copy_tree(runtime.share, stage.path / "share");
     fs::path icon;
     for (const auto* filename : {"pusu.png", "pusu.svg"})
         if (fs::is_regular_file(stage.path / "share/pusu" / filename)) { icon = root.path / "share/pusu" / filename; break; }
@@ -1069,5 +1150,58 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
     report(progress, 0.98, "Publishing native installation");
     publish(stage, root, changes, &old_owned, &preserved, progress);
     report(progress, 1.0, "Native Pusu installation complete");
+}
+void update_runtime(const fs::path& destination, const fs::path& runtime_directory,
+                    const ImportProgress& progress) {
+    Destination root(destination);
+    if (!root.existed) fail("Runtime update requires an existing owned native installation");
+    const auto old_owned = previous_owned(root.path);
+    require_owned_files(root.path, old_owned);
+    for (const auto* required : {"bin/pusu-game", "bin/pusu-launcher", "data/font/console.fnt"})
+        if (!old_owned.contains(required)) fail("Owned native installation payload is incomplete");
+    for (const auto* prefix : {"lib/", "share/"})
+        if (std::none_of(old_owned.begin(), old_owned.end(),
+                         [&](const auto& file) { return file.first.starts_with(prefix); }))
+            fail("Owned native installation runtime is incomplete");
+    if (!old_owned.contains("share/pusu/pusu.png") && !old_owned.contains("share/pusu/pusu.svg"))
+        fail("Owned native installation desktop icon is absent");
+    const auto existing_icon = old_owned.contains("share/pusu/pusu.png") ?
+        "share/pusu/pusu.png" : "share/pusu/pusu.svg";
+    native_binary(root.path / "bin/pusu-game"); native_binary(root.path / "bin/pusu-launcher");
+    const auto old_game = identity(root.path / "bin/pusu-game");
+    const bool locked_runtime = activity_lock_protocol(root.path, old_owned);
+    const Runtime runtime(runtime_directory);
+    Temporary stage(root.path.parent_path());
+    report(progress, 0.1, "Retaining original installed assets");
+    const auto runtime_file = [](std::string_view name) {
+        return name == "bin/pusu-game" || name == "bin/pusu-launcher" ||
+               name.starts_with("lib/") || name.starts_with("share/");
+    };
+    for (const auto& [name, hash] : old_owned)
+        if (!runtime_file(name)) copy_runtime_file(root.path / name, stage.path / name);
+    report(progress, 0.6, "Copying verified release runtime");
+    copy_runtime_file(runtime.bin / "pusu-game", stage.path / "bin/pusu-game", true);
+    copy_runtime_file(runtime.bin / "pusu-launcher", stage.path / "bin/pusu-launcher", true);
+    copy_tree(runtime.lib, stage.path / "lib"); copy_tree(runtime.share, stage.path / "share");
+    const auto owned = inventory(stage.path);
+    if (std::none_of(owned.begin(), owned.end(),
+                     [](const auto& file) { return file.first.starts_with("lib/"); }))
+        fail("Updated runtime libraries are absent");
+    if (!owned.contains(existing_icon))
+        fail("Updated runtime omits the existing desktop icon; shortcuts must remain valid");
+    if (!activity_lock_protocol(stage.path, owned))
+        fail("Updated runtime lacks a verified game activity lock protocol");
+    for (const auto& [name, hash] : old_owned)
+        if (!runtime_file(name) && owned.at(name) != hash)
+            fail("Retained original asset changed during runtime update: " + name);
+    auto preserved = preserve_unowned(root.path, stage.path, old_owned);
+    seal(stage.path, owned);
+    report(progress, 0.98, "Publishing native runtime update");
+    if (!same_identity(root.path / "bin/pusu-game", old_game))
+        fail("Installed game executable identity changed during runtime update");
+    if (!locked_runtime) require_idle_game(old_game);
+    std::vector<DesktopChange> none;
+    publish(stage, root, none, &old_owned, &preserved, progress, true);
+    // No callback after commit: the caller must immediately exec the new launcher.
 }
 } // namespace pusu

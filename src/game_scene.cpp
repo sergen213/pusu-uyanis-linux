@@ -189,14 +189,18 @@ void Game::rebuild_frame() {
     for(auto& e:entities_) if(e.alive && e.kind!=3) {
         const Matrix* owner=&e.orientation;
         bool culling_enabled=true;
+        bool visible=e.visible;
         if(const auto* actor=actors_.find(e.handle)) {
             e.orientation=actor->orientation;e.position=scene_position(e.orientation);
             owner=&actor->orientation;
             culling_enabled=e.kind!=1 || (actor->combat_state!=6 && actor->combat_state!=7);
+            // 0040b466–0040b4a4 suppresses the player draw, not authored visibility.
+            if(e.kind==2 && (actor->player_camera.near || actor->player_camera.special))
+                visible=false;
         }
         update_actor_projection(e);
         const Matrix world=(e.kind==1 || e.kind==2)?actors_.frame(e.handle,1):e.orientation;
-        emit(emit,e.model,world,*owner,culling_enabled,e.visible);
+        emit(emit,e.model,world,*owner,culling_enabled,visible);
     }
     update_camera_scene();
     const auto objects=effects_.objects();draws_.insert(draws_.end(),objects.begin(),objects.end());
@@ -278,6 +282,16 @@ void Game::host_keyframe(std::string_view name,int mode,int count,std::string_vi
     // 0041d6e0 samples the initial clock after attaching all targets.
     playback.start_tick=game_tick_;
     keyframe_playbacks_.push_back(std::move(playback));
+}
+
+std::optional<std::uint32_t> Game::paused_keyframe_ms(std::string_view target) const {
+    for(auto it=keyframe_playbacks_.rbegin();it!=keyframe_playbacks_.rend();++it) {
+        if(!it->active || it->linked!=target) continue;
+        if(!it->paused || it->targets.empty() ||
+           it->frozen_phase>=keyframe_playback_duration_ticks(*it->clip)) return std::nullopt;
+        return it->frozen_phase;
+    }
+    return std::nullopt;
 }
 
 void Game::host_pause_keyframe(std::string_view name,float seconds,std::string_view linked) {
@@ -663,8 +677,6 @@ void Game::update_animations(float) {
     }
     actors_.prepare_render(game_tick_,33);
     dispatch_actor_events();
-    advance_character_controllers();
-    for(auto& e:entities_)if(e.alive)evaluate_character_model(e.model,e.handle);
 }
 
 void Game::host_weapon_phase(std::uint32_t handle,int phase) {
@@ -849,19 +861,22 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
             if (takeable && e.model.has_bounds) {
                 const Bounds& bound=e.model.bounds;
                 BoundsHit pickup_hit{};
-                if (trace_oriented_bounds(a,b,direction,hull,bound,world,pickup_hit)) {
-                    if (e.pickup_kind == 1) taken = actors_.take_weapon(pickup_actor,e.pickup_weapon);
-                    else if (e.pickup_kind == 2)
+                const auto* recipient=actors_.find(pickup_actor);
+                if (recipient && trace_oriented_bounds(a,b,direction,hull,bound,world,pickup_hit)) {
+                    const char* cue = nullptr;
+                    if (e.pickup_kind == 1) {
+                        // Duplicate conversions already emit ammo_taken in take_weapon.
+                        const auto previous_pistol = recipient->weapon_slots[0];
+                        taken = actors_.take_weapon(pickup_actor,e.pickup_weapon);
+                        if (taken) cue = previous_pistol != recipient->weapon_slots[0] ? "pistol_taken" : "rifle_taken";
+                    } else if (e.pickup_kind == 2) {
                         taken = actors_.take_ammunition(pickup_actor,e.pickup_ammunition_type,e.pickup_ammunition_count);
-                    else if (e.pickup_kind == 3) {
-                        auto* recipient = actors_.find(pickup_actor);
-                        if (recipient && recipient->health < 1.0f) {
+                        if (taken) cue = "ammo_taken";
+                    } else if (e.pickup_kind == 3) {
+                        if (recipient->health < 1.0f) {
                             actors_.set_health(pickup_actor,std::min(1.0f,recipient->health+e.pickup_health));
                             taken = true;
-                            ActorEvent sound;
-                            sound.kind=ActorEvent::Kind::sound;sound.entity=pickup_actor;
-                            sound.name="medikit_taken";sound.category="gun";
-                            actor_events_.push_back(std::move(sound));
+                            cue = "medikit_taken";
                         }
                     }
                     else {
@@ -877,6 +892,14 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
                         taken=true;
                     }
                     if (taken) {
+                        if (cue) {
+                            ActorEvent sound;
+                            sound.kind=ActorEvent::Kind::sound;sound.entity=pickup_actor;
+                            sound.name=cue;sound.category="gun";
+                            sound.environment_sound=true;
+                            sound.position=scene_position(recipient->orientation);
+                            actor_events_.push_back(std::move(sound));
+                        }
                         // invoke_event owns the concatenated name before the VM
                         // runs, so no borrowed name survives the callback.
                         runtime_.invoke_event(e.name,"_on_taken");

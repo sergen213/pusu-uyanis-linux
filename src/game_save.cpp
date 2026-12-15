@@ -195,11 +195,6 @@ void atomic_output(const std::filesystem::path& destination,std::string_view byt
         if(::rename(temporary.c_str(),destination.c_str())!=0)throw std::system_error(errno,std::generic_category(),"Publish save");
     } catch(...) { if(!closed)::close(fd);::unlink(temporary.c_str());throw; }
 }
-std::filesystem::path checkpoint_path(std::string_view name) {
-    logical_name(name);
-    if(name.find_first_of("/\\")!=name.npos)invalid_save("checkpoint name contains directory");
-    return user_data_directory()/"save"/(std::string(name)+".psv");
-}
 void write_media(SaveWriter& w,const MediaSnapshot& media) {
     w.integer(media.environment);
     w.count(media.sounds.size(),4096);
@@ -1221,7 +1216,7 @@ void game_save_check(Game& game) {
     const auto checkpoint_serial=game.next_event_serial_;
     const auto checkpoint_clock=game.clock_,checkpoint_time=game.time_;
     const auto checkpoint_tick=game.game_tick_;
-    const auto checkpoint_pathname=checkpoint_path("surlar_1_0");
+    const auto checkpoint_pathname=Game::checkpoint_path("surlar_1_0");
     const auto later_position=checkpoint_actor.position+Vec3{123,45,67};
 
     // Encode genuine PCS records, including inline owned strings, then use
@@ -1264,9 +1259,14 @@ void game_save_check(Game& game) {
             game.host_position(game.player_).z==later_position.z);
     require(game.actors_.find(game.player_)->health<checkpoint_health);
     require(game.pending_level_=="beyaz_odaya_gecis" && !game.pending_checkpoint_ && !game.pending_image_);
-    require(game.actor_events_.size()==1 &&
-            game.actor_events_.front().kind==ActorEvent::Kind::sound &&
-            game.actor_events_.front().name=="medikit_taken");
+    require(game.actor_events_.size()==1);
+    const auto& pickup_sound=game.actor_events_.front();
+    require(pickup_sound.kind==ActorEvent::Kind::sound && pickup_sound.entity==game.player_ &&
+            pickup_sound.name=="medikit_taken" && pickup_sound.category=="gun" &&
+            pickup_sound.environment_sound &&
+            pickup_sound.position.x==checkpoint_actor.orientation[12] &&
+            pickup_sound.position.y==checkpoint_actor.orientation[13] &&
+            pickup_sound.position.z==checkpoint_actor.orientation[14]);
     bool callback_save_rejected=false;
     try { game.save(cleanup.path/"undelivered.psv"); }
     catch(const std::runtime_error& error) {
@@ -1321,6 +1321,26 @@ void game_save_check(Game& game) {
     checkpoint_restored(game);
     require(game.camera_transition_tick_==checkpoint_tick); // Pre-load live camera was blocked.
     same_controllers(checkpoint_controllers);
+    auto mixed_checkpoint=checkpoint_pathname;
+    mixed_checkpoint.replace_extension(".PsV");
+    auto second_spelling=checkpoint_pathname;
+    second_spelling.replace_extension(".PSV");
+    std::ofstream(second_spelling).put('x');
+    game.load_named_checkpoint("surlar_1_0"); // Exact path takes precedence.
+    std::filesystem::rename(checkpoint_pathname,mixed_checkpoint);
+    bool ambiguous=false;
+    try { game.load_named_checkpoint("surlar_1_0"); }
+    catch(const std::runtime_error& error) {
+        ambiguous=std::string_view(error.what()).starts_with("Ambiguous checkpoint name");
+    }
+    require(ambiguous);
+    std::filesystem::remove(second_spelling);
+    bool invalid_name=false;
+    try { game.load_named_checkpoint("../outside"); }
+    catch(const std::runtime_error& error) {
+        invalid_name=std::string_view(error.what()).starts_with("Invalid native save:");
+    }
+    require(invalid_name);
     game.camera_transition_tick_=game.game_tick_-17; // Inactive transition age belongs to the live frame.
     game.action({"oyun_yukle_on_activate",{},-1});
     game.interface_.set_selected_item("oyun_yukle","list_oyun_yukle_checkpoint",0);
@@ -1336,7 +1356,9 @@ void game_save_check(Game& game) {
         checkpoint_restored(resumed);
         require(resumed.game_tick_-resumed.camera_transition_tick_==resume_transition_age);
     }
+    std::filesystem::rename(mixed_checkpoint,checkpoint_pathname);
     game.load(baseline_path);
+    require(game.retry_checkpoint_=="surlar_1_0");
     game.load(paired_path); // Actual standing player snapshot, before the crouch checks.
     const auto graph_trace_consumers=[&](std::uint32_t handle,std::string_view mesh,std::string_view shader) {
         const auto& owner=game.entity(handle);
@@ -1609,6 +1631,175 @@ void game_save_check(Game& game) {
     require(bone_rejected);
     unavailable_parent.linked.clear();
     game.load(baseline_path);
+
+    {
+        game.load_checkpoint(checkpoint_pathname);
+        auto& actor=*game.actors_.find(game.player_);
+        auto& camera=actor.player_camera;
+        const auto draws_player=[&] {
+            game.rebuild_frame();
+            return std::any_of(game.draws_.begin(),game.draws_.end(),[&](const RenderObject& draw) {
+                return draw.culling_transform==&actor.orientation && draw.visible;
+            });
+        };
+        game.runtime_.push_string("fatih");call("entity_show"); // The fixture predates the taxi handoff.
+        require(game.entity(game.player_).kind==2 && game.entity(game.player_).visible);
+        camera.near=false;
+        camera.special=0;
+        require(draws_player());
+        camera.near=true;
+        if(draws_player())throw std::runtime_error("near camera still submits player geometry");
+        camera.near=false;
+        for(const auto state:{1,2,3}) {
+            camera.special=state;
+            if(draws_player())throw std::runtime_error("special camera still submits player geometry");
+        }
+        camera.special=0;
+        require(draws_player() && game.entity(game.player_).visible);
+    }
+
+    // Verify retry through the same deferred checkpoint path used by the script.
+    std::filesystem::rename(checkpoint_pathname,mixed_checkpoint);
+    game.load_checkpoint(mixed_checkpoint);
+    game.save_checkpoint("_retry_test");
+    game.load_checkpoint(Game::checkpoint_path("_retry_test"));
+    require(game.retry_checkpoint_=="surlar_1_0");
+    GameInput retry;
+    retry.retry=true;
+    game.update(0,retry);
+    require(game.pending_level_.empty());
+    game.actors_.hurt(game.player_,100000);
+    game.update(0,retry);
+    require(game.pending_level_.empty());
+    for(int i=0;i<300 && game.actors_.find(game.player_)->combat_state==4;++i)
+        game.update(.033f,{});
+    require(game.actors_.find(game.player_)->combat_state==5);
+    retry.pause=true;
+    game.update(0,retry);
+    require(!game.menu_ && game.pending_level_=="surlar_1_0" && game.pending_image_ && game.pending_checkpoint_);
+    game.update(0,{});
+    checkpoint_restored(game);
+    std::filesystem::rename(mixed_checkpoint,checkpoint_pathname);
+    game.load(baseline_path);
+
+    // Invoke the authored Baba Evi exit callback during an overdue movement step.
+    game.events_.clear();
+    game.game_tick_=1000;
+    game.clock_=1.099;
+    game.time_=1;
+    call("level_end_on_enter");
+    require(!game.events_.empty() && game.events_.back().name=="x_level_load");
+    const auto due=std::llround(game.events_.back().deadline*1000);
+    if(due!=2000)throw std::runtime_error("level_end_on_enter expected 2000 ms, got "+std::to_string(due));
+    game.events_.clear();
+    game.clock_=1;
+    game.host_timed_event("interface_hide",-.0005f);
+    require(std::llround(game.events_.back().deadline*1000)==999);
+    game.events_.clear();
+    game.host_timed_event("interface_hide",1);
+    game.game_tick_=1999;
+    game.update_events();
+    require(game.events_.size()==1);
+    game.game_tick_=2000;
+    game.update_events();
+    require(game.events_.empty());
+
+    // Both door callbacks share active_door. A stalled presentation crosses
+    // the first pause at +1 s, house entry at +3 s and the next open at +4 s.
+    game.new_game();
+    game.update(0,{});
+    game.events_.clear();
+    call("anm_taxi_01_on_end");
+    require(game.cinematic_ && !game.input_processing_);
+    game.update(4.25f,{});
+    game.update(1.f,{});
+    for(const auto name:{"int_door_02","int_door_04"}) {
+        const auto door=std::find_if(game.keyframe_playbacks_.begin(),game.keyframe_playbacks_.end(),
+            [&](const auto& clip){return clip.linked==name;});
+        require(door!=game.keyframe_playbacks_.end());
+        if(!door->active || !door->paused || door->frozen_phase<1000 ||
+           door->frozen_phase>=keyframe_playback_duration_ticks(*door->clip))
+            throw std::runtime_error(std::string(name)+" missed its scripted pause at "+
+                                     std::to_string(door->frozen_phase)+" ms");
+    }
+
+    // Reproduce the authored fog state before and after the white-room trip.
+    call("esher_2");
+    require(game.frame().fog.enabled && game.frame().fog.end==900);
+    call("beyaz_odaya_gec");
+    require(game.pending_level_=="beyaz_odaya_gecis");
+    game.update(0,{});
+    // This PCS starts the pipe clip during before_first_rendered_frame.
+    // The current keyframe pass has already run (00435ed7 before 00432f99).
+    const auto pipe=[&]() -> const Game::KeyframePlayback& {
+        for(const auto& p:game.keyframe_playbacks_)
+            if(p.name=="anm_white_pipe_01" && p.active && !p.targets.empty())return p;
+        throw std::runtime_error("Missing white-room transition playback");
+    };
+    const auto camera_target=pipe().camera_target;
+    const auto start=pipe().start_tick;
+    require(camera_target && game.entity(camera_target).name=="camera_1002");
+    require(keyframe_playback_duration_ticks(*pipe().clip)==9000);
+    if(pipe().transforms.at(0)!=Matrix{})
+        throw std::runtime_error("White-room clip sampled during its first-frame callback");
+    // Exact binary steps land on both strict boundaries (0041cfe8, 0041cf32).
+    constexpr float step=1.f/32;
+    for(int frame=1;frame<=9*32;++frame) {
+        game.update(step,{});
+        const auto& playing=pipe();
+        const auto elapsed=game.game_tick_-start;
+        require(elapsed==static_cast<unsigned>(frame*1000/32));
+        require((game.selected_camera_==camera_target)==(elapsed>125));
+        const auto sample=evaluate_keyframe_track(playing.clip->tracks.front(),elapsed,9000,true);
+        close_matrix(playing.transforms.at(0),sample);
+        const auto expected=multiply(playing.target_base.front(),sample);
+        close_matrix(game.entity(camera_target).orientation,expected);
+        if(elapsed>125) {
+            close_matrix(game.frame().camera.frame0,expected);
+            close_matrix(game.frame().camera.view,inverse_rigid(expected));
+        }
+        require(game.pending_level_.empty());
+    }
+    game.update(step,{}); // Let anm_white_pipe_01_on_end queue the next level.
+    require(game.pending_level_=="beyaz_oda");
+    game.update(0,{});
+    require(game.level_name_=="beyaz_oda" && !game.frame().fog.enabled);
+    call("surlar_1_yukle");
+    game.update(0,{});
+    require(game.level_name_=="surlar_1" && game.host_svar_value("beyaz_odaya_gecildi")==1);
+    if(game.frame().fog.enabled)
+        throw std::runtime_error("White-room checkpoint restored the earlier red fog");
+    game.save_checkpoint("_clear_scene");
+    game.host_fog_enabled(true);
+    game.host_fog_range(50,900);
+    game.host_fog_color({.9f,0,0,1});
+    game.load_named_checkpoint("_clear_scene");
+    const auto live_fog=game.frame().fog;
+    require(live_fog.enabled && live_fog.start==50 && live_fog.end==900 &&
+            live_fog.color[0]==.9f);
+
+    // Harabe reuses actor names. The fifth event, after four increments,
+    // starts the camera sequence (surlar_2.pcs 98d6..9a2a).
+    game.load_level("surlar_2",false);
+    game.update(0,{});
+    require(game.host_svar_value("olu_adam_sayisi")==0 &&
+            game.host_svar_value("mistik_top_durum")==100);
+    unsigned count=0;
+    for(const auto name:{"bot_surlar_2_6","bot_surlar_2_11","bot_surlar_2_12",
+                         "bot_surlar_2_6","bot_surlar_2_11"}) {
+        const auto actor=game.host_find_bot(name);
+        require(actor && game.actors_.find(actor)->alive);
+        game.actors_.hurt(actor,100000);
+        ++count;
+        const auto next=game.host_find_bot(name);
+        if(!next || next==actor || !game.actors_.find(next)->alive ||
+           game.host_svar_value("olu_adam_sayisi")!=std::min(count,4u))
+            throw std::runtime_error("Harabe respawn failed on event "+std::to_string(count)+" for "+name);
+        require(game.host_svar_value("mistik_top_durum")== (count<5 ? 100u : 0u));
+    }
+    require(game.cinematic_ && !game.input_processing_);
+    require(std::any_of(game.events_.begin(),game.events_.end(),
+        [](const auto& event){return event.name=="bu_sekilde_olmuyorlar_cal";}));
 }
 #endif
 void Game::write_save(std::ostream& output,SnapshotPurpose purpose) const {
@@ -2099,8 +2290,15 @@ void Game::swap_saved_state(Game& other) noexcept {
 void Game::load(const std::filesystem::path& source) {
     load(source,SnapshotPurpose::exact);
 }
+std::filesystem::path Game::checkpoint_path(std::string_view name) {
+    logical_name(name);
+    if(name.find_first_of("/\\")!=name.npos)invalid_save("checkpoint name contains directory");
+    return user_data_directory()/"save"/(std::string(name)+".psv");
+}
 void Game::load_checkpoint(const std::filesystem::path& source) {
     load(source,SnapshotPurpose::checkpoint);
+    const auto name=source.stem().string();
+    if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
 }
 void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     std::istringstream envelope(file_bytes(source),std::ios::binary);
@@ -2132,6 +2330,14 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
         scratch.processing_=scratch.input_processing_=scratch.rendering_=true;
         scratch.menu_=false;
         scratch.cinematic_=scratch.camera_blocked_=false;
+        // Fog is live renderer state (00426dd0/00426df0). The checkpoint
+        // reader at 0042f3f0 does not undo the outgoing scene's fog commands.
+        scratch.fog_enabled_=fog_enabled_;
+        scratch.fog_type_=fog_type_;
+        scratch.fog_color_=fog_color_;
+        scratch.fog_start_=fog_start_;
+        scratch.fog_end_=fog_end_;
+        scratch.fog_density_=fog_density_;
         // Original camera exit tests the pre-load live global. Preserve its
         // age when already inactive, rebased into our restored logical clock.
         scratch.camera_transition_tick_=scratch.game_tick_-
@@ -2178,6 +2384,8 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
 void Game::save_checkpoint(std::string_view name) {
     // 0042d340 ->0042b490 completes before the next script instruction.
     save(checkpoint_path(name),SnapshotPurpose::checkpoint);
+    // 0042b4ae and 0042f4c5 exclude private transition saves on both paths.
+    if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
 }
 void Game::save_player_stats() {
     std::ostringstream output(std::ios::binary);actors_.save_player_stats(output,player_);

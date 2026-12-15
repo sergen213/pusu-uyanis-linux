@@ -5,6 +5,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <numbers>
 #include <stdexcept>
 
@@ -53,6 +54,9 @@ void hash_word(std::uint64_t& h,std::uint32_t word) { h=(h^word)*1099511628211ul
 VkDeviceAddress scratch_address(const Buffer& buffer,VkDeviceSize alignment) {
     return (buffer.address+alignment-1)&~VkDeviceAddress(alignment-1);
 }
+// Bound both command staging and device scratch when a level first admits thousands of BLAS.
+constexpr unsigned batch_limit=128;
+constexpr VkDeviceSize scratch_budget=64ull<<20;
 VkAccelerationStructureGeometryKHR triangle_geometry(const Acceleration& acceleration) {
     VkAccelerationStructureGeometryKHR out{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     out.geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR;
@@ -101,12 +105,15 @@ void VulkanRenderer::State::destroy_ray_tracing() noexcept {
     for(unsigned slot=0;slot<frames.size();++slot) {
         auto release=[&](Acceleration& acceleration) {
             if(acceleration.handle&&destroy_acceleration)destroy_acceleration(device,acceleration.handle,nullptr);
-            acceleration.handle=VK_NULL_HANDLE;
-            destroy_buffer(acceleration.storage);destroy_buffer(acceleration.indices);
+            acceleration.handle=VK_NULL_HANDLE;acceleration.storage={};acceleration.indices={};
         };
         for(auto& acceleration:blas[slot])release(acceleration);
         blas[slot].clear();release(tlas[slot]);destroy_buffer(tlas_instances[slot]);ray_build_instances[slot].clear();
         destroy_buffer(acceleration_scratch[slot]);
+        for(auto* arena:{&acceleration_storage[slot],&acceleration_indices[slot]}) {
+            for(auto& block:arena->blocks)destroy_buffer(block.buffer);
+            arena->blocks.clear();arena->available.clear();
+        }
     }
     gpu_ray_instances.clear();primitive_map.clear();
 }
@@ -138,12 +145,57 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
     if(!settings.ray_tracing||capture_mode!=CaptureMode::ordinary)return;
     if(!create_acceleration)throw std::runtime_error("Hardware ray query requested without an enabled RT device");
     auto& structures=blas[frame_index];auto& instances_to_build=ray_build_instances[frame_index];
-    instances_to_build.clear();
+    auto& top=tlas[frame_index];
+    bool unchanged=top.handle&&!top.needs_build;
     // This slot's fence was waited by begin_frame. No other slot owns these handles.
+    auto& storage_arena=acceleration_storage[frame_index];
+    auto& index_arena=acceleration_indices[frame_index];
+    auto recycle=[](AccelerationArena& arena,BufferRange& range) {
+        if(range.buffer)arena.available.push_back(range);
+        range={};
+    };
+    auto reserve=[&](AccelerationArena& arena,BufferRange& range,VkDeviceSize bytes,bool storage) {
+        if(range.size>=bytes)return;
+        const VkDeviceSize alignment=storage?256:16;
+        VkDeviceSize capacity=alignment;
+        while(capacity<bytes) {
+            if(capacity>std::numeric_limits<VkDeviceSize>::max()/2)throw std::runtime_error("Vulkan AS arena range size overflow");
+            capacity*=2;
+        }
+        // ponytail: whole power-of-two ranges, not split/coalesced. Retention is
+        // bounded by size-class high-water marks and reset at generation teardown.
+        auto best=arena.available.end();
+        for(auto it=arena.available.begin();it!=arena.available.end();++it)
+            if(it->size>=capacity&&(best==arena.available.end()||it->size<best->size))best=it;
+        BufferRange next;
+        if(best!=arena.available.end()) {
+            next=*best;arena.available.erase(best);
+        } else {
+            auto block=std::find_if(arena.blocks.begin(),arena.blocks.end(),[&](const UploadBlock& b) {
+                return capacity<=b.buffer.size-b.used;
+            });
+            if(block==arena.blocks.end()) {
+                const VkDeviceSize chunk=std::max<VkDeviceSize>(4*1024*1024,capacity);
+                const auto usage=storage?VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR:
+                                         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+                const auto memory=storage?VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT:
+                                          VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+                UploadBlock owned;owned.buffer=create_buffer(chunk,usage,memory,true);
+                try{arena.blocks.push_back(owned);}catch(...){destroy_buffer(owned.buffer);throw;}
+                block=std::prev(arena.blocks.end());
+            }
+            if(block->buffer.address>std::numeric_limits<VkDeviceAddress>::max()-block->used||
+               capacity>std::numeric_limits<VkDeviceAddress>::max()-block->buffer.address-block->used)
+                throw std::runtime_error("Vulkan AS arena device address overflow");
+            next={block->buffer.handle,block->used,capacity,block->buffer.address+block->used};
+            block->used+=capacity;
+        }
+        recycle(arena,range);range=next;
+    };
     auto release=[&](Acceleration& acceleration) {
         if(acceleration.handle)destroy_acceleration(device,acceleration.handle,nullptr);
-        acceleration.handle=VK_NULL_HANDLE;destroy_buffer(acceleration.storage);
-        destroy_buffer(acceleration.indices);
+        acceleration.handle=VK_NULL_HANDLE;
+        recycle(storage_arena,acceleration.storage);recycle(index_arena,acceleration.indices);
     };
     while(structures.size()>prepared_instances.size()) {release(structures.back());structures.pop_back();}
     structures.resize(prepared_instances.size());
@@ -157,6 +209,9 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         }
         destroy_buffer(buffer);buffer=create_buffer(capacity,usage,memory,true);
     };
+    const auto alignment=std::max<VkDeviceSize>(acceleration_properties.minAccelerationStructureScratchOffsetAlignment,1);
+    VkDeviceSize used=0,peak=0;
+    unsigned pending=0;
     auto allocate=[&](Acceleration& acceleration,VkAccelerationStructureTypeKHR type,
                       VkAccelerationStructureGeometryKHR& geometry,std::uint32_t count,bool update) {
         auto info=build_info(type,acceleration,geometry);
@@ -165,20 +220,29 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         if(!acceleration.handle||acceleration.storage.size<sizes.accelerationStructureSize) {
             if(acceleration.handle)destroy_acceleration(device,acceleration.handle,nullptr);
             acceleration.handle=VK_NULL_HANDLE;
-            grow(acceleration.storage,sizes.accelerationStructureSize,VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            reserve(storage_arena,acceleration.storage,sizes.accelerationStructureSize,true);
             VkAccelerationStructureCreateInfoKHR create{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
-            create.buffer=acceleration.storage.handle;create.size=acceleration.storage.size;create.type=type;
+            create.buffer=acceleration.storage.buffer;create.offset=acceleration.storage.offset;
+            create.size=acceleration.storage.size;create.type=type;
             ray_check(create_acceleration(device,&create,nullptr,&acceleration.handle),"vkCreateAccelerationStructureKHR");
             VkAccelerationStructureDeviceAddressInfoKHR address{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
             address.accelerationStructure=acceleration.handle;acceleration.address=acceleration_address(device,&address);
             if(!acceleration.address)throw std::runtime_error("Vulkan AS returned zero device address");
             update=false;
         }
-        const VkDeviceSize alignment=std::max<VkDeviceSize>(acceleration_properties.minAccelerationStructureScratchOffsetAlignment,1);
-        const VkDeviceSize required=std::max(sizes.buildScratchSize,sizes.updateScratchSize);
+        const VkDeviceSize required=std::max<VkDeviceSize>(1,update?sizes.updateScratchSize:sizes.buildScratchSize);
         if(required>std::numeric_limits<VkDeviceSize>::max()-(alignment-1))throw std::runtime_error("Vulkan AS scratch size overflow");
-        // All sizes are admitted before recording; this retired slot retains its maximum scratch capacity.
-        grow(acceleration_scratch[frame_index],required+alignment-1,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const auto padded=(required+alignment-1)&~(alignment-1);
+        if(type==VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR||pending==batch_limit||
+           used>=scratch_budget||padded>scratch_budget-used) {
+            used=0;
+            pending=0;
+        }
+        // Zero starts a new batch. An oversized individual build runs alone.
+        acceleration.scratch_offset=used;
+        used+=padded;
+        ++pending;
+        peak=std::max(peak,used);
         acceleration.update_pending=update;acceleration.needs_build=true;acceleration.updateable=true;
     };
     for(std::uint32_t instance_id=0;instance_id<prepared_instances.size();++instance_id) {
@@ -261,8 +325,12 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         if(!same_topology||acceleration.vertex_signature!=positions) {
             if(!same_topology) {
                 const auto bytes=std::as_bytes(std::span(acceleration.candidate_indices));
-                grow(acceleration.indices,bytes.size(),VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-                std::memcpy(acceleration.indices.mapped,bytes.data(),bytes.size());flush_buffer(acceleration.indices,0,bytes.size());
+                reserve(index_arena,acceleration.indices,bytes.size(),false);
+                const auto block=std::find_if(index_arena.blocks.begin(),index_arena.blocks.end(),[&](const UploadBlock& b) {
+                    return b.buffer.handle==acceleration.indices.buffer;
+                });
+                if(block==index_arena.blocks.end())throw std::runtime_error("Vulkan AS index range has no slot-owned chunk");
+                std::memcpy(static_cast<std::byte*>(block->buffer.mapped)+acceleration.indices.offset,bytes.data(),bytes.size());
             }
             auto triangles_geometry=triangle_geometry(acceleration);
             allocate(acceleration,VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,triangles_geometry,static_cast<std::uint32_t>(count),same_topology&&acceleration.updateable);
@@ -276,31 +344,47 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         GpuRayInstance record;record.mapping={instance_id,static_cast<std::uint32_t>(primitive_map.size()),static_cast<std::uint32_t>(count),0};
         VkAccelerationStructureInstanceKHR build{};
         for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)build.transform.matrix[row][col]=instance.model[col*4+row];
-        build.instanceCustomIndex=static_cast<std::uint32_t>(gpu_ray_instances.size());build.mask=0xff;
+        build.instanceCustomIndex=static_cast<std::uint32_t>(gpu_ray_instances.size());
+        // Full-scene rays keep mask 0xff. Contact rays only see skinned instances.
+        const bool skinned=!instance.world&&!instance.particle&&instance.frame_ordinal<scene.objects.size()&&
+            !scene.objects[instance.frame_ordinal].bones.empty();
+        build.mask=skinned?2u:1u;
         // Vulkan AS facing is object-space and ignores instance determinant. Original
         // CW raster faces are world-space: flip positive determinants, not mirrored ones.
         build.flags=VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
         if(determinant(instance.model)>0)build.flags|=VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR;
         build.accelerationStructureReference=acceleration.address;
-        gpu_ray_instances.push_back(record);instances_to_build.push_back(build);
+        const auto index=gpu_ray_instances.size();
+        // An in-place BLAS refit can change bounds without changing its address.
+        unchanged=unchanged&&!acceleration.needs_build&&index<instances_to_build.size()&&
+                  std::memcmp(&instances_to_build[index],&build,sizeof(build))==0;
+        if(index==instances_to_build.size())instances_to_build.push_back(build);
+        else if(!unchanged)instances_to_build[index]=build;
+        gpu_ray_instances.push_back(record);
         primitive_map.insert(primitive_map.end(),acceleration.admitted_to_original.begin(),acceleration.admitted_to_original.end());
         ray_coverage.admitted_triangles+=count;
     }
+    instances_to_build.resize(gpu_ray_instances.size());
+    if(unchanged&&top.primitive_count==instances_to_build.size())return;
     const auto bytes=std::as_bytes(std::span(instances_to_build));
     grow(tlas_instances[frame_index],bytes.size(),VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     if(!bytes.empty()) {std::memcpy(tlas_instances[frame_index].mapped,bytes.data(),bytes.size());flush_buffer(tlas_instances[frame_index],0,bytes.size());}
-    auto& top=tlas[frame_index];
     VkAccelerationStructureGeometryKHR instance_geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     instance_geometry.geometryType=VK_GEOMETRY_TYPE_INSTANCES_KHR;
     instance_geometry.geometry.instances.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
     instance_geometry.geometry.instances.data.deviceAddress=tlas_instances[frame_index].address;
     const auto count=static_cast<std::uint32_t>(instances_to_build.size());
     allocate(top,VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,instance_geometry,count,top.handle&&top.updateable&&top.primitive_count==count);
+    if(peak>std::numeric_limits<VkDeviceSize>::max()-(alignment-1))throw std::runtime_error("Vulkan batch scratch size overflow");
+    grow(acceleration_scratch[frame_index],peak+alignment-1,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     top.primitive_count=count;
 }
 
 void VulkanRenderer::State::record_acceleration(VkCommandBuffer command) {
     if(!settings.ray_tracing||capture_mode!=CaptureMode::ordinary)return;
+    auto& top=tlas[frame_index];
+    if(!top.handle)throw std::runtime_error("Vulkan RT TLAS was not prepared for the current frame");
+    if(!top.needs_build)return;
     VkMemoryBarrier inputs{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     inputs.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|
                          VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
@@ -313,23 +397,34 @@ void VulkanRenderer::State::record_acceleration(VkCommandBuffer command) {
     VkMemoryBarrier scratch_reuse{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     scratch_reuse.srcAccessMask=VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     scratch_reuse.dstAccessMask=scratch_reuse.srcAccessMask;
+    std::array<VkAccelerationStructureGeometryKHR,batch_limit> shapes;
+    std::array<VkAccelerationStructureBuildGeometryInfoKHR,batch_limit> builds;
+    std::array<VkAccelerationStructureBuildRangeInfoKHR,batch_limit> ranges{};
+    std::array<const VkAccelerationStructureBuildRangeInfoKHR*,batch_limit> pointers;
+    unsigned pending=0;
+    auto flush=[&] {
+        if(!pending)return;
+        cmd_build_acceleration(command,pending,builds.data(),pointers.data());
+        pending=0;
+        // The next batch reuses scratch. The final barrier also publishes BLAS writes to TLAS.
+        vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,1,&scratch_reuse,0,nullptr,0,nullptr);
+    };
     for(auto& acceleration:blas[frame_index]) {
         service_window();
         if(!acceleration.needs_build)continue;
-        auto geometry_info=triangle_geometry(acceleration);
-        auto info=build_info(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,acceleration,geometry_info);
-        info.scratchData.deviceAddress=scratch;
-        VkAccelerationStructureBuildRangeInfoKHR range{};range.primitiveCount=acceleration.primitive_count;
-        const VkAccelerationStructureBuildRangeInfoKHR* ranges=&range;
-        cmd_build_acceleration(command,1,&info,&ranges);acceleration.needs_build=false;
-        // Scratch reads and writes must finish before the next BLAS or TLAS reuses this address.
-        vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,1,&scratch_reuse,0,nullptr,0,nullptr);
+        if(!acceleration.scratch_offset)flush();
+        shapes.at(pending)=triangle_geometry(acceleration);
+        builds[pending]=build_info(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,acceleration,shapes[pending]);
+        builds[pending].scratchData.deviceAddress=scratch+acceleration.scratch_offset;
+        ranges[pending].primitiveCount=acceleration.primitive_count;
+        pointers[pending]=&ranges[pending];
+        ++pending;
+        acceleration.needs_build=false;
     }
+    flush();
     VkMemoryBarrier built{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     built.srcAccessMask=VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;built.dstAccessMask=VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-    auto& top=tlas[frame_index];
-    if(!top.needs_build)throw std::runtime_error("Vulkan RT TLAS was not prepared for the current frame");
     VkAccelerationStructureGeometryKHR instance_geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     instance_geometry.geometryType=VK_GEOMETRY_TYPE_INSTANCES_KHR;
     instance_geometry.geometry.instances.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
@@ -337,15 +432,26 @@ void VulkanRenderer::State::record_acceleration(VkCommandBuffer command) {
     auto info=build_info(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,top,instance_geometry);
     info.scratchData.deviceAddress=scratch;
     VkAccelerationStructureBuildRangeInfoKHR range{};range.primitiveCount=top.primitive_count;
-    const VkAccelerationStructureBuildRangeInfoKHR* ranges=&range;
-    cmd_build_acceleration(command,1,&info,&ranges);top.needs_build=false;
+    const VkAccelerationStructureBuildRangeInfoKHR* top_range=&range;
+    cmd_build_acceleration(command,1,&info,&top_range);top.needs_build=false;
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,1,&built,0,nullptr,0,nullptr);
 }
 
 void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
     const bool ordinary=capture_mode==CaptureMode::ordinary;
-    gpu_frame.flags[1]=ordinary&&settings.ray_tracing&&settings.ray_shadows;
+    gpu_frame.flags[1]=ordinary&&settings.ray_tracing
+        ? (settings.ray_shadows?1u:0u) | (scene.level&&settings.ray_ao?2u:0u) | (scene.level&&settings.ray_gi?4u:0u) | (scene.level&&settings.ray_contacts?8u:0u) : 0u;
+    if((gpu_frame.flags[1]&4u)&&settings.ray_gi_second_bounce)gpu_frame.flags[1]|=64u;
+    if((gpu_frame.flags[1]&2u)&&settings.ray_ao_filter) {
+        if(images.size()>=image_descriptor_capacity)
+            throw std::runtime_error("Temporal AO needs one additional sampled image descriptor");
+        const bool valid=receiver_history_valid();
+        gpu_frame.ao_previous_projection=ao_history.projection;
+        gpu_frame.ao={std::uint32_t(images.size()),valid?1u:0u,valid?ao_history.phase:0u,0u};
+        gpu_frame.flags[1]|=32u;
+    }
+    if(ordinary&&scene.level&&settings.ray_tracing&&settings.ray_area_lights)gpu_frame.area_lights=area_lights;
     gpu_frame.flags[2]=ordinary&&settings.ray_tracing&&settings.ray_reflections&&original.reflections;
     gpu_frame.flags[3]=ordinary&&scene.level&&settings.virtual_light_enabled&&settings.ray_tracing;
     const float azimuth=settings.virtual_light_azimuth*std::numbers::pi_v<float>/180;

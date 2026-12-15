@@ -26,6 +26,7 @@ void validate_cube_cache_geometry(const CubeCache&);
 std::size_t cube_cache_region_bytes(const CubeCache&,std::uint32_t offset);
 std::span<const std::uint8_t> cube_cache_faces_at_offset(const CubeCache&,std::uint32_t offset,int side);
 std::span<const std::uint8_t> cube_cache_faces(const CubeCache&,Vec3 center,int side);
+std::span<const std::uint8_t> compatible_cube_faces(const CubeCache&,Vec3 center,int side);
 std::span<const std::uint8_t> owned_cube_cache_faces(const CubeCache&,std::size_t index,Vec3 center,int side);
 namespace cube_cache_detail {
 struct Fd {
@@ -50,6 +51,7 @@ public:
     CubeCacheOutput& operator=(CubeCacheOutput&&) = delete;
     void begin_cube(Vec3 center);
     void face(std::span<const std::uint8_t> rgb);
+    void copy_faces(std::span<const std::uint8_t> rgb);
     void commit(int divisor);
 private:
     friend class PrivateCubeCache;
@@ -74,9 +76,10 @@ public:
     PrivateCubeCache& operator=(const PrivateCubeCache&) = delete;
     PrivateCubeCache(PrivateCubeCache&&) = default;
     PrivateCubeCache& operator=(PrivateCubeCache&&) = default;
-    std::optional<CubeCache> read(int reflection_divisor);
+    std::optional<CubeCache> read_registry(int divisor,std::span<const std::pair<Vec3,int>> registry);
     CubeCacheOutput begin_output();
 private:
+    std::optional<CubeCache> read(int reflection_divisor);
     std::filesystem::path root_,level_,dir_;
     std::string leaf_name_,basename_;
     cube_cache_detail::Fd open_parent(bool create) const;

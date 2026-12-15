@@ -73,7 +73,18 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
             hooks.trace_motion=[this](Vec3 start,Vec3 direction,float distance,Bounds hull,
                     std::uint32_t source,std::uint32_t mask,std::uint32_t flags,
                     bool pickups,std::uint32_t recipient,bool box){
-                return trace_motion(start,direction,distance,hull,source,mask,flags,pickups,recipient,box);
+                const auto hit=trace_motion(start,direction,distance,hull,source,mask,flags,pickups,recipient,box);
+                // Observe the actual horizontal player sweep before step-up retries.
+                if(movement_trace_ && !movement_trace_->first_contact && pickups && box &&
+                   recipient==player_ && hit.hit && (direction.x!=0 || direction.y!=0) && direction.z==0) {
+                    auto& trace=*movement_trace_;
+                    trace.first_contact=trace.steps;
+                    trace.contact_tick=game_tick_;
+                    trace.obstacle=hit.entity?entity(hit.entity).name:"world";
+                    trace.requested=distance;
+                    trace.travelled=hit.distance;
+                }
+                return hit;
             };
             hooks.camera=[this]{return camera_.frame0;};
             hooks.camera_fov=[this]{return camera_.reference_fov_degrees>0?
@@ -402,10 +413,11 @@ void Game::host_camera_fov(std::string_view name,float degrees) {
 }
 void Game::host_timed_event(std::string name,float delay) {
     // 0042d370 prepends; all due events keep newest-first order, including duplicates.
-    const auto milliseconds=static_cast<std::uint32_t>(static_cast<std::int64_t>(
-        std::trunc(static_cast<double>(delay)*1000)));
-    const auto current=static_cast<std::uint32_t>(static_cast<std::uint64_t>(clock_*1000));
-    const std::uint32_t deadline=current+milliseconds;
+    // 00431f00 adds to the active movement tick before truncating the sum.
+    const long double due=game_tick_+1000.0L*delay;
+    if(!std::isfinite(due) || due < -0x1p63L || due >= 0x1p63L)
+        throw std::runtime_error("Invalid script timer deadline for "+name);
+    const auto deadline=static_cast<std::uint32_t>(static_cast<std::int64_t>(due));
     events_.push_back({std::move(name),static_cast<double>(deadline)*.001,++next_event_serial_});
 }
 std::uint32_t Game::host_random() {
@@ -566,6 +578,7 @@ void Game::load_level(std::string_view name,bool) {
 }
 
 void Game::update_player(float seconds,const GameInput& input) {
+    if(movement_trace_)++movement_trace_->steps;
     actors_.synchronize_clock_tick(game_tick_);
     actors_.set_player_input_mode(input_processing_,use_only_,menu_);
     actors_.set_mouse_settings(settings_.mouse_sensitivity,interface_.invert_mouse());
@@ -612,12 +625,16 @@ void Game::update(float seconds,const GameInput& supplied) {
         const auto name=std::exchange(pending_level_,{});
         const bool checkpoint=std::exchange(pending_checkpoint_,false);
         const bool image=std::exchange(pending_image_,false);
-        if(checkpoint) load_checkpoint(user_data_directory()/"save"/(name+".psv"));
+        if(checkpoint) load_named_checkpoint(name);
         else load_level(name,image);
     }
-    if(supplied.pause&&level_&&!menu_&&processing_) {
+    if((supplied.pause||supplied.retry)&&level_&&!menu_&&processing_) {
         const auto* player=actors_.find(player_);
-        if(input_processing_||(player&&player->combat_state==5))
+        const bool dead=player&&player->combat_state==5;
+        // 004582dc: Enter retries after the death clip finishes, before Escape.
+        if(supplied.retry&&dead&&!retry_checkpoint_.empty())
+            queue_level(retry_checkpoint_,true,true);
+        else if(supplied.pause&&(input_processing_||dead))
             interface_.show_menu("ana_sayfa");
     }
     if(!menu_) clock_+=seconds;
@@ -632,6 +649,17 @@ void Game::update(float seconds,const GameInput& supplied) {
             if(processing_) update_player(.033f,input);
             pending_mouse_={};input.mouse_x=input.mouse_y=0;
             next_tick_+=native_interval_ms;
+            // During blocked input, a stalled presentation can merge several
+            // scripted deadlines. Service overdue timers on existing movement
+            // ticks so a later callback cannot replace an earlier one's target.
+            if(cinematic_ && !input_processing_ && !use_only_ && next_tick_<now && pending_level_.empty() &&
+               std::any_of(events_.begin(),events_.end(),[&](const auto& event) {
+                   return std::llround(event.deadline*1000)<=game_tick_;
+               })) {
+                const double frame_clock=std::exchange(clock_,time_);
+                update_events();
+                clock_=frame_clock;
+            }
         }
         game_tick_=now;time_=static_cast<double>(now)*.001;actors_.synchronize_clock_tick(now);
         // 00431db6: player frame0 listener precedes render interpolation.
@@ -640,13 +668,19 @@ void Game::update(float seconds,const GameInput& supplied) {
             media_.listener(matrix_position(frame),{-frame[8],-frame[9],-frame[10]},
                 {-frame[4],-frame[5],-frame[6]});
         }
-        update_events();dispatch_actor_events();update_triggers();
+        update_events();dispatch_actor_events();
+        // 00435ed7 samples PKA before repeats (00436243) and the first draw
+        // callback (00432f99). Clips started there wait for the next pass.
+        update_animations(seconds);
+        update_triggers();
         if(prerender_pending_) {
             prerender_pending_=false;
             runtime_.invoke("before_first_rendered_frame");
             runtime_.remove_callable("before_first_rendered_frame");
         }
-        update_animations(seconds);
+        // Preserve draw-time skeletal sampling after script changes.
+        advance_character_controllers();
+        for(auto& e:entities_)if(e.alive)evaluate_character_model(e.model,e.handle);
         if(player_&&!selected_camera_) {
             camera_=actors_.camera(collision_.get());
             entity(main_camera_).orientation=camera_.frame0;
@@ -667,10 +701,8 @@ void Game::dispatch_actor_events() {
 void Game::apply_actor_event(const ActorEvent& event) {
     switch(event.kind) {
     case ActorEvent::Kind::script:
-        // 004164d0 ->00438e30: synchronous zero-operand event before drop RNG.
-        if(runtime_.contains(event.name)) {
-            runtime_.invoke(event.name);runtime_.remove_callable(event.name);
-        }
+        // 00438d83 retains completed handlers for respawns. invoke removes stopped ones.
+        runtime_.invoke(event.name);
         break;
     case ActorEvent::Kind::animation:character_animation_event(event);break;
     case ActorEvent::Kind::use:use_entities(event.position);break;

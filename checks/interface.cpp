@@ -42,7 +42,8 @@ struct ResourceSetCheck {
 }
 
 int main(int argc,char** argv) {
-    if(argc!=2){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT\n";return 2;}
+    const bool cadence=(argc==3 || argc==4) && std::string_view(argv[2])=="--cadence";
+    if(argc!=2 && !cadence){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--cadence [BABA_EVI_CHECKPOINT]]\n";return 2;}
     const auto temporary=std::filesystem::temp_directory_path()/("pusu-interface-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(temporary);
     struct Cleanup {std::filesystem::path path;~Cleanup(){std::error_code ec;std::filesystem::remove_all(path,ec);}} cleanup{temporary};
@@ -136,6 +137,74 @@ int main(int argc,char** argv) {
         runtime_ui.set_action_handler([&](const pusu::MenuAction& value){game.action(value);});
         struct UnbindGameActions {pusu::Interface& ui;~UnbindGameActions(){ui.set_action_handler({});}} unbind{runtime_ui};
         runtime_ui.set_media(media);
+        if(cadence) {
+            const bool saved=argc==4;
+            if(saved) {
+                const auto dir=temporary/"pusu/save";
+                std::filesystem::create_directories(dir);
+                std::filesystem::copy_file(argv[3],dir/"surlar_1_0.psv");
+            }
+            game.boot();
+            if(saved)game.action({"oyuna_devam",{},-1});
+            else {
+                game.start_chapter("2");
+                game.update(0,{});
+            }
+            assert(game.level_name()==pusu::Game::chapter_level(saved?"1":"2"));
+            for(int i=0;i<3600 && !game.controlled_player();++i) {
+                media.update(1.f/60);
+                game.update(1.f/60,{});
+            }
+            assert(game.controlled_player());
+            const auto snapshot=temporary/"cadence.psv";
+            game.save(snapshot);
+            std::array<pusu::Vec3,3> reference{},reference_camera{};
+            pusu::Game::MovementTrace baseline;
+            std::cout<<std::setprecision(9);
+            const auto run=[&](int hz,bool seed) {
+                game.load(snapshot);
+                // Check both natural restore and equal first clock samples.
+                if(seed)game.update(0,{});
+                assert(game.controlled_player());
+                const auto start=game.controlled_player()->position;
+                pusu::GameInput move{};
+                move.forward_down=true;
+                game.begin_movement_trace();
+                for(int second=0;second<(saved?3:1);++second) {
+                    // Binary fractions give every schedule exactly one second of input.
+                    for(int i=0;i<hz;++i) {
+                        const float dt=((i+1)*65536/hz-i*65536/hz)/65536.f;
+                        media.update(dt);
+                        game.update(dt,move);
+                        assert(game.controlled_player());
+                    }
+                    const auto p=game.controlled_player()->position,c=game.view().position;
+                    std::cout<<hz<<" second "<<second+1<<" tick "<<game.frame().tick_milliseconds
+                             <<" start "<<start.x<<" "<<start.y<<" "<<start.z
+                             <<" player "<<p.x<<" "<<p.y<<" "<<p.z<<" camera "<<c.x<<" "<<c.y<<" "<<c.z<<std::endl;
+                    assert(std::hypot(p.x-start.x,p.y-start.y,p.z-start.z)>0);
+                    if(hz==30){reference[second]=p;reference_camera[second]=c;}
+                    const auto expected=reference[second],camera=reference_camera[second];
+                    assert(p.x==expected.x && p.y==expected.y && p.z==expected.z);
+                    assert(c.x==camera.x && c.y==camera.y && c.z==camera.z);
+                }
+                const auto motion=game.end_movement_trace();
+                if(saved) {
+                    std::cout<<hz<<(seed?" seeded":" fresh")<<" door04_ms "<<game.paused_keyframe_ms("int_door_04").value_or(0)
+                             <<" obstacle "<<motion.obstacle<<" step "<<motion.first_contact<<" of "<<motion.steps
+                             <<" travelled "<<motion.travelled<<" requested "<<motion.requested<<std::endl;
+                    assert(motion.obstacle=="int_door_04" && motion.first_contact>0 && motion.first_contact<motion.steps);
+                    assert(motion.travelled>=0 && motion.travelled<motion.requested);
+                    if(hz==30)baseline=motion;
+                    assert(motion.first_contact==baseline.first_contact && motion.travelled==baseline.travelled);
+                    assert(motion.requested==baseline.requested);
+                    if(seed)assert(motion.steps==baseline.steps && motion.contact_tick==baseline.contact_tick);
+                }
+            };
+            for(int hz:{30,60,120,144,240})run(hz,false);
+            if(saved)for(int hz:{30,60,120,144,240})run(hz,true);
+            return 0;
+        }
         pusu::game_save_check(game); // The guarded helper owns boot/new_game/first update.
     }
     pusu::VideoTexture subtitle(assets,"textures/3te_subtitle/Giris_demosu_bolum_1.avi",1000);assert(subtitle.frame().width>0&&subtitle.frame().height>0&&subtitle.frame().rgba.empty());
@@ -144,17 +213,74 @@ int main(int argc,char** argv) {
     {const auto load=static_cast<std::uint32_t>(-51);pusu::VideoTexture tv(assets,"textures/3te_missions/tv_haydarpasa_1.avi",load);assert(tv.frame().rgba.empty());tv.update_clock(load+1);assert(!tv.frame().rgba.empty()&&tv.frame().seconds==0);tv.update_clock(16);assert(tv.frame().seconds>0);}
     std::array<Uint8,SDL_NUM_SCANCODES> keyboard{};
     keyboard[SDL_SCANCODE_W]=1;assert(ui.action_down("forward",keyboard,0));keyboard[SDL_SCANCODE_W]=0;
+    keyboard[SDL_SCANCODE_SPACE]=1;assert(ui.action_down("jump",keyboard,0));keyboard[SDL_SCANCODE_SPACE]=0;
     keyboard[SDL_SCANCODE_P]=1;assert(ui.action_down("next_weapon",keyboard,0));keyboard[SDL_SCANCODE_P]=0;
     keyboard[SDL_SCANCODE_Q]=1;assert(!ui.action_down("next_weapon",keyboard,0));keyboard[SDL_SCANCODE_Q]=0;
     assert(ui.action_down("fire",keyboard,SDL_BUTTON_LMASK));assert(ui.action_down("aim",keyboard,SDL_BUTTON_RMASK));
     keyboard[SDL_SCANCODE_F11]=1;assert(ui.action_down("screenshot",keyboard,0));keyboard[SDL_SCANCODE_F11]=0;
     std::string action;ui.set_action_handler([&](const pusu::MenuAction& value){action=value.name;});
+    const auto press=[&](SDL_Scancode key) {
+        SDL_Event e{};
+        e.key.keysym.scancode=key;
+        e.type=SDL_KEYDOWN;assert(ui.input(e,{},true));
+        e.type=SDL_KEYUP;assert(ui.input(e,{},true));
+        ui.update(0,{});
+    };
+    ui.show_menu("ana_sayfa");
+    ui.set_control_enabled("oyuna_devam",false);
+    action.clear();press(SDL_SCANCODE_C);assert(action.empty());
+    press(SDL_SCANCODE_RETURN);assert(action=="yeni_oyun");
+    press(SDL_SCANCODE_DOWN);press(SDL_SCANCODE_KP_ENTER);
+    assert(action=="oyun_yukle_on_activate");
+    const std::array<std::string,2> slots{"Kayit_1","Kayit_2"};
+    ui.set_save_slots(slots);
+    ui.set_control_enabled("list_oyun_yukle_checkpoint",true);
+    ui.set_control_enabled("oyun_yukle_yukle",true);
+    ui.set_selected_item("oyun_yukle","list_oyun_yukle_checkpoint",1);
+    press(SDL_SCANCODE_LEFT);
+    assert(ui.selected_item("oyun_yukle","list_oyun_yukle_checkpoint")==0);
+    press(SDL_SCANCODE_RETURN);assert(action=="oyun_yukle_yukle");
+    press(SDL_SCANCODE_ESCAPE);
+    ui.set_control_enabled("oyuna_devam",true);
+    press(SDL_SCANCODE_C);assert(action=="oyuna_devam");
+    press(SDL_SCANCODE_L);assert(action=="oyun_yukle_on_activate");
+    press(SDL_SCANCODE_ESCAPE);press(SDL_SCANCODE_N);assert(action=="yeni_oyun");
+    const auto pad=[&](Uint8 button,bool down,int id=7) {
+        SDL_Event e{};e.type=down?SDL_CONTROLLERBUTTONDOWN:SDL_CONTROLLERBUTTONUP;
+        e.cbutton.which=id;e.cbutton.button=button;
+        assert(ui.input(e,{},true));ui.update(0,{});
+    };
+    const auto tap=[&](Uint8 button){pad(button,true);pad(button,false);};
+    ui.show_menu("ana_sayfa");ui.set_control_enabled("oyuna_devam",false);action.clear();
+    pad(SDL_CONTROLLER_BUTTON_A,false);assert(action.empty());
+    SDL_Event lost{};lost.type=SDL_WINDOWEVENT;lost.window.event=SDL_WINDOWEVENT_FOCUS_LOST;
+    pad(SDL_CONTROLLER_BUTTON_A,true);ui.input(lost,{},true);
+    pad(SDL_CONTROLLER_BUTTON_A,false);assert(action.empty());
+    SDL_Event removed{};removed.type=SDL_CONTROLLERDEVICEREMOVED;removed.cdevice.which=7;
+    pad(SDL_CONTROLLER_BUTTON_A,true);ui.input(removed,{},true);
+    pad(SDL_CONTROLLER_BUTTON_A,false);assert(action.empty());
+    pad(SDL_CONTROLLER_BUTTON_A,true);assert(action.empty());
+    pad(SDL_CONTROLLER_BUTTON_A,false,8);assert(action.empty());
+    pad(SDL_CONTROLLER_BUTTON_A,false);assert(action=="yeni_oyun");
+    tap(SDL_CONTROLLER_BUTTON_DPAD_DOWN);tap(SDL_CONTROLLER_BUTTON_A);
+    assert(action=="oyun_yukle_on_activate");
+    ui.set_selected_item("oyun_yukle","list_oyun_yukle_checkpoint",1);
+    tap(SDL_CONTROLLER_BUTTON_DPAD_LEFT);
+    assert(ui.selected_item("oyun_yukle","list_oyun_yukle_checkpoint")==0);
+    tap(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
+    assert(ui.selected_item("oyun_yukle","list_oyun_yukle_checkpoint")==1);
+    tap(SDL_CONTROLLER_BUTTON_A);assert(action=="oyun_yukle_yukle");
+    tap(SDL_CONTROLLER_BUTTON_B);assert(action=="ana_sayfa_on_activate");
+    ui.set_control_enabled("oyuna_devam",true);
+    action.clear();
     SDL_Event event{};event.type=SDL_MOUSEBUTTONDOWN;event.button.button=SDL_BUTTON_LEFT;
     ui.input(event,{90,400},false);assert(action.empty());
     event.type=SDL_MOUSEBUTTONUP;ui.input(event,{90,400},true);assert(action.empty());
     ui.input(event,{90,400},false);assert(action=="yeni_oyun");
     ui.set_game_active(true);action.clear();ui.input(event,{90,400},false);assert(action=="yeni_oyun_onay_on_activate");
     ui.show_menu("ayarlar_kontroller");ui.input(event,{500,330},false);ui.update(0,{});
+    tap(SDL_CONTROLLER_BUTTON_B);assert(ui.binding("forward")==SDL_SCANCODE_W);
+    ui.input(event,{500,330},false);ui.update(0,{});
     event.type=SDL_MOUSEBUTTONDOWN;event.button.button=SDL_BUTTON_MIDDLE;ui.input(event,{500,330},false);ui.update(0,{});
     assert(ui.action_down("forward",keyboard,SDL_BUTTON_MMASK));assert(!ui.action_down("forward",keyboard,SDL_BUTTON_LMASK));
     event.type=SDL_MOUSEBUTTONUP;ui.input(event,{500,330},false);

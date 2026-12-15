@@ -64,6 +64,20 @@ int checkpoint_number(std::string_view name) {
 }
 }
 
+void Game::load_named_checkpoint(const std::string& name) {
+    auto path=checkpoint_path(name);
+    // Discovery accepts mixed-case extensions. Prefer an exact path on Linux.
+    if(!std::filesystem::exists(path)) {
+        bool found=false;
+        for(const auto& file:saved_files()) if(equal_name(file.name,name)) {
+            if(found)throw std::runtime_error("Ambiguous checkpoint name: "+name);
+            path=file.path;
+            found=true;
+        }
+    }
+    load_checkpoint(path);
+}
+
 void Game::refresh_load_menu() {
     // 0045df20 unlocks the prefix through the highest chapter with a save.
     const auto files=saved_files();
@@ -104,7 +118,7 @@ void Game::select_load_chapter() {
         // 0045dc30/0045bf10 use ordinal slots, not filename suffixes as row IDs.
         const auto name=std::string(chapter.level)+"_"+std::to_string(i);
         auto label="Kayit_"+std::to_string(i+1);
-        menu_save_slots_.push_back({user_data_directory()/"save"/(name+".psv"),name,label,"save_"+name});
+        menu_save_slots_.push_back({name,"save_"+name});
         labels.push_back(std::move(label));
     }
     interface_.set_save_slots(labels);
@@ -135,12 +149,26 @@ void Game::boot() {
     interface_.show_menu("ana_sayfa");
 }
 
-void Game::new_game() {
-    // 004587b0 copies config+0x110's string (00452120), default surlar_1.
-    // The outer update owns the load; a menu callback must not replace the VM.
+std::string Game::chapter_level(std::string_view selector) {
+    // The final scene follows the last entry in the original save menu.
+    for(std::size_t i=0;i<=chapters.size();++i) {
+        const auto level=i<chapters.size()?chapters[i].level:std::string_view("bitis_demosu_helikopter");
+        if(selector==level || selector==std::to_string(i+1))return std::string(level);
+    }
+    throw std::invalid_argument("Unknown chapter. Expected 1-14 or a campaign level ID.");
+}
+
+void Game::start_chapter(std::string_view selector) {
+    auto level=chapter_level(selector);
     menu_=false;
     interface_.hide_menu();
-    queue_level("surlar_1",true);
+    retry_checkpoint_.clear();
+    // The outer update owns the load. Never replace the VM in a menu callback.
+    queue_level(std::move(level),true);
+}
+void Game::new_game() {
+    // 004587b0 copies config+0x110's string (00452120), default surlar_1.
+    start_chapter("surlar_1");
 }
 void Game::action(const MenuAction& action) {
     const auto& name=action.name;
@@ -173,8 +201,7 @@ void Game::action(const MenuAction& action) {
         const int selected=interface_.selected_item("oyun_yukle","list_oyun_yukle_checkpoint");
         if(selected<0 || static_cast<std::size_t>(selected)>=menu_save_slots_.size())return;
         // Checkpoint restore stages original continuation defaults before commit.
-        const auto path=menu_save_slots_[static_cast<std::size_t>(selected)].path;
-        load_checkpoint(path);
+        load_named_checkpoint(menu_save_slots_[static_cast<std::size_t>(selected)].name);
         menu_=false;
         interface_.hide_menu();
     }

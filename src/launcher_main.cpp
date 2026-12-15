@@ -1,6 +1,8 @@
+#include "display_catalog.hpp"
 #include "importer.hpp"
 #include "settings.hpp"
 #include "setup_art.hpp"
+#include "updater.hpp"
 
 #include <gtk/gtk.h>
 #include <json-c/json.h>
@@ -9,6 +11,8 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -20,7 +24,8 @@ namespace fs = std::filesystem;
 struct Backend {
     std::string name, error, hardware;
     bool available{}, ray{}, msaa{}, anisotropy{}, bloom{}, gamma{}, vsync{};
-    bool ray_shadows{}, ray_reflections{}, hdr_tonemapping{};
+    bool ray_shadows{}, ray_reflections{}, ray_ao{}, ray_gi{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, hdr_tonemapping{}, temporal_upscale{};
+    bool fsr_upscale{}, fsr_frame_generation{};
     int max_msaa{}, max_anisotropy{1};
     std::vector<int> msaa_values, anisotropy_values;
     std::set<std::string> present_modes;
@@ -106,6 +111,14 @@ std::vector<Backend> discover(const fs::path& executable) {
         backend.vsync = boolean("vsync");
         backend.ray_shadows = boolean("ray_shadows");
         backend.ray_reflections = boolean("ray_reflections");
+        backend.ray_ao = boolean("ray_ao");
+        backend.ray_gi = boolean("ray_gi");
+        backend.ray_contacts = boolean("ray_contacts");
+        backend.ray_area_lights = boolean("ray_area_lights");
+        backend.ray_ao_filter = boolean("ray_ao_filter");
+        backend.fsr_upscale = boolean("fsr_upscale");
+        backend.fsr_frame_generation = boolean("fsr_frame_generation");
+        backend.temporal_upscale = boolean("temporal_upscale");
         backend.hdr_tonemapping = boolean("hdr_tonemapping");
         auto* hardware = member(entry, "hardware", json_type_object);
         const auto max_msaa = json_object_get_int64(member(hardware, "max_msaa", json_type_int));
@@ -153,13 +166,15 @@ std::vector<Backend> discover(const fs::path& executable) {
                 backend.vsync != backend.present_modes.contains("fifo") ||
                 backend.msaa != (backend.msaa_values.size() > 1) ||
                 backend.anisotropy != (backend.anisotropy_values.size() > 1) ||
-                ((backend.ray_shadows || backend.ray_reflections) && !backend.ray) ||
-                (backend.name == "opengl" && (backend.ray || backend.ray_shadows || backend.ray_reflections || backend.hdr_tonemapping)))
+                ((backend.ray_shadows || backend.ray_reflections || backend.ray_ao || backend.ray_gi || backend.ray_contacts || backend.ray_area_lights || backend.ray_ao_filter) && !backend.ray) ||
+                (backend.fsr_frame_generation && !backend.fsr_upscale) ||
+                (backend.name == "opengl" && (backend.fsr_upscale || backend.ray || backend.ray_shadows || backend.ray_reflections || backend.temporal_upscale || backend.hdr_tonemapping)))
                 throw std::runtime_error("Inconsistent native renderer feature capabilities.");
         } else {
             backend.error = text_value(member(entry, "error", json_type_string));
-            if (backend.error.empty() || backend.ray || backend.msaa || backend.anisotropy || backend.bloom ||
-                backend.gamma || backend.vsync || backend.ray_shadows || backend.ray_reflections || backend.hdr_tonemapping ||
+            if (backend.fsr_upscale || backend.fsr_frame_generation ||
+                backend.error.empty() || backend.ray || backend.msaa || backend.anisotropy || backend.bloom ||
+                backend.gamma || backend.vsync || backend.ray_shadows || backend.ray_reflections || backend.ray_ao || backend.ray_gi || backend.ray_contacts || backend.ray_area_lights || backend.ray_ao_filter || backend.temporal_upscale || backend.hdr_tonemapping ||
                 !backend.msaa_values.empty() || !backend.anisotropy_values.empty() || !backend.present_modes.empty())
                 throw std::runtime_error("Unavailable native renderer must report an error and no supported features.");
         }
@@ -174,11 +189,22 @@ struct Launcher {
     pusu::Settings settings;
     std::vector<Backend> backends;
     bool querying{true};
-    GtkWidget *window{}, *grid{}, *status{}, *renderer{}, *width{}, *height{}, *fullscreen{}, *vsync{};
-    GtkWidget *fov{}, *sensitivity{}, *msaa{}, *anisotropy{}, *gamma{}, *bloom{}, *ray{};
-    GtkWidget *ray_shadows{}, *ray_reflections{}, *hdr{}, *exposure{}, *light{};
+    bool update_busy{};
+    std::optional<pusu::Release> release;
+    std::mutex update_mutex;
+    double update_fraction{};
+    std::string update_message;
+    GtkWidget *window{}, *grid{}, *status{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{};
+    std::vector<pusu::DisplayInfo> displays;
+    std::vector<pusu::DisplayMode> exclusive;
+    GtkWidget *fsr_upscale{}, *fsr_frame_generation{};
+    GtkWidget *fov{}, *sensitivity{}, *msaa{}, *anisotropy{}, *gamma{}, *bloom{}, *ray{}, *render_scale{}, *temporal_upscale{};
+    GtkWidget *ray_shadows{}, *ray_reflections{}, *ray_ao{}, *ray_gi{}, *ray_gi_second_bounce{}, *ray_gi_filter{}, *ray_contacts{}, *ray_area_lights{}, *ray_ao_filter{}, *hdr{}, *exposure{}, *light{};
     GtkWidget *azimuth{}, *elevation{}, *red{}, *green{}, *blue{}, *strength{};
     GtkWidget *master{}, *sfx{}, *music{}, *save{}, *play{};
+    GtkWidget *check_update{}, *install_update{}, *update_status{}, *update_progress{};
+    GtkWidget *original{}, *enhanced{}, *traced{}, *restore{};
+    int pending_msaa{}, pending_anisotropy{};
     std::string sampled_backend;
     bool updating{};
 };
@@ -262,7 +288,13 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     };
     settings.width = static_cast<int>(value(ui.width));
     settings.height = static_cast<int>(value(ui.height));
-    settings.fullscreen = checked(ui.fullscreen);
+    settings.display_index = gtk_combo_box_get_active(GTK_COMBO_BOX(ui.display)) - 1;
+    if (settings.display_index < -1) throw std::runtime_error("Saved display unavailable. Select a display.");
+    const int mode = gtk_combo_box_get_active(GTK_COMBO_BOX(ui.mode));
+    if (mode < 0) throw std::runtime_error("Saved mode unavailable. Select a window mode.");
+    settings.fullscreen = mode != 0;
+    settings.refresh_hz = mode >= 2 ? ui.exclusive.at(mode - 2).refresh_hz : 0;
+    settings.gamepad = checked(ui.gamepad);
     settings.vsync = checked(ui.vsync);
     settings.reference_fov = static_cast<float>(value(ui.fov));
     settings.mouse_sensitivity = static_cast<float>(value(ui.sensitivity));
@@ -270,6 +302,15 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.sfx_volume = static_cast<float>(value(ui.sfx));
     settings.music_volume = static_cast<float>(value(ui.music));
     settings.msaa = sample(ui.msaa, backend->msaa_values, "MSAA");
+    settings.temporal_upscale = checked(ui.temporal_upscale);
+    settings.fsr_upscale = checked(ui.fsr_upscale);
+    settings.fsr_frame_generation = checked(ui.fsr_frame_generation);
+    pusu::validate_fsr(settings);
+    if (settings.fsr_upscale && !backend->fsr_upscale)
+        throw std::runtime_error("FSR upscaling is unavailable on this Vulkan configuration. Disable FSR.");
+    if (settings.fsr_frame_generation && !backend->fsr_frame_generation)
+        throw std::runtime_error("FSR frame generation is unavailable. Disable frame generation.");
+    settings.render_scale = static_cast<int>(value(ui.render_scale));
     settings.anisotropy = sample(ui.anisotropy, backend->anisotropy_values, "anisotropy");
     settings.gamma = static_cast<float>(value(ui.gamma));
     settings.bloom = checked(ui.bloom);
@@ -277,6 +318,13 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.ray_tracing = checked(ui.ray);
     settings.ray_shadows = checked(ui.ray_shadows);
     settings.ray_reflections = checked(ui.ray_reflections);
+    settings.ray_ao = checked(ui.ray_ao);
+    settings.ray_gi = checked(ui.ray_gi);
+    settings.ray_gi_second_bounce = checked(ui.ray_gi_second_bounce);
+    settings.ray_gi_filter = checked(ui.ray_gi_filter);
+    settings.ray_contacts = checked(ui.ray_contacts);
+    settings.ray_area_lights = checked(ui.ray_area_lights);
+    settings.ray_ao_filter = checked(ui.ray_ao_filter);
     settings.hdr_tonemapping = checked(ui.hdr);
     settings.exposure_ev = static_cast<float>(value(ui.exposure));
     settings.virtual_light_enabled = checked(ui.light);
@@ -300,6 +348,18 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
             throw std::runtime_error("Hardware ray shadows are unsupported. Explicitly disable ray shadows or the enhanced directional light.");
         if (settings.ray_tracing && settings.ray_reflections && !backend->ray_reflections)
             throw std::runtime_error("Hardware ray reflections are unsupported. Explicitly disable ray reflections.");
+        if (settings.ray_tracing && settings.ray_ao && !backend->ray_ao)
+            throw std::runtime_error("Ray-traced ambient occlusion is unsupported. Disable ambient occlusion.");
+        if (settings.ray_tracing && settings.ray_gi && !backend->ray_gi)
+            throw std::runtime_error("Ray-traced diffuse lighting is unsupported. Disable indirect diffuse lighting.");
+        if (settings.ray_tracing && settings.ray_contacts && !backend->ray_contacts)
+            throw std::runtime_error("Ray-traced contact shadows are unsupported. Disable contact shadows.");
+        if (settings.ray_tracing && settings.ray_ao && settings.ray_ao_filter && !backend->ray_ao_filter)
+            throw std::runtime_error("Ray-traced AO filtering is unsupported. Disable AO filtering.");
+        if (settings.ray_tracing && settings.ray_area_lights && !backend->ray_area_lights)
+            throw std::runtime_error("Ray-traced area lights are unsupported. Disable area lights.");
+        if (settings.render_scale < 100 && settings.temporal_upscale && !backend->temporal_upscale)
+            throw std::runtime_error("Temporal upscaling requires a sampled float receiver. Disable temporal upscaling.");
         if (settings.hdr_tonemapping && !backend->hdr_tonemapping)
             throw std::runtime_error("HDR tone mapping is unsupported. Explicitly disable it.");
     }
@@ -307,7 +367,7 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
 }
 
 void update_backend(Launcher& ui) {
-    if (ui.updating) return;
+    if (ui.updating || ui.update_busy) return;
     ui.updating = true;
     const Backend* backend = selected(ui);
     const bool available = backend && backend->available;
@@ -319,25 +379,57 @@ void update_backend(Launcher& ui) {
     const std::string name = backend ? backend->name : "";
     if (ui.sampled_backend != name) {
         ui.sampled_backend = name;
-        samples(ui.msaa, available ? backend->msaa_values : std::vector<int>{}, ui.settings.msaa);
-        samples(ui.anisotropy, available ? backend->anisotropy_values : std::vector<int>{}, ui.settings.anisotropy);
+        samples(ui.msaa, available ? backend->msaa_values : std::vector<int>{}, ui.pending_msaa);
+        samples(ui.anisotropy, available ? backend->anisotropy_values : std::vector<int>{}, ui.pending_anisotropy);
     }
     for (auto* widget : {ui.msaa, ui.anisotropy, ui.gamma, ui.bloom, ui.vsync})
         gtk_widget_set_sensitive(widget, available);
-    for (auto* widget : {ui.ray, ui.hdr, ui.light}) gtk_widget_set_sensitive(widget, vulkan);
+    for (auto* widget : {ui.ray, ui.hdr, ui.light, ui.render_scale}) gtk_widget_set_sensitive(widget, vulkan);
     gtk_widget_set_sensitive(ui.ray_shadows, vulkan && ray);
     gtk_widget_set_sensitive(ui.ray_reflections, vulkan && ray);
+    gtk_widget_set_sensitive(ui.ray_ao, vulkan && ray &&
+        (backend->ray_ao || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao))));
+    gtk_widget_set_sensitive(ui.ray_gi, vulkan && ray &&
+        (backend->ray_gi || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_gi))));
+    gtk_widget_set_sensitive(ui.ray_contacts, vulkan && ray &&
+        (backend->ray_contacts || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_contacts))));
+    gtk_widget_set_sensitive(ui.ray_area_lights, vulkan && ray &&
+        (backend->ray_area_lights || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_area_lights))));
+    gtk_widget_set_sensitive(ui.ray_gi_second_bounce, vulkan && ray && backend->ray_gi &&
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_gi)));
+    gtk_widget_set_sensitive(ui.ray_ao_filter, vulkan && ray && gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao)) &&
+        (backend->ray_ao_filter || gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao_filter))));
+    gtk_widget_set_sensitive(ui.ray_gi_filter, vulkan && ray && backend->ray_gi && backend->ray_ao_filter &&
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_gi)) &&
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao)) &&
+        gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.ray_ao_filter)));
+    const bool fsr = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.fsr_upscale));
+    const bool generation = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.fsr_frame_generation));
+    const bool temporal = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.temporal_upscale));
+    const bool scaled = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(ui.render_scale)) < 100;
+    // A checked stale option must remain removable even after a driver or backend change.
+    gtk_widget_set_sensitive(ui.fsr_upscale, fsr || (vulkan && backend->fsr_upscale && !temporal && ui.pending_msaa == 0));
+    gtk_widget_set_sensitive(ui.fsr_frame_generation, generation ||
+        (vulkan && fsr && !temporal && ui.pending_msaa == 0 && backend->fsr_frame_generation));
+    gtk_widget_set_sensitive(ui.temporal_upscale, vulkan &&
+        ((temporal && (scaled || fsr || backend->fsr_upscale)) || (scaled && !fsr && backend->temporal_upscale)));
     gtk_widget_set_sensitive(ui.exposure, vulkan && hdr);
     for (auto* widget : {ui.azimuth, ui.elevation, ui.red, ui.green, ui.blue, ui.strength})
         gtk_widget_set_sensitive(widget, vulkan && light);
     std::string message = available ? backend->hardware : "";
-    if (available && !vulkan)
+    if (available && !vulkan && !fsr && !generation)
         message += "\nVulkan-only preferences are preserved but inactive in OpenGL.";
     if (vulkan) {
-        if (!backend->ray) message += "\nThis hardware cannot provide ray queries; disable the saved master preference explicitly.";
-        if (!ray) message += "\nHardware ray shadows and reflections are inactive: the ray tracing master is off.";
-        if (!light) message += "\nRay shadows are inactive until Enhanced directional light is explicitly enabled.";
-        message += "\nShadows affect ONLY the added directional light. Original baked shadows remain unchanged.";
+        if (!backend->fsr_upscale && !fsr)
+            message += "\nFSR is unavailable in this build or on this GPU.";
+        else if (backend->fsr_upscale && !fsr && (ui.pending_msaa != 0 || temporal))
+            message += "\nTo enable FSR, set MSAA to 0 and turn off temporal upscaling.";
+        else if (fsr && backend->fsr_upscale && !backend->fsr_frame_generation && !generation)
+            message += "\nFSR frame generation is unavailable on this configuration.";
+        if (!backend->ray) message += "\nHardware ray queries are unavailable. Choose Enhanced for raster rendering.";
+        if (!ray) message += "\nRay effects are inactive while ray tracing is off.";
+        if (ray && !light) message += "\nDirectional shadows require the optional Enhanced directional light.";
+        if (ray) message += "\nContact shadows and area lights work independently of directional shadows.";
         if (!hdr) message += "\nExposure is inactive: HDR tone mapping is off.";
         else message += "\nHDR is tone mapped to SDR; this is not HDR10 display output.";
     }
@@ -350,7 +442,123 @@ void update_backend(Launcher& ui) {
     ui.updating = false;
 }
 
+const Backend* preset_backend(const Launcher& ui, GtkWidget* button) {
+    const char* preferred = button == ui.original ? "opengl" : "vulkan";
+    const Backend* fallback = nullptr;
+    for (const auto& backend : ui.backends) {
+        if (!backend.available || (button == ui.traced && !backend.ray)) continue;
+        if (backend.name == preferred) return &backend;
+        if (button != ui.traced) fallback = &backend;
+    }
+    return fallback;
+}
+
+void apply_preset(Launcher& ui, GtkWidget* button) {
+    if (ui.querying || ui.update_busy) return;
+    auto settings = ui.settings;
+    if (button != ui.restore) {
+        const auto* backend = preset_backend(ui, button);
+        if (!backend) return;
+        const bool enhanced = button != ui.original;
+        const bool rays = button == ui.traced;
+        settings.renderer = backend->name;
+        settings.msaa = 0;
+        for (int samples : backend->msaa_values)
+            if (enhanced && samples <= 4) settings.msaa = samples;
+        settings.anisotropy = enhanced ? backend->anisotropy_values.back() : 1;
+        settings.render_scale = 100;
+        settings.temporal_upscale = false;
+        settings.fsr_upscale = settings.fsr_frame_generation = false;
+        settings.gamma = 1;
+        settings.bloom = enhanced && backend->bloom;
+        settings.hdr_tonemapping = enhanced && backend->hdr_tonemapping;
+        settings.exposure_ev = 0;
+        settings.virtual_light_enabled = false;
+        settings.ray_tracing = rays;
+        settings.ray_shadows = rays && backend->ray_shadows;
+        settings.ray_reflections = rays && backend->ray_reflections;
+        settings.ray_ao = rays && backend->ray_ao;
+        settings.ray_ao_filter = settings.ray_ao && backend->ray_ao_filter;
+        settings.ray_contacts = rays && backend->ray_contacts;
+        settings.ray_gi = rays && backend->ray_gi;
+        settings.ray_gi_second_bounce = false;
+        settings.ray_gi_filter = false;
+        settings.ray_area_lights = rays && backend->ray_area_lights;
+    }
+    // Leave resolution, refresh, VSync, audio, input, FOV and lamp parameters alone.
+    ui.updating = true;
+    ui.pending_msaa = settings.msaa;
+    ui.pending_anisotropy = settings.anisotropy;
+    ui.sampled_backend.clear();
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.renderer), settings.renderer.c_str());
+    auto set = [](GtkWidget* widget, bool active) { gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), active); };
+    auto number = [](GtkWidget* widget, double value) {
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget), value);
+        g_object_set_data(G_OBJECT(widget), "edited", nullptr);
+    };
+    number(ui.render_scale, settings.render_scale);
+    number(ui.gamma, settings.gamma);
+    number(ui.exposure, settings.exposure_ev);
+    set(ui.temporal_upscale, settings.temporal_upscale);
+    set(ui.fsr_upscale, settings.fsr_upscale);
+    set(ui.fsr_frame_generation, settings.fsr_frame_generation);
+    set(ui.bloom, settings.bloom);
+    set(ui.hdr, settings.hdr_tonemapping);
+    set(ui.light, settings.virtual_light_enabled);
+    set(ui.ray, settings.ray_tracing);
+    set(ui.ray_shadows, settings.ray_shadows);
+    set(ui.ray_reflections, settings.ray_reflections);
+    set(ui.ray_ao, settings.ray_ao);
+    set(ui.ray_ao_filter, settings.ray_ao_filter);
+    set(ui.ray_contacts, settings.ray_contacts);
+    set(ui.ray_gi, settings.ray_gi);
+    set(ui.ray_gi_second_bounce, settings.ray_gi_second_bounce);
+    set(ui.ray_gi_filter, settings.ray_gi_filter);
+    set(ui.ray_area_lights, settings.ray_area_lights);
+    ui.updating = false;
+    update_backend(ui);
+}
+
+void select_mode(Launcher& ui) {
+    const int mode = gtk_combo_box_get_active(GTK_COMBO_BOX(ui.mode));
+    if (mode >= 2) {
+        const auto& selected = ui.exclusive.at(mode - 2);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui.width), selected.width);
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui.height), selected.height);
+    }
+    gtk_widget_set_sensitive(ui.width, mode == 0);
+    gtk_widget_set_sensitive(ui.height, mode == 0);
+}
+
+void display_modes(Launcher& ui, bool initial) {
+    auto* combo = GTK_COMBO_BOX_TEXT(ui.mode);
+    int selected = initial ? int(ui.settings.fullscreen) : gtk_combo_box_get_active(GTK_COMBO_BOX(ui.mode));
+    if (initial && ui.settings.fullscreen && ui.settings.refresh_hz) selected = -1;
+    if (selected >= 2) selected = 1;
+    gtk_combo_box_text_remove_all(combo);
+    gtk_combo_box_text_append_text(combo, "Windowed");
+    gtk_combo_box_text_append_text(combo, "Borderless desktop");
+    ui.exclusive.clear();
+    const int index = gtk_combo_box_get_active(GTK_COMBO_BOX(ui.display)) - 1;
+    if (index >= -1 && !ui.displays.empty()) {
+        for (const auto& mode : ui.displays.at(std::max(0, index)).modes) {
+            if (mode.refresh_hz <= 0 || mode.width < 320 || mode.height < 200 ||
+                mode.width > 16384 || mode.height > 16384) continue;
+            const auto label = std::to_string(mode.width) + " × " + std::to_string(mode.height)
+                + " at " + std::to_string(mode.refresh_hz) + " Hz";
+            gtk_combo_box_text_append_text(combo, label.c_str());
+            if (initial && ui.settings.fullscreen && mode == pusu::DisplayMode{
+                    ui.settings.width, ui.settings.height, ui.settings.refresh_hz})
+                selected = static_cast<int>(ui.exclusive.size()) + 2;
+            ui.exclusive.push_back(mode);
+        }
+    }
+    gtk_combo_box_set_active(GTK_COMBO_BOX(combo), selected);
+    select_mode(ui);
+}
+
 void persist(Launcher& ui, bool play) {
+    if (ui.querying || ui.update_busy) return;
     try {
         auto settings = collect(ui);
         if (!fs::is_directory(ui.data)) throw std::runtime_error("Game data directory does not exist: " + ui.data.string());
@@ -387,6 +595,7 @@ void discover_complete(GObject*, GAsyncResult* result, gpointer data) {
     auto& ui = *static_cast<Launcher*>(data);
     ui.querying = false;
     GError* error = nullptr;
+    gtk_widget_set_sensitive(ui.check_update, !ui.update_busy);
     std::unique_ptr<std::vector<Backend>> backends(static_cast<std::vector<Backend>*>(g_task_propagate_pointer(G_TASK(result), &error)));
     if (!backends) {
         gtk_label_set_text(GTK_LABEL(ui.status), error->message);
@@ -395,6 +604,8 @@ void discover_complete(GObject*, GAsyncResult* result, gpointer data) {
         return;
     }
     ui.backends = std::move(*backends);
+    for (auto* button : {ui.original, ui.enhanced, ui.traced})
+        gtk_widget_set_sensitive(button, preset_backend(ui, button) != nullptr);
     for (const auto& backend : ui.backends) {
         const auto label = backend.name + (backend.available ? "" : " — unavailable on this hardware");
         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.renderer), backend.name.c_str(), label.c_str());
@@ -405,13 +616,107 @@ void discover_complete(GObject*, GAsyncResult* result, gpointer data) {
     gtk_widget_grab_focus(ui.renderer);
 }
 
+struct UpdateJob {
+    Launcher* ui;
+    std::optional<pusu::Release> release;
+    fs::path destination, data, settings;
+};
+
+void update_worker(GTask* task, gpointer, gpointer value, GCancellable*) {
+    auto& job = *static_cast<UpdateJob*>(value);
+    try {
+        if (job.release) {
+            pusu::apply_release_and_restart(*job.release, job.destination, job.data, job.settings,
+                [ui = job.ui](double fraction, std::string_view message) {
+                    std::lock_guard lock(ui->update_mutex);
+                    ui->update_fraction = std::clamp(fraction, 0.0, 1.0);
+                    ui->update_message = message;
+                });
+        } else {
+            auto release = std::make_unique<pusu::Release>(pusu::latest_release());
+            g_task_return_pointer(task, release.release(), [](gpointer pointer) { delete static_cast<pusu::Release*>(pointer); });
+        }
+    } catch (const std::exception& error) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", error.what());
+    } catch (...) {
+        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Unknown GitHub update failure");
+    }
+}
+
+void update_complete(GObject*, GAsyncResult* result, gpointer value) {
+    auto& ui = *static_cast<Launcher*>(value);
+    GError* error = nullptr;
+    std::unique_ptr<pusu::Release> release(static_cast<pusu::Release*>(g_task_propagate_pointer(G_TASK(result), &error)));
+    ui.update_busy = false;
+    gtk_widget_set_sensitive(ui.grid, !ui.querying);
+    gtk_widget_set_sensitive(ui.check_update, !ui.querying);
+    update_backend(ui);
+    if (error) {
+        gtk_label_set_text(GTK_LABEL(ui.update_status), error->message);
+        show_error(ui, error->message);
+        g_error_free(error);
+    } else if (release) {
+        ui.release = std::move(*release);
+        const auto message = ui.release->version > pusu::current_release_version()
+            ? "Stable " + ui.release->tag + " is available. Download/install replaces only the owned runtime and restarts this launcher."
+            : "Installed v" PUSU_VERSION "-linux is current or newer than the latest stable release (" + ui.release->tag + ").";
+        gtk_label_set_text(GTK_LABEL(ui.update_status), message.c_str());
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(ui.update_progress), 0);
+    }
+    gtk_widget_set_sensitive(ui.install_update, ui.release && ui.release->version > pusu::current_release_version());
+}
+
+void start_update(Launcher& ui, bool install) {
+    if (ui.querying || ui.update_busy || (install && (!ui.release || ui.release->version <= pusu::current_release_version()))) return;
+    try {
+        auto job = std::make_unique<UpdateJob>();
+        job->ui = &ui;
+        if (install) job->release = ui.release;
+        job->destination = pusu::executable_directory().parent_path();
+        job->data = ui.data;
+        job->settings = ui.settings_path;
+        ui.update_busy = true;
+        if (install) {
+            auto* dialog = gtk_message_dialog_new(GTK_WINDOW(ui.window), GTK_DIALOG_MODAL,
+                GTK_MESSAGE_QUESTION, GTK_BUTTONS_OK_CANCEL,
+                "Download and install %s from GitHub?\nClose all Pusu game instances first. Assets, saved games, settings and shortcuts are retained. This launcher restarts after installation; unsaved control edits are not saved.",
+                ui.release->tag.c_str());
+            const auto response = gtk_dialog_run(GTK_DIALOG(dialog));
+            gtk_widget_destroy(dialog);
+            if (response != GTK_RESPONSE_OK) { ui.update_busy = false; return; }
+        } else ui.release.reset();
+        for (auto* widget : {ui.grid, ui.save, ui.play, ui.check_update, ui.install_update})
+            gtk_widget_set_sensitive(widget, FALSE);
+        {
+            std::lock_guard lock(ui.update_mutex);
+            ui.update_fraction = 0;
+            ui.update_message = install ? "Preparing stable GitHub update…" : "Checking the latest stable GitHub release…";
+            gtk_label_set_text(GTK_LABEL(ui.update_status), ui.update_message.c_str());
+        }
+        auto* task = g_task_new(nullptr, nullptr, update_complete, &ui);
+        g_task_set_task_data(task, job.release(), [](gpointer pointer) { delete static_cast<UpdateJob*>(pointer); });
+        g_task_run_in_thread(task, update_worker);
+        g_object_unref(task);
+    } catch (const std::exception& error) {
+        ui.update_busy = false;
+        gtk_widget_set_sensitive(ui.grid, !ui.querying);
+        gtk_widget_set_sensitive(ui.check_update, !ui.querying);
+        gtk_widget_set_sensitive(ui.install_update, ui.release && ui.release->version > pusu::current_release_version());
+        update_backend(ui);
+        show_error(ui, error.what());
+    }
+}
+
 int graphical_launcher(Launcher& ui) {
     const auto schemas = pusu::executable_directory() / "../share/glib-2.0/schemas";
     if (fs::is_directory(schemas)) g_setenv("GSETTINGS_SCHEMA_DIR", schemas.c_str(), TRUE);
     const auto thai_dictdir = pusu::executable_directory() / "../share/libthai";
     if (fs::is_regular_file(thai_dictdir / "thbrk.tri")) g_setenv("LIBTHAI_DICTDIR", thai_dictdir.c_str(), TRUE);
+    ui.displays = pusu::display_catalog();
     if (!gtk_init_check(nullptr, nullptr)) throw std::runtime_error("Cannot open a graphical display for the Pusu settings launcher.");
     ui.settings = pusu::read_settings(ui.settings_path);
+    ui.pending_msaa = ui.settings.msaa;
+    ui.pending_anisotropy = ui.settings.anisotropy;
     ui.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(ui.window), "Pusu — Native Game Settings");
     gtk_window_set_default_size(GTK_WINDOW(ui.window), 700, 820);
@@ -437,7 +742,8 @@ int graphical_launcher(Launcher& ui) {
     attach(ui, 0, "_Renderer:", ui.renderer, "Only native game backends reported by pusu-game are listed. Hardware errors are reported without fallback.");
     ui.width = number(ui, 1, "Window _width:", 320, 16384, 1, 0, ui.settings.width, "Rendering width in pixels; does not change the desktop display mode.");
     ui.height = number(ui, 2, "Window _height:", 200, 16384, 1, 0, ui.settings.height, "Rendering height in pixels.");
-    ui.fullscreen = toggle(ui, 3, "_Fullscreen:", ui.settings.fullscreen, "Use the game's fullscreen window.");
+    ui.mode = gtk_combo_box_text_new();
+    attach(ui, 3, "Window _mode:", ui.mode, "A refresh rate requests an exclusive fullscreen mode where supported.");
     ui.vsync = toggle(ui, 4, "_Vertical sync:", ui.settings.vsync, "Synchronize presentation if the selected native renderer supports it.");
     ui.fov = number(ui, 5, "Reference field of vie_w:", 45, 130, 1, 1, ui.settings.reference_fov, "Horizontal degrees at 4:3. Widescreen expands horizontally while retaining the vertical field of view.");
     ui.sensitivity = number(ui, 6, "Mouse _sensitivity:", -100, 100, .01, 9, ui.settings.mouse_sensitivity, "Original sensitivity slider units: -100..100, neutral 0; fractional values are shown and editable. This is not an angle coefficient. The original controller applies the sensitivity mapping once.");
@@ -462,12 +768,97 @@ int graphical_launcher(Launcher& ui) {
     ui.master = number(ui, 23, "Master v_olume:", 0, 1, .01, 2, ui.settings.master_volume, "Overall native audio volume, 0 silent to 1 full volume.");
     ui.sfx = number(ui, 24, "Sound _effects volume:", 0, 1, .01, 2, ui.settings.sfx_volume, "Sound effects and dialogue volume, 0 to 1.");
     ui.music = number(ui, 25, "M_usic volume:", 0, 1, .01, 2, ui.settings.music_volume, "Music volume, 0 to 1.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 14);
+    ui.ray_ao = toggle(ui, 14, "Ray-traced ambient occlusion", ui.settings.ray_ao,
+        "Use Vulkan ray queries to shade nearby occluded surfaces. Independent of the enhanced directional light.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 15);
+    ui.ray_gi = toggle(ui, 15, "Ray-traced indirect diffuse lighting", ui.settings.ray_gi,
+        "Gather one bounce of nearby surface color from game materials and baked lighting.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 16);
+    ui.ray_contacts = toggle(ui, 16, "Ray-traced contact shadows", ui.settings.ray_contacts,
+        "Cast short shadows beneath animated models on nearby floors.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 17);
+    ui.ray_area_lights = toggle(ui, 17, "Ray-traced area lights", ui.settings.ray_area_lights,
+        "Add light from visible authored emissive windows with distance falloff and occlusion.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 18);
+    ui.ray_ao_filter = toggle(ui, 18, "Filter ray-traced ambient occlusion", ui.settings.ray_ao_filter,
+        "Stabilize occlusion on static surfaces using previous frames. Requires ray-traced ambient occlusion.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 16);
+    ui.ray_gi_second_bounce = toggle(ui, 16, "Second diffuse bounce", ui.settings.ray_gi_second_bounce,
+        "Trace an additional ray at diffuse hits. Requires indirect diffuse lighting and increases GPU cost.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 20);
+    ui.ray_gi_filter = toggle(ui, 20, "Filter indirect diffuse lighting", ui.settings.ray_gi_filter,
+        "Accumulate diffuse lighting on static surfaces. Requires indirect diffuse lighting and filtered ambient occlusion.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 7);
+    ui.render_scale = number(ui, 7, "Vulkan render scale (%):", 50, 100, 1, 0, ui.settings.render_scale,
+        "Render the 3D scene at 50–100% of each display dimension. Menus and HUD stay at full resolution.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 8);
+    ui.temporal_upscale = toggle(ui, 8, "Temporal upscaling", ui.settings.temporal_upscale,
+        "Use recent static surfaces during camera motion below 100% Vulkan render scale. Increases GPU memory use.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 9);
+    ui.fsr_upscale = toggle(ui, 9, "FSR upscaling", ui.settings.fsr_upscale,
+        "Vulkan only. Use Native AA at 100% or upscale from 50–99%. Turn off MSAA and temporal upscaling first.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 10);
+    ui.fsr_frame_generation = toggle(ui, 10, "FSR frame generation", ui.settings.fsr_frame_generation,
+        "Generate intermediate frames. Requires FSR upscaling or Native AA. Simulation rate stays unchanged.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 1);
+    ui.display = gtk_combo_box_text_new();
+    attach(ui, 1, "_Display:", ui.display, "Automatic uses the default display. Refresh options depend on the display driver.");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.display), "Automatic");
+    for (std::size_t i = 0; i < ui.displays.size(); ++i) {
+        const auto& info = ui.displays[i];
+        const auto label = std::to_string(i + 1) + ". " + info.name + " (" +
+            std::to_string(info.width) + " × " + std::to_string(info.height) + ")";
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.display), label.c_str());
+    }
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.display), ui.settings.display_index + 1);
+    display_modes(ui, true);
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 8);
+    ui.gamepad = toggle(ui, 8, "_Gamepad:", ui.settings.gamepad, "Enable the first mapped controller during gameplay.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 0);
+    auto* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    attach(ui, 0, "Graphics presets", presets, "Apply a starting point, adjust individual controls, then Save or Play.");
+    auto preset = [&](const char* title, const char* help) {
+        auto* button = gtk_button_new_with_mnemonic(title);
+        gtk_widget_set_tooltip_text(button, help);
+        gtk_box_pack_start(GTK_BOX(presets), button, TRUE, TRUE, 0);
+        g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton* source, gpointer data) {
+            apply_preset(*static_cast<Launcher*>(data), GTK_WIDGET(source));
+        }), &ui);
+        return button;
+    };
+    ui.original = preset("_1 Original", "Prefer OpenGL. Use native resolution without added effects or filtering enhancements.");
+    ui.enhanced = preset("_2 Enhanced", "Prefer Vulkan raster with supported filtering, MSAA, bloom and tone mapping.");
+    ui.traced = preset("_3 Ray-Traced", "Requires Vulkan ray queries. Enable supported ray effects without adding a directional light.");
+    ui.restore = preset("_0 Restore saved", "Restore the last saved preset controls. Leave display, input and audio edits unchanged.");
     gtk_widget_set_sensitive(ui.grid, FALSE);
     ui.status = gtk_label_new("Querying native renderers and actual hardware capabilities…");
     gtk_label_set_line_wrap(GTK_LABEL(ui.status), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(ui.status), 80);
     gtk_label_set_selectable(GTK_LABEL(ui.status), TRUE);
     gtk_box_pack_start(GTK_BOX(box), ui.status, FALSE, FALSE, 0);
+    ui.update_status = gtk_label_new("Installed v" PUSU_VERSION "-linux. Updates are checked manually against the public GitHub stable release.");
+    gtk_label_set_line_wrap(GTK_LABEL(ui.update_status), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(ui.update_status), TRUE);
+    gtk_box_pack_start(GTK_BOX(box), ui.update_status, FALSE, FALSE, 0);
+    ui.update_progress = gtk_progress_bar_new();
+    atk_object_set_name(gtk_widget_get_accessible(ui.update_progress), "GitHub update progress");
+    gtk_box_pack_start(GTK_BOX(box), ui.update_progress, FALSE, FALSE, 0);
+    auto* update_buttons = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_button_box_set_layout(GTK_BUTTON_BOX(update_buttons), GTK_BUTTONBOX_START);
+    ui.check_update = gtk_button_new_with_mnemonic("_Check for updates");
+    ui.install_update = gtk_button_new_with_mnemonic("_Download and install update");
+    gtk_widget_set_sensitive(ui.check_update, FALSE);
+    gtk_widget_set_sensitive(ui.install_update, FALSE);
+    gtk_container_add(GTK_CONTAINER(update_buttons), ui.check_update);
+    gtk_container_add(GTK_CONTAINER(update_buttons), ui.install_update);
+    gtk_box_pack_start(GTK_BOX(box), update_buttons, FALSE, FALSE, 0);
+    g_signal_connect(ui.check_update, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) {
+        start_update(*static_cast<Launcher*>(value), false);
+    }), &ui);
+    g_signal_connect(ui.install_update, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) {
+        start_update(*static_cast<Launcher*>(value), true);
+    }), &ui);
     auto* buttons = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_button_box_set_layout(GTK_BUTTON_BOX(buttons), GTK_BUTTONBOX_END);
     ui.save = gtk_button_new_with_mnemonic("_Save settings");
@@ -479,22 +870,33 @@ int graphical_launcher(Launcher& ui) {
     gtk_container_add(GTK_CONTAINER(buttons), ui.save);
     gtk_container_add(GTK_CONTAINER(buttons), ui.play);
     gtk_box_pack_end(GTK_BOX(box), buttons, FALSE, FALSE, 0);
+    g_signal_connect(ui.display, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) {
+        auto& state = *static_cast<Launcher*>(value);
+        display_modes(state, false);
+        update_backend(state);
+    }), &ui);
+    g_signal_connect(ui.mode, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) {
+        auto& state = *static_cast<Launcher*>(value);
+        select_mode(state);
+        update_backend(state);
+    }), &ui);
     g_signal_connect(ui.renderer, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) { update_backend(*static_cast<Launcher*>(value)); }), &ui);
-    for (auto* widget : {ui.ray, ui.ray_shadows, ui.ray_reflections, ui.hdr, ui.light, ui.vsync, ui.bloom})
+    for (auto* widget : {ui.ray, ui.fsr_upscale, ui.fsr_frame_generation, ui.temporal_upscale, ui.ray_shadows, ui.ray_reflections, ui.ray_ao, ui.ray_gi, ui.ray_gi_second_bounce, ui.ray_gi_filter, ui.ray_contacts, ui.ray_area_lights, ui.ray_ao_filter, ui.hdr, ui.light, ui.vsync, ui.bloom})
         g_signal_connect(widget, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer value) {
             update_backend(*static_cast<Launcher*>(value));
         }), &ui);
-    g_signal_connect(ui.gamma, "value-changed", G_CALLBACK(+[](GtkSpinButton*, gpointer value) {
+    for (auto* spin : {ui.gamma, ui.render_scale})
+        g_signal_connect(spin, "value-changed", G_CALLBACK(+[](GtkSpinButton*, gpointer value) {
         update_backend(*static_cast<Launcher*>(value));
     }), &ui);
     for (auto* widget : {ui.msaa, ui.anisotropy})
         g_signal_connect(widget, "changed", G_CALLBACK(+[](GtkComboBox* combo, gpointer value) {
             auto& state = *static_cast<Launcher*>(value);
-            if (state.updating) return;
+            if (state.updating || state.update_busy) return;
             if (const char* id = gtk_combo_box_get_active_id(combo)) {
                 const int sample = std::stoi(id);
-                if (GTK_WIDGET(combo) == state.msaa) state.settings.msaa = sample;
-                else state.settings.anisotropy = sample;
+                if (GTK_WIDGET(combo) == state.msaa) state.pending_msaa = sample;
+                else state.pending_anisotropy = sample;
             }
             update_backend(state);
         }), &ui);
@@ -502,8 +904,8 @@ int graphical_launcher(Launcher& ui) {
     g_signal_connect(ui.play, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) { persist(*static_cast<Launcher*>(value), true); }), &ui);
     g_signal_connect(ui.window, "delete-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer value) -> gboolean {
         auto& state = *static_cast<Launcher*>(value);
-        if (state.querying) {
-            show_error(state, "Native hardware discovery is still running. Wait for it to finish before closing.");
+        if (state.querying || state.update_busy) {
+            show_error(state, "Native discovery or a GitHub update is still running. Wait for it to finish before closing.");
             return TRUE;
         }
         return FALSE;
@@ -513,12 +915,23 @@ int graphical_launcher(Launcher& ui) {
         return FALSE;
     }), nullptr);
     g_signal_connect(ui.window, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) { gtk_main_quit(); }), nullptr);
+    guint update_timer = g_timeout_add(100, +[](gpointer value) -> gboolean {
+        auto& state = *static_cast<Launcher*>(value);
+        if (state.update_busy) {
+            std::lock_guard lock(state.update_mutex);
+            if (state.update_fraction == 0) gtk_progress_bar_pulse(GTK_PROGRESS_BAR(state.update_progress));
+            else gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state.update_progress), state.update_fraction);
+            gtk_label_set_text(GTK_LABEL(state.update_status), state.update_message.c_str());
+        }
+        return G_SOURCE_CONTINUE;
+    }, &ui);
     gtk_widget_show_all(ui.window);
     auto* task = g_task_new(nullptr, nullptr, discover_complete, &ui);
     g_task_set_task_data(task, &ui, nullptr);
     g_task_run_in_thread(task, discover_worker);
     g_object_unref(task);
     gtk_main();
+    g_source_remove(update_timer);
     return 0;
 }
 } // namespace
@@ -530,7 +943,18 @@ int main(int argc, char** argv) {
         for (int i = 1; i < argc; ++i) {
             const std::string argument = argv[i];
             if (argument == "--help") {
-                std::cout << "pusu-launcher [--data DIR] [--settings FILE]\nNative GTK3 settings launcher; discovers actual backends from the sibling pusu-game.\n";
+                std::cout << "pusu-launcher [--data DIR] [--settings FILE]\npusu-launcher --version | --check-updates\nNative GTK3 settings launcher; discovers actual backends from the sibling pusu-game.\n";
+                return 0;
+            }
+            if (argument == "--version") {
+                std::cout << "pusu-launcher " PUSU_VERSION "\n";
+                return 0;
+            }
+            if (argument == "--check-updates") {
+                const auto release = pusu::latest_release();
+                std::cout << "Installed v" PUSU_VERSION "-linux; latest " << release.tag << '\n'
+                    << (release.version > pusu::current_release_version() ? "Update available" : "No newer stable update") << '\n'
+                    << release.url << '\n' << release.size << " bytes SHA256 " << release.sha256 << '\n';
                 return 0;
             }
             if (argument != "--data" && argument != "--settings") throw std::runtime_error("Unknown launcher argument: " + argument);

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "renderer_vulkan.hpp"
+#include "fsr_vk.hpp"
+#include <chrono>
+#include "renderer_vulkan_cache.hpp"
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
 #include <vulkan/vulkan.h>
@@ -28,6 +31,8 @@ struct Target {
 };
 struct UploadBlock { Buffer buffer;VkDeviceSize used{}; };
 struct FrameSlot {
+    VkQueryPool timestamps{};
+    bool timed{};
     VkFence fence{};VkSemaphore acquired{};
     VkCommandPool pool{};VkCommandBuffer command{};
     VkDescriptorPool descriptors{};
@@ -80,16 +85,36 @@ struct alignas(16) GpuRayInstance {
 struct alignas(16) GpuCoverage {
     std::array<std::uint32_t,4> passes{}; // first coverage-pass table index/count, MaterialCull, classification
 };
+struct alignas(16) GpuAreaLight {
+    std::array<float,4> center_area{},normal{},color{};
+};
+// Five visible emissive windows in the largest retail set.
+using AreaLights=std::array<GpuAreaLight,8>;
 struct alignas(16) GpuFrame {
     Matrix view{render_identity},view_projection{render_identity};
     std::array<float,4> camera_time{},fog_color{},fog_parameters{}; // fog start/end/density/mode
     std::array<float,4> light_direction{},light_color{}; // direction.xyz/ray extent; RGB/strength
     std::array<float,4> quality{}; // gamma, exposure EV, bloom strength, scale-aware ray epsilon
-    std::array<std::uint32_t,4> flags{}; // HDR, ray shadows, ray reflections, enhanced-light enabled
+    std::array<std::uint32_t,4> flags{}; // HDR, visibility mask, reflections, enhanced light
+    AreaLights area_lights{};
+    Matrix ao_previous_projection{render_identity};
+    std::array<std::uint32_t,4> ao{}; // image index, history valid, phase, reserved
 };
 struct DrawPush { std::uint32_t instance{},pass{},flags{},history_layer{}; };
+struct FsrInputPush {
+    DrawPush draw{};
+    Matrix previous_projection{};
+    std::array<float,2> clip_jitter{};
+    VkDeviceAddress previous_positions{};
+};
+static_assert(sizeof(FsrInputPush)==96&&offsetof(FsrInputPush,previous_positions)==88);
+struct FsrPose {
+    std::uint32_t geometry{};
+    std::uint64_t topology{};
+    std::vector<Vec3> positions;
+};
 static_assert(sizeof(GpuPass)==144&&sizeof(GpuInstance)==160&&sizeof(GpuTriangle)==32&&
-              sizeof(GpuGeometry)==32&&sizeof(GpuRayInstance)==16&&sizeof(GpuCoverage)==16&&sizeof(GpuFrame)==240&&sizeof(DrawPush)==16);
+              sizeof(GpuGeometry)==32&&sizeof(GpuRayInstance)==16&&sizeof(GpuCoverage)==16&&sizeof(GpuAreaLight)==48&&sizeof(GpuFrame)==704&&sizeof(DrawPush)==16);
 struct GeometryIdentity {
     std::uint64_t generation{},object{},geometry_generation{},pose_revision{};
     std::uint32_t part{},surface{invalid_id};bool transient{};
@@ -115,7 +140,7 @@ struct PassMaterial {
     std::vector<MaterialDeform> deforms;
     MaterialCull cull{MaterialCull::back};MaterialLightGrid lightgrid{MaterialLightGrid::off};
     MaterialSort sort{MaterialSort::opaque};MaterialSky sky{MaterialSky::none};
-    float polygon_offset{};bool mipmaps{},picmip{},compression{},fog{};
+    float polygon_offset{},surface_light{};bool mipmaps{},picmip{},compression{},fog{};
     std::string name;std::uint64_t signature{},prepared_revision{};
 };
 struct PreparedInstance {
@@ -148,13 +173,19 @@ struct PipelineKey {
     VkRenderPass render_pass{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     Primitive primitive{Primitive::triangles};MaterialCull cull{MaterialCull::back};
     MaterialBlendFactor source{MaterialBlendFactor::one},destination{MaterialBlendFactor::zero};
-    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{};
+    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{};
     float polygon_offset{};
     bool operator==(const PipelineKey&) const=default;
 };
 struct PipelineRecord { PipelineKey key;VkPipeline pipeline{}; };
+// Persistent AS ranges belong to one fence-retired slot, not its resettable uploads.
+struct AccelerationArena {
+    std::vector<UploadBlock> blocks;
+    std::vector<BufferRange> available;
+};
 struct Acceleration {
-    VkAccelerationStructureKHR handle{};Buffer storage,indices;
+    VkDeviceSize scratch_offset{};
+    VkAccelerationStructureKHR handle{};BufferRange storage,indices;
     BufferRange vertex_range;VkDeviceAddress address{};std::vector<std::uint32_t> admitted_to_original,candidate_map,candidate_indices;
     std::uint64_t topology_signature{},pose_revision{},last_submission{},vertex_signature{};
     Bounds admitted_bounds{};Matrix admission_model{render_identity};
@@ -171,6 +202,7 @@ struct History {
     std::uint32_t side{},write{},warmup{},order{},tick{};std::uint64_t effect_serial{};
 };
 struct ShaderModules {
+    VkShaderModule fsr_inputs_vertex{},fsr_inputs_fragment{};
     VkShaderModule material_vertex{},material_fragment{},material_ray_fragment{},fullscreen_vertex{},post_fragment{},history_fragment{};
 };
 } // namespace pusu::vk_detail
@@ -181,6 +213,7 @@ struct VulkanRenderer::State {
     SDL_Window* window{};AssetStore& assets;MaterialLibrary& materials;Settings settings;
     OriginalGraphicsOptions original;VulkanCapabilities capabilities;
     VkInstance instance{};VkSurfaceKHR surface{};VkPhysicalDevice physical{};VkDevice device{};
+    vk_detail::PipelineCache pipeline_cache;
     VkPhysicalDeviceProperties properties{};VkPhysicalDeviceMemoryProperties memory_properties{};
     VkPhysicalDeviceAccelerationStructurePropertiesKHR acceleration_properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
     std::uint32_t graphics_family{},present_family{};VkQueue graphics_queue{},present_queue{};
@@ -189,16 +222,59 @@ struct VulkanRenderer::State {
     VkExtent2D extent{},requested_extent{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     std::vector<vk_detail::SwapImage> swap_images;
     std::array<vk_detail::FrameSlot,2> frames;
+    std::uint64_t timestamp_mask{};
+    bool timing{};
+    std::vector<double> gpu_times;
     VkCommandPool immediate_pool{};VkCommandBuffer immediate_command{};VkFence immediate_fence{};
     bool immediate_recording{};
     std::uint32_t frame_index{},image_index{};std::uint64_t submission_serial{},completed_serial{};
     bool recreate_pending{},acquired{},frame_rendered{},presented{},resources_dirty{},rt_supported{},rt_enabled{},preparing_level{};
     std::uint32_t window_service_tick{};
     vk_detail::CaptureMode capture_mode{vk_detail::CaptureMode::ordinary};
-    vk_detail::Target scene_target,output_target,blur_targets[2],cube_target;
+    vk_detail::Target scene_target,composition_target,output_target,blur_targets[2],cube_target;
+    std::unique_ptr<Fsr3Upscaler> fsr;
+    vk_detail::Image fsr_output,fsr_interpolated;
+    vk_detail::Target fsr_hudless,fsr_generated_target;
+    std::array<float,2> fsr_offset{};
+    bool fsr_reset{},fsr_valid{},generated_pending{};
+    std::uint64_t fsr_index{},fsr_generation{};
+    float fsr_frame_ms{},fsr_fov{},fsr_period_ms{};
+    std::chrono::steady_clock::time_point fsr_clock{};
+    FrameCounts frame_counts{};
+    void prepare_fsr(const RenderScene&);
+    void record_fsr(VkCommandBuffer);
+    void record_interpolation(VkCommandBuffer,std::span<const InterfaceQuad>);
+    bool present_one();
     vk_detail::Target* active_target{};
+    vk_detail::Target fsr_inputs_target;
+    vk_detail::Image fsr_reactive;
+    bool fsr_active{};
+    struct FsrMotion {
+        Matrix projection{},previous_projection{};
+        std::uint64_t serial{},generation{};
+        std::unordered_map<std::uint64_t,vk_detail::FsrPose> previous,current;
+        std::vector<VkDeviceAddress> positions;
+        std::array<float,2> clip_jitter{};
+    } fsr_motion;
+    void create_fsr_inputs(VkExtent2D world);
+    void destroy_fsr_inputs() noexcept;
+    void prepare_fsr_inputs(std::array<float,2> jitter,bool reset);
+    void record_fsr_inputs(VkCommandBuffer,const RenderScene&);
+    void commit_fsr_inputs();
     vk_detail::History history;
-    VkRenderPass output_render_pass{};VkSampler post_sampler{},history_sampler{};
+    struct AoHistory {
+        vk_detail::Target targets[2];
+        RenderCamera camera;
+        Matrix projection{render_identity};
+        std::uint32_t write{},phase{},tick{};
+        bool valid{};
+    } ao_history;
+    vk_detail::Target previous_scene;
+    bool store_scene{},previous_scene_valid{};
+    void record_scene_history(VkCommandBuffer);
+    bool camera_continuous() const;
+    bool receiver_history_valid() const { return ao_history.valid&&camera_continuous(); }
+    VkRenderPass output_render_pass{};VkSampler post_sampler{},history_sampler{},guide_sampler{};
     VkPipelineLayout material_layout{},post_layout{};
     VkDescriptorSetLayout material_descriptors{},post_descriptors{};
     vk_detail::ShaderModules shaders;
@@ -219,6 +295,7 @@ struct VulkanRenderer::State {
     std::vector<vk_detail::PassMaterial> pass_materials;
     std::vector<vk_detail::Coverage> material_coverage;
     std::vector<vk_detail::DrawGeometry> geometry;
+    std::vector<std::uint32_t> dynamic_geometry_ids;
     std::vector<RenderVertex> world_vertices;vk_detail::Buffer world_vertex_buffer;
     vk_detail::Buffer world_index_buffer,patch_index_buffer;
     vk_detail::Buffer interface_index_buffer,particle_triangle_index_buffer;
@@ -244,12 +321,14 @@ struct VulkanRenderer::State {
     std::vector<vk_detail::GpuCoverage> gpu_coverage;
     std::vector<std::uint32_t> coverage_passes;
     vk_detail::GpuFrame gpu_frame;
+    vk_detail::AreaLights area_lights{};
     vk_detail::BufferRange frame_range,passes_range,instances_range,geometry_range,triangles_range,coverage_range,coverage_passes_range,ray_instances_range,primitive_map_range;
     VkDescriptorSet active_material_set{};
     std::array<std::vector<vk_detail::Acceleration>,2> blas;
     std::array<vk_detail::Acceleration,2> tlas;
     std::array<vk_detail::Buffer,2> tlas_instances;
     std::array<vk_detail::Buffer,2> acceleration_scratch;
+    std::array<vk_detail::AccelerationArena,2> acceleration_storage,acceleration_indices;
     std::array<std::vector<VkAccelerationStructureInstanceKHR>,2> ray_build_instances;
     vk_detail::RayCoverageStats ray_coverage;
     PFN_vkCreateAccelerationStructureKHR create_acceleration{};
@@ -265,7 +344,7 @@ struct VulkanRenderer::State {
     void recreate_swapchain();void destroy_swapchain() noexcept;
     void validate_settings(const Settings&) const;
     void resize(int,int);void apply_settings(const Settings&);void apply_original_options(const OriginalGraphicsOptions&);
-    bool begin_frame();void submit_frame();bool present();void wait_idle();
+    bool begin_frame(bool continuation=false);void submit_frame();bool present();void wait_idle();
     void retire_frame(vk_detail::FrameSlot&);
     void service_window();
     VkCommandBuffer begin_commands();void finish_commands(VkCommandBuffer,bool wait);
@@ -278,7 +357,7 @@ struct VulkanRenderer::State {
                                  std::uint32_t layers=1,std::uint32_t mip_levels=1,bool cube=false);
     void destroy_image(vk_detail::Image&) noexcept;
     void transition_image(VkCommandBuffer,vk_detail::Image&,VkImageLayout,VkPipelineStageFlags,VkAccessFlags,VkPipelineStageFlags,VkAccessFlags);
-    void readback(std::span<std::uint8_t>,std::size_t row_pitch);
+    void readback(std::span<std::uint8_t>,std::size_t row_pitch,bool ao=false,bool generated=false);
     void render(const RenderScene&,std::span<const InterfaceQuad>);void render_loading(std::span<const InterfaceQuad>);
 
     // Raster owner: source admission and owned final geometry/material tables for every submitted view.
@@ -287,11 +366,13 @@ struct VulkanRenderer::State {
     void prepare_resources(const RenderScene&,std::span<const InterfaceQuad>);
     void prepare_interface_resources(std::span<const InterfaceQuad>);
     void prepare_level_resources(const Level&,std::uint64_t,LevelProgress,void*);
+    void mark_world_visibility();
     void prepare_frame_geometry(const RenderScene&);
     void prepare_frame_tables();
     void record_world_entities(VkCommandBuffer,const RenderScene&,vk_detail::CaptureMode);
     void record_interface(VkCommandBuffer,std::span<const InterfaceQuad>,bool capture_only=false);
     void upload_material_tables(VkCommandBuffer);
+    void bind_material_tables(VkImageView ao);
     std::uint32_t admit_material(const Material&);
     std::uint32_t admit_image(const MaterialTexture&,const Material&);
     std::uint32_t admit_texture(std::string_view,bool picmip,bool compression,bool font=false);
@@ -305,7 +386,7 @@ struct VulkanRenderer::State {
     void create_targets(VkExtent2D,VkSampleCountFlagBits);void destroy_targets() noexcept;
     void begin_target(VkCommandBuffer,vk_detail::Target&,std::array<float,4> clear,bool clear_depth=true);
     void end_target(VkCommandBuffer,vk_detail::Target&);
-    void record_post(VkCommandBuffer);void record_output_to_swapchain(VkCommandBuffer);
+    void record_post(VkCommandBuffer,std::span<const InterfaceQuad>);void record_output_to_swapchain(VkCommandBuffer);
     void prepare_cube_resources(const RenderScene&,std::string_view bsp_path);
     void reset_history();void record_history_consume(VkCommandBuffer,const RenderScene&);
     void record_history_after_present(const RenderScene&,std::span<const InterfaceQuad>);

@@ -2,10 +2,24 @@
 *
 !/.gitignore
 !/README.md
-!/LICENSE
-!/CMakeLists.txt
 !/docs/
 !/docs/DEVELOPMENT.md
+!/docs/FSR.md
+!/docs/FSR_INPUTS.md
+!/docs/FSR_SDK.md
+!/LICENSE
+!/CMakeLists.txt
+!/tools/
+!/tools/fsr_shaders.py
+!/third_party/
+!/third_party/fidelityfx/
+!/third_party/fidelityfx/**/
+!/third_party/fidelityfx/**/*.h
+!/third_party/fidelityfx/**/*.hlsl
+!/third_party/fidelityfx/**/*.cpp
+!/third_party/fidelityfx/linux.hpp
+!/third_party/fidelityfx/LICENSE.txt
+!/third_party/fidelityfx/SOURCE.txt
 
 !/src/
 !/src/**/
@@ -18,12 +32,29 @@
 !/checks/
 !/checks/*.cpp
 !/checks/game_cli.py
+!/checks/game_replay.py
+!/checks/ray_ao.py
+!/checks/ao_filter.py
+!/checks/launcher_presets.py
+!/checks/ray_areas.py
+!/checks/vulkan_compare.py
+!/checks/vulkan_cache.py
+!/checks/render_matrix.py
+!/checks/render_scale.py
+!/checks/fsr.py
+!/checks/load_cancel.py
+!/checks/checkpoint_compare.py
+!/checks/baba_evi.py
 
 !/cmake/
 !/cmake/embed_spirv.cmake
+!/cmake/write_activity_marker.cmake
 
 !/packaging/
 !/packaging/build_appimage.py
+!/packaging/Dockerfile.ubuntu24
+!/packaging/check_ubuntu24.sh
+!/packaging/check_noble_closure.py
 !/packaging/license_bundle.py
 !/packaging/check_packaging.py
 !/packaging/pusu.desktop

@@ -60,7 +60,7 @@ build/bin/pusu-game --capabilities
 
 ## Build from source
 
-Install the dependencies listed in [Development](docs/DEVELOPMENT.md#build-requirements) (CMake 3.20+, Ninja, a C++20 compiler, GTK 3, SDL2, FFmpeg, GLEW, Vulkan, libarchive, json-c, libsquish, libmsi and libgcab, among others). Then:
+Install the dependencies listed in [Development](docs/DEVELOPMENT.md#build-requirements) (CMake 3.20+, Ninja, a C++20 compiler, GTK 3, SDL2, FFmpeg, GLEW, Vulkan, libarchive, libcurl 7.85+, json-c, libsquish, libmsi and libgcab, among others). Then:
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -71,6 +71,10 @@ build/bin/pusu-installer
 ```
 
 Set `PUSU_MSI_ROOT` to the prefix of your libmsi/libgcab development files. The programs are built in `build/bin/`. Details, extraction-only mode and AppImage packaging: [Development](docs/DEVELOPMENT.md).
+
+### Optional Vulkan upscaling
+
+Build with a SPIR-V capable Linux DXC and `-DPUSU_FSR3=ON` for [AMD FSR 3.1.6 and frame generation](docs/FSR.md). Select Vulkan, set MSAA to 0, turn off temporal upscaling and enable **FSR upscaling**. Try 67% render scale or 100% for Native AA. **FSR frame generation** is a separate setting. Both default off.
 
 ## Documentation
 

@@ -1,7 +1,9 @@
+#include "gamepad.hpp"
 #include "game.hpp"
 #include "interface.hpp"
 #include "media.hpp"
 #include "renderer.hpp"
+#include "renderer_shared.hpp"
 #include "renderer_vulkan.hpp"
 #include "resources.hpp"
 #include "settings.hpp"
@@ -13,6 +15,11 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <sys/stat.h>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -23,12 +30,16 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 
 namespace {
 struct Options {
     std::filesystem::path data{pusu::user_data_directory() / "data"};
     std::filesystem::path settings{pusu::user_settings_file()};
-    std::string renderer;
+    std::filesystem::path report;
+    std::string renderer, chapter;
     bool list{}, capabilities{}, help{};
 };
 Options options(int argc, char** argv) {
@@ -43,14 +54,32 @@ Options options(int argc, char** argv) {
         if (argument == "--data") result.data = value();
         else if (argument == "--settings") result.settings = value();
         else if (argument == "--renderer") result.renderer = value();
+        else if (argument == "--chapter") {
+            if (!result.chapter.empty()) throw std::runtime_error("Duplicate --chapter");
+            result.chapter = pusu::Game::chapter_level(value());
+        }
+        else if (argument == "--self-test") {
+            if (!result.report.empty()) throw std::runtime_error("Duplicate --self-test");
+            result.report = value();
+            if (result.report.empty()) throw std::runtime_error("Missing self-test report path");
+        }
         else if (argument == "--list-renderers") result.list = true;
         else if (argument == "--capabilities") result.capabilities = true;
         else if (argument == "--help" || argument == "-h") result.help = true;
         else throw std::runtime_error("Unknown argument: " + std::string(argument));
     }
-    if (int(result.list) + int(result.capabilities) + int(result.help) > 1)
-        throw std::runtime_error("Choose one of --list-renderers, --capabilities, or --help");
+    if (int(result.list) + int(result.capabilities) + int(result.help) +
+        int(!result.report.empty()) + int(!result.chapter.empty()) > 1)
+        throw std::runtime_error("Choose one of --list-renderers, --capabilities, --chapter, --self-test or --help");
     return result;
+}
+void isolate_chapter(const std::string& chapter) {
+    auto root = std::filesystem::absolute(std::filesystem::temp_directory_path() / "pusu-chapter-XXXXXX").string();
+    if (!::mkdtemp(root.data()) || ::setenv("XDG_DATA_HOME", root.c_str(), 1) ||
+        ::setenv("XDG_CONFIG_HOME", root.c_str(), 1) || ::setenv("XDG_CACHE_HOME", root.c_str(), 1))
+        throw std::runtime_error("Cannot isolate chapter profile");
+    std::cerr << "Diagnostic chapter " << chapter << " (excluded from campaign progress). Private profile: "
+              << root << '\n';
 }
 std::string json_string(std::string_view text) {
     constexpr char hex[] = "0123456789abcdef";
@@ -86,10 +115,17 @@ public:
             }
             Uint32 flags = (vulkan_?SDL_WINDOW_VULKAN:SDL_WINDOW_OPENGL) | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_RESIZABLE;
             flags |= hidden ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN;
-            if (settings.fullscreen && !hidden) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
-            window_ = SDL_CreateWindow("Pusu: Uyanış", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+            int position = SDL_WINDOWPOS_CENTERED;
+            if (!hidden && settings.display_index >= 0) {
+                if (settings.display_index >= SDL_GetNumVideoDisplays())
+                    throw std::runtime_error("Saved display unavailable. Select Automatic in the launcher.");
+                position = SDL_WINDOWPOS_CENTERED_DISPLAY(settings.display_index);
+            }
+            if (settings.fullscreen && !settings.refresh_hz && !hidden) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+            window_ = SDL_CreateWindow("Pusu: Uyanış", position, position,
                                       hidden ? 640 : settings.width, hidden ? 480 : settings.height, flags);
             if (!window_) throw std::runtime_error(std::string("SDL window: ") + SDL_GetError());
+            if (!hidden && settings.fullscreen && settings.refresh_hz) set_fullscreen(settings);
             if (!vulkan_) {
             context_ = SDL_GL_CreateContext(window_);
             if (!context_) throw std::runtime_error(std::string("OpenGL 3.3 context: ") + SDL_GetError());
@@ -113,11 +149,8 @@ public:
         else SDL_GL_GetDrawableSize(window_,&width,&height);
     }
     void apply(const pusu::Settings& settings) {
-        if (!applied_ || fullscreen_ != settings.fullscreen) {
-            if (SDL_SetWindowFullscreen(window_, settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) != 0)
-                throw std::runtime_error(std::string("Fullscreen window: ") + SDL_GetError());
-            fullscreen_ = settings.fullscreen;
-        }
+        if (fullscreen_ != settings.fullscreen || (settings.fullscreen && refresh_ != settings.refresh_hz))
+            set_fullscreen(settings);
         if (!settings.fullscreen && (!applied_ || width_ != settings.width || height_ != settings.height))
             SDL_SetWindowSize(window_, settings.width, settings.height);
         if (!vulkan_ && (!applied_ || vsync_ != settings.vsync)) {
@@ -132,7 +165,30 @@ private:
     SDL_Window* window_{};
     SDL_GLContext context_{};
     bool initialized_{}, applied_{}, fullscreen_{}, vsync_{},vulkan_{};
-    int width_{}, height_{};
+    int width_{}, height_{}, refresh_{};
+    void set_fullscreen(const pusu::Settings& settings) {
+        Uint32 flags = settings.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0;
+        if (settings.fullscreen && settings.refresh_hz) {
+            const int display = SDL_GetWindowDisplayIndex(window_);
+            if (display < 0 || (settings.display_index >= 0 && display != settings.display_index))
+                throw std::runtime_error("Cannot select the requested fullscreen display.");
+            const int count = SDL_GetNumDisplayModes(display);
+            SDL_DisplayMode mode{};
+            int i = 0;
+            for (; i < count; ++i)
+                if (SDL_GetDisplayMode(display, i, &mode) == 0 && mode.w == settings.width &&
+                    mode.h == settings.height && mode.refresh_rate == settings.refresh_hz) break;
+            if (i >= count)
+                throw std::runtime_error("Requested resolution and refresh unavailable. Select borderless in the launcher.");
+            if (SDL_SetWindowDisplayMode(window_, &mode) != 0)
+                throw std::runtime_error(std::string("Fullscreen mode: ") + SDL_GetError());
+            flags = SDL_WINDOW_FULLSCREEN;
+        }
+        if (SDL_SetWindowFullscreen(window_, flags) != 0)
+            throw std::runtime_error(std::string("Fullscreen window: ") + SDL_GetError());
+        fullscreen_ = settings.fullscreen;
+        refresh_ = settings.refresh_hz;
+    }
     static void attribute(SDL_GLattr name, int value) {
         if (SDL_GL_SetAttribute(name, value) != 0)
             throw std::runtime_error(std::string("SDL OpenGL attribute: ") + SDL_GetError());
@@ -214,6 +270,7 @@ public:
     bool present(){if(vulkan_)return vulkan_->present();SDL_GL_SwapWindow(window_.get());return true;}
     void after_present(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->after_present(scene,quads);else gl_->after_present(scene,quads);}
     pusu::VulkanRenderer* vulkan() noexcept{return vulkan_?&*vulkan_:nullptr;}
+    const auto& hardware() const { return vulkan_ ? vulkan_->capabilities() : capabilities_; }
 private:
     Window& window_;std::optional<pusu::Renderer> gl_;std::optional<pusu::VulkanRenderer> vulkan_;pusu::VulkanCapabilities capabilities_;
     void validate_gl(const pusu::Settings& settings)const{
@@ -240,10 +297,10 @@ MousePoint menu_mouse(const Window& window, int x, int y) {
     const pusu::Vec2 point{(px - left) / scale, (py - top) / scale};
     return {point, point.x < 0 || point.x >= 1024 || point.y < 0 || point.y >= 768};
 }
-void screenshot(const Window& window,pusu::VulkanRenderer* vulkan) {
+std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulkan) {
     int width{}, height{};
     window.drawable_size(width,height);
-    if (width <= 0 || height <= 0) return;
+    if (width <= 0 || height <= 0) return {};
     using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
     Surface image(SDL_CreateRGBSurfaceWithFormat(0, width, height, 32, SDL_PIXELFORMAT_RGBA32), SDL_FreeSurface);
     if (!image) throw std::runtime_error(std::string("Screenshot surface: ") + SDL_GetError());
@@ -287,9 +344,229 @@ void screenshot(const Window& window,pusu::VulkanRenderer* vulkan) {
     if (IMG_SavePNG(image.get(), path.c_str()) != 0)
         throw std::runtime_error(std::string("Saving screenshot: ") + IMG_GetError());
     std::cerr << "Screenshot: " << path << '\n';
+    return path;
 }
+// Observe the normal New Game path. A report is complete only after window teardown.
+struct SelfTest {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start{Clock::now()}, last{}, moving{};
+    std::unique_ptr<FILE, int(*)(FILE*)> file{nullptr, std::fclose};
+    std::string renderer, device, driver, level;
+    std::filesystem::path capture;
+    bool fsr_upscale{}, fsr_frame_generation{};
+    pusu::VulkanRenderer::FrameCounts counts{};
+    std::vector<double> times, gpu_times;
+    struct Cue {
+        std::string_view path;
+        std::uint64_t id{};
+        std::uint32_t tick{};
+        double first{}, furthest{};
+    };
+    std::array<Cue,4> cues{{
+        {"sound/demo/ilk_animasyon_nato.ogg"},
+        {"sound/demo/ilk_animasyon_taksi.ogg"},
+        {"sound/dialog/fatih/fatih-GAIN_01.ogg"},
+        {"sound/music_1.ogg"}
+    }};
+    void observe_audio(const pusu::Media& media, std::uint32_t tick) {
+        for (const auto& sound : media.snapshot().sounds) {
+            for (auto& cue : cues) {
+                if (sound.path != cue.path) continue;
+                if (!cue.id) {
+                    cue.id=sound.id;
+                    cue.tick=tick;
+                    cue.first=sound.seconds;
+                }
+                if (cue.id==sound.id) cue.furthest=std::max(cue.furthest,sound.seconds);
+            }
+        }
+    }
+    pusu::Vec3 before{}, after{}, camera_before{}, camera_after{};
+    std::size_t sounds{}, animated{};
+    std::optional<std::uint32_t> door02, door04;
+    pusu::Game::MovementTrace movement;
+    int width{}, height{}, internal_width{}, internal_height{}, msaa{};
+    bool rays{}, ray_ao{}, ray_gi{}, ray_gi_second_bounce{}, ray_gi_filter{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, temporal_upscale{}, menu{}, intro{}, walking{}, paused{}, resumed{};
+    enum class Restore { idle, pause, select, load, done } restore{};
+    std::uint64_t walk_generation{}, restored_generation{};
+    double restore_distance{}, checkpoint_error{}, checkpoint_ms{};
+    double menu_ms{}, load_ms{}, control_ms{};
+    double elapsed() const { return std::chrono::duration<double,std::milli>(Clock::now()-start).count(); }
+
+    void open(const std::filesystem::path& path) {
+        file.reset(std::fopen(path.c_str(), "wx"));
+        if (!file) throw std::runtime_error("Self-test requires a new writable report file");
+        auto data = std::filesystem::absolute(path).string() + ".data";
+        if (::mkdir(data.c_str(),0700) || ::setenv("XDG_DATA_HOME",data.c_str(),1) ||
+            ::setenv("XDG_CONFIG_HOME",data.c_str(),1))
+            throw std::runtime_error("Cannot isolate self-test profile beside report");
+    }
+    static void push(SDL_Event event) {
+        if (SDL_PushEvent(&event)!=1) throw std::runtime_error("SDL rejected self-test input");
+    }
+    static void press_key(SDL_Scancode code) {
+        SDL_Event event{};
+        event.key.keysym.scancode=code;
+        event.type=SDL_KEYDOWN;
+        event.key.state=SDL_PRESSED;
+        push(event);
+        event.type=SDL_KEYUP;
+        event.key.state=SDL_RELEASED;
+        push(event);
+    }
+    void presented(const Window& window, pusu::Game& game, const pusu::RenderScene& scene,
+                   const pusu::Interface& ui, const pusu::Media& media) {
+        const auto now=Clock::now();
+        if (!menu) {
+            if (!game.menu_visible() || ui.draw_data().empty()) throw std::runtime_error("Missing main menu");
+            window.drawable_size(width,height);
+            menu=true;
+            menu_ms=elapsed();
+            press_key(SDL_SCANCODE_N);
+            return;
+        }
+        level=game.level_name();
+        if (level!="surlar_1") throw std::runtime_error("New Game did not enter surlar_1");
+        if (!load_ms && scene.level) load_ms=elapsed();
+        if (scene.level && capture.empty()) observe_audio(media,scene.tick_milliseconds);
+        if (!walking) {
+            if (!scene.level || !scene.gameplay_frame) return;
+            const auto* player=game.controlled_player();
+            if (!player) { intro=true; return; }
+            if (!intro || ui.draw_data().empty()) throw std::runtime_error("Missing intro or gameplay interface");
+            if (!control_ms) {
+                control_ms=elapsed();
+                door02=game.paused_keyframe_ms("int_door_02");
+                door04=game.paused_keyframe_ms("int_door_04");
+            }
+            // ilk_save is scheduled after control returns. Stay still until it commits.
+            if (game.retry_checkpoint()!="surlar_1_0") return;
+            checkpoint_ms=elapsed();
+            before=player->position;
+            camera_before=scene.camera.position;
+            sounds=media.snapshot().sounds.size();
+            animated=std::count_if(scene.objects.begin(),scene.objects.end(),
+                [](const auto& object) { return object.visible && !object.bones.empty(); });
+            game.begin_movement_trace();
+            walking=true;
+            moving=last=Clock::now();
+        } else if (capture.empty()) {
+            const auto* player=game.controlled_player();
+            if (!player) throw std::runtime_error("Lost control during movement");
+            after=player->position;
+            camera_after=scene.camera.position;
+            times.push_back(std::chrono::duration<double,std::milli>(now-last).count());
+            last=now;
+        } else if (!paused) {
+            if (!game.menu_visible()) throw std::runtime_error("Escape failed to pause");
+            paused=true;
+            press_key(SDL_SCANCODE_ESCAPE);
+        } else if (!resumed) {
+            if (!game.controlled_player()) throw std::runtime_error("Escape failed to resume");
+            resumed=true;
+            walk_generation=scene.generation;
+            press_key(SDL_SCANCODE_ESCAPE);
+            restore=Restore::pause;
+        } else if (restore==Restore::pause) {
+            if (!game.menu_visible()) throw std::runtime_error("Cannot pause to load checkpoint");
+            press_key(SDL_SCANCODE_L);
+            restore=Restore::select;
+        } else if (restore==Restore::select) {
+            if (!game.menu_visible() || ui.selected_item("oyun_yukle","list_oyun_yukle_checkpoint")!=0)
+                throw std::runtime_error("Opening checkpoint unavailable in Load Game");
+            press_key(SDL_SCANCODE_RETURN);
+            restore=Restore::load;
+        } else if (restore==Restore::load) {
+            restored_generation=scene.generation;
+            if (game.menu_visible() || restored_generation<=walk_generation)
+                throw std::runtime_error("Load Game failed to replace the walked scene");
+            const auto* player=game.controlled_player();
+            if (!player || !scene.gameplay_frame || ui.draw_data().empty()) return;
+            const auto pos=player->position;
+            restore_distance=std::hypot(pos.x-after.x,pos.y-after.y,pos.z-after.z);
+            if (!std::isfinite(restore_distance) || restore_distance<=0)
+                throw std::runtime_error("Load Game failed to move the player back to the checkpoint");
+            checkpoint_error=std::hypot(pos.x-before.x,pos.y-before.y,pos.z-before.z);
+            if (!std::isfinite(checkpoint_error) || checkpoint_error>=restore_distance)
+                throw std::runtime_error("Restored player is not closer to the saved position");
+            restore=Restore::done;
+        }
+    }
+    bool finish(std::string error) {
+        const auto displacement=[](pusu::Vec3 a, pusu::Vec3 b) {
+            return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+        };
+        const auto distance=displacement(before,after), camera=displacement(camera_before,camera_after);
+        if (error.empty() && (!resumed || restore!=Restore::done || times.empty() || !std::isfinite(distance) || distance<=0 ||
+                              !std::isfinite(camera) || camera<=0))
+            error="Incomplete replay or missing player or camera displacement";
+        if (error.empty() && (door02.value_or(0)<1000 || door04.value_or(0)<1000))
+            error="Opening door animation missed the scripted one-second pause";
+        if (error.empty() && (movement.obstacle!="int_door_04" || !movement.first_contact ||
+                              movement.steps<=movement.first_contact || !(movement.travelled>=0 &&
+                              movement.travelled<movement.requested)))
+            error="Missing opening door collision during forward movement";
+        for (const auto& cue : cues)
+            if (error.empty() && (!cue.id || cue.furthest<=cue.first))
+                error="No observed mixer progress for "+std::string(cue.path);
+        std::ostringstream json;
+        json << R"({"id":"new_game_walk_pause","engine_commit":)" << json_string(PUSU_REVISION)
+             << R"(,"renderer":)" << json_string(renderer) << R"(,"hardware":{"gpu":)" << json_string(device)
+             << R"(,"driver":)" << json_string(driver) << R"(,"cpu_count":)" << SDL_GetCPUCount()
+             << R"(},"width":)" << width << R"(,"height":)" << height << R"(,"msaa":)" << msaa
+             << R"(,"internal_width":)" << internal_width << R"(,"internal_height":)" << internal_height
+             << std::boolalpha << R"(,"ray_tracing":)" << rays << R"(,"ray_ao":)" << ray_ao << R"(,"ray_gi":)" << ray_gi
+             << R"(,"ray_contacts":)" << ray_contacts
+             << R"(,"ray_gi_second_bounce":)" << ray_gi_second_bounce
+             << R"(,"ray_gi_filter":)" << ray_gi_filter
+             << R"(,"ray_area_lights":)" << ray_area_lights
+             << R"(,"ray_ao_filter":)" << ray_ao_filter
+             << R"(,"temporal_upscale":)" << temporal_upscale
+             << R"(,"fsr_upscale":)" << fsr_upscale
+             << R"(,"fsr_frame_generation":)" << fsr_frame_generation
+             << R"(,"fsr_dispatches":)" << counts.upscaled
+             << R"(,"vulkan_native_presentations":)" << counts.native
+             << R"(,"generated_presentations":)" << counts.generated
+             << R"(,"passed":)" << error.empty()
+             << R"(,"expected":"New Game, surlar_1 intro, player and camera movement, door collision, paused doors 02 and 04, pause and resume, reload opening checkpoint, advancing demo, Fatih and music audio")"
+             << R"(,"observed":{"menu":)" << menu << R"(,"level":)" << json_string(level)
+             << R"(,"intro":)" << intro << R"(,"controlled":)" << walking << R"(,"paused":)" << paused
+             << R"(,"resumed":)" << resumed << R"(,"distance":)" << (std::isfinite(distance)?std::to_string(distance):"null")
+             << R"(,"movement":{"steps":)" << movement.steps << R"(,"first_contact":)" << movement.first_contact
+             << R"(,"tick":)" << movement.contact_tick << R"(,"obstacle":)" << json_string(movement.obstacle)
+             << R"(,"requested":)" << movement.requested << R"(,"travelled":)" << movement.travelled << "}"
+             << R"(,"checkpoint_ms":)" << checkpoint_ms
+             << R"(,"checkpoint_error":)" << (std::isfinite(checkpoint_error)?std::to_string(checkpoint_error):"null")
+             << R"(,"checkpoint_restored":)" << (restore==Restore::done)
+             << R"(,"walk_generation":)" << walk_generation << R"(,"restored_generation":)" << restored_generation
+             << R"(,"restore_distance":)" << (std::isfinite(restore_distance)?std::to_string(restore_distance):"null")
+             << R"(,"camera_distance":)" << (std::isfinite(camera)?std::to_string(camera):"null")
+             << R"(,"playing_sounds":)" << sounds << R"(,"visible_skinned_objects":)" << animated
+             << R"(,"door02_pause_ms":)" << (door02 ? std::to_string(*door02) : "null")
+             << R"(,"door04_pause_ms":)" << (door04 ? std::to_string(*door04) : "null")
+             << R"(,"audio":[)";
+        for (const auto& cue : cues)
+            json << (&cue==cues.data() ? "" : ",") << R"({"path":)" << json_string(cue.path)
+                 << R"(,"id":)" << cue.id << R"(,"first_tick":)" << cue.tick
+                 << R"(,"first_seconds":)" << cue.first << R"(,"furthest_seconds":)" << cue.furthest << "}";
+        json << R"(]},"menu_ms":)" << menu_ms << R"(,"first_level_present_ms":)" << load_ms
+             << R"(,"control_ms":)" << control_ms << R"(,"total_ms":)" << elapsed()
+             << R"(,"failure":)" << json_string(error) << R"(,"evidence":[)";
+        if (!capture.empty()) json << json_string(capture.string());
+        json << R"(],"frame_ms":[)";
+        for (std::size_t i=0;i<times.size();++i) json << (i?",":"") << times[i];
+        json << R"(],"gpu_frame_ms":[)";
+        for (std::size_t i=0;i<gpu_times.size();++i) json << (i?",":"") << gpu_times[i];
+        json << "]}\n";
+        const auto data=json.str();
+        const bool written=std::fwrite(data.data(),1,data.size(),file.get())==data.size();
+        if (std::fclose(file.release()) || !written) throw std::runtime_error("Cannot write self-test report");
+        return error.empty();
+    }
+};
 int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& materials,
-              pusu::Settings& settings, const std::filesystem::path& settings_file) {
+              pusu::Settings& settings, const std::filesystem::path& settings_file, SelfTest* test,
+              std::string_view chapter) {
     pusu::Interface interface(assets, settings, materials);
     interface.set_settings_file(settings_file);
     pusu::Media media(assets, settings);
@@ -297,6 +574,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     pusu::Game game(assets, materials, settings, interface, media);
     interface.set_action_handler([&](const pusu::MenuAction& action) { game.action(action); });
     RendererDispatch renderer(window, assets, materials, settings);
+    if (test) {
+        test->device=renderer.hardware().renderer;
+        test->driver=renderer.hardware().version;
+    }
     int drawable_width{}, drawable_height{};
     const auto refresh_game_size = [&] {
         window.drawable_size(drawable_width,drawable_height);
@@ -314,7 +595,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         void service_window() {
             const Uint32 now=SDL_GetTicks();
             if(now-last_service_tick>=50) {
-                SDL_PumpEvents();
+                pusu::service_loading_events();
                 last_service_tick=SDL_GetTicks();
             }
         }
@@ -324,7 +605,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         auto& state = *static_cast<LoadingContext*>(context);
         // Synchronous loading still owns the native window. Service WM/display
         // messages without consuming input or reentering Game/menu actions.
-        SDL_PumpEvents();
+        pusu::service_loading_events();
         state.last_service_tick=SDL_GetTicks();
         int width{}, height{};
         state.window.drawable_size(width,height);
@@ -367,9 +648,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         });
     refresh_game_size();
     game.boot();
+    if (!chapter.empty()) game.start_chapter(chapter);
     window.apply(settings);
     // The original interface renders its authored cursor; do not overlay an OS arrow.
     SDL_ShowCursor(SDL_DISABLE);
+    std::optional<pusu::Gamepad> gamepad;
+    if (!test && settings.gamepad) gamepad.emplace();
     bool screenshot_held{};
     bool relative{}, closing{}, focused{true}, minimized{};
     std::uint64_t interface_revision{};
@@ -378,6 +662,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
     while (!closing && !game.wants_quit()) {
+        if (test && test->elapsed()>300000) throw std::runtime_error("Self-test timed out after 300 seconds");
         pusu::GameInput input;
         bool pause{};
         SDL_Event event{};
@@ -389,6 +674,15 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focused = true;
                 if (event.window.event == SDL_WINDOWEVENT_MINIMIZED) minimized = true;
                 if (event.window.event == SDL_WINDOWEVENT_RESTORED) minimized = false;
+            }
+            if (gamepad) gamepad->event(event);
+            if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP) {
+                if (!focused || minimized || !gamepad || !gamepad->accepts(event)) continue;
+                if (event.type == SDL_CONTROLLERBUTTONUP && event.cbutton.button == SDL_CONTROLLER_BUTTON_START) {
+                    event = {};
+                    event.type = SDL_KEYUP;
+                    event.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
+                }
             }
             int x{}, y{};
             SDL_GetMouseState(&x, &y);
@@ -406,6 +700,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 // 004576a0 and 0045d760 dispatch Escape on release, in separate game/menu routes.
                 if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
                     pause = true;
+                if (event.type == SDL_KEYUP && (event.key.keysym.scancode == SDL_SCANCODE_RETURN ||
+                    event.key.keysym.scancode == SDL_SCANCODE_KP_ENTER))
+                    input.retry = true;
             }
         }
         if (closing || game.wants_quit()) break;
@@ -431,8 +728,14 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if (!interface.captures_input()) {
             int count{};
             const Uint8* keys = SDL_GetKeyboardState(&count);
-            const std::span<const Uint8> keyboard(keys, std::size_t(count));
-            const Uint32 buttons = SDL_GetMouseState(nullptr, nullptr);
+            std::array<Uint8,SDL_NUM_SCANCODES> replay{};
+            if (test && test->walking && test->capture.empty()) {
+                const auto forward=interface.binding("forward");
+                if (forward==SDL_SCANCODE_UNKNOWN) throw std::runtime_error("No forward key");
+                replay.at(forward)=1;
+            }
+            const auto keyboard=test ? std::span<const Uint8>(replay) : std::span<const Uint8>(keys, std::size_t(count));
+            const Uint32 buttons = test ? 0 : SDL_GetMouseState(nullptr, nullptr);
             const auto down = [&](std::string_view action) { return interface.action_down(action, keyboard, buttons); };
             input.forward_down = down("forward"); input.backward_down = down("back");
             input.right_down = down("right"); input.left_down = down("left");
@@ -442,6 +745,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             input.reload = down("reload"); input.change_weapon = down("next_weapon");
             input.drop_weapon = down("drop_weapon"); input.aim = down("aim");
             input.pistol = down("weapon_1"); input.rifle = down("weapon_2");
+            if (gamepad) gamepad->poll(input, elapsed);
             const bool screenshot_down = down("screenshot");
             capture_screen = screenshot_down && !screenshot_held;
             screenshot_held = screenshot_down;
@@ -469,13 +773,38 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             interface_revision = revision;
             graphics_options = original_options;
         }
+        const bool end_walk=test && test->walking && test->capture.empty() &&
+            test->last-test->moving>=std::chrono::seconds(3);
+        if(test && renderer.vulkan())
+            renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         renderer.render(scene, interface.draw_data());
         if (capture_screen&&(!renderer.vulkan()||renderer.vulkan()->frame_ready())) screenshot(window,renderer.vulkan());
+        std::filesystem::path evidence;
+        if (end_walk && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
+            evidence=screenshot(window,renderer.vulkan());
         if (renderer.present()) {
+            if(test) {
+                if(auto* vk=renderer.vulkan()){
+                    vk->scene_size(test->internal_width,test->internal_height);
+                    test->counts=vk->frame_counts();
+                }
+                else window.drawable_size(test->internal_width,test->internal_height);
+            }
             interface.console_presented(scene.tick_milliseconds);
             renderer.after_present(scene, interface.draw_data());
+            if (test) {
+                test->presented(window,game,scene,interface,media);
+                if (!evidence.empty()) {
+                    test->movement=game.end_movement_trace();
+                    test->times.pop_back(); // Exclude synchronous readback and PNG encoding.
+                    test->capture=std::move(evidence);
+                    SelfTest::press_key(SDL_SCANCODE_ESCAPE);
+                }
+                if (test->restore==SelfTest::Restore::done) break;
+            }
         }
     }
+    if(test && renderer.vulkan())test->gpu_times=renderer.vulkan()->take_gpu_times();
     if (relative) SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_ShowCursor(SDL_ENABLE);
     return 0;
@@ -489,6 +818,14 @@ void capabilities() {
             <<",\"msaa\":"<<boolean(c.msaa)<<",\"anisotropy\":"<<boolean(c.anisotropy)
             <<",\"bloom\":"<<boolean(c.bloom)<<",\"gamma\":"<<boolean(c.gamma)<<",\"vsync\":"<<boolean(c.vsync)
             <<",\"ray_shadows\":"<<boolean(c.ray_shadows)<<",\"ray_reflections\":"<<boolean(c.ray_reflections)
+            <<",\"ray_ao\":"<<boolean(c.ray_ao)
+            <<",\"ray_gi\":"<<boolean(c.ray_gi)
+            <<",\"ray_contacts\":"<<boolean(c.ray_contacts)
+            <<",\"ray_area_lights\":"<<boolean(c.ray_area_lights)
+            <<",\"ray_ao_filter\":"<<boolean(c.ray_ao_filter)
+            <<",\"temporal_upscale\":"<<boolean(c.temporal_upscale)
+            <<",\"fsr_upscale\":"<<boolean(c.fsr_upscale)
+            <<",\"fsr_frame_generation\":"<<boolean(c.fsr_frame_generation)
             <<",\"hdr_tonemapping\":"<<boolean(c.hdr_tonemapping)<<"},\"hardware\":{\"vendor\":"<<json_string(c.vendor)
             <<",\"renderer\":"<<json_string(c.renderer)<<",\"version\":"<<json_string(c.version)
             <<",\"max_msaa\":"<<c.max_msaa<<",\"max_anisotropy\":"<<c.max_anisotropy;
@@ -530,9 +867,29 @@ public:
     Images(const Images&) = delete;
     Images& operator=(const Images&) = delete;
 };
+class InstalledActivity {
+public:
+    InstalledActivity() {
+        const auto root = std::filesystem::canonical("/proc/self/exe").parent_path().parent_path();
+        if (!std::filesystem::exists(std::filesystem::symlink_status(root / ".pusu-native-owned"))) return;
+        // ponytail: match the importer's parent-wide lock; split by root if parallel installs matter.
+        fd_ = ::open(root.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd_ < 0 || ::flock(fd_, LOCK_SH | LOCK_NB)) {
+            if (fd_ >= 0) ::close(fd_);
+            fd_ = -1;
+            throw std::runtime_error("Native installation update is in progress or its activity lock is unavailable");
+        }
+    }
+    ~InstalledActivity() { if (fd_ >= 0) ::close(fd_); }
+    InstalledActivity(const InstalledActivity&) = delete;
+    InstalledActivity& operator=(const InstalledActivity&) = delete;
+private:
+    int fd_{-1};
+};
 } // namespace
 
 int main(int argc, char** argv) {
+    SelfTest test;
     try {
         const auto request = options(argc, argv);
         if (!request.renderer.empty() && request.renderer != "opengl" && request.renderer != "vulkan")
@@ -541,15 +898,19 @@ int main(int argc, char** argv) {
         if (request.help) {
             std::cout <<
                 "Usage: pusu-game [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
+                "       pusu-game --chapter ID [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
+                "       pusu-game --self-test NEW.json [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --list-renderers\n"
                 "       pusu-game --capabilities\n\n"
                 "--data DIR        Original game data extracted by the native installer.\n"
                 "--settings FILE   Native key=value settings (missing file uses defaults).\n"
+                "--chapter ID      Test chapter 1..14 or a native ID in a fresh temporary profile.\n"
+                "                  Saves stay there and do not count toward campaign progress.\n"
                 "--list-renderers  Implemented backend names without opening a window.\n"
                 "--capabilities    JSON with actual OpenGL/Vulkan display/device capabilities.\n\n"
                 "Menu input follows the authored controls. Escape pauses/resumes play.\n"
                 "Controls and save/load are available in the original menus.\n"
-                "Windows are resizable/high-DPI; fullscreen never switches desktop modes.\n"
+                "Windows are resizable/high-DPI; fullscreen uses the desktop unless refresh_hz is set.\n"
                 "Vulkan requires a presentable Vulkan 1.2 descriptor-indexing/BDA device.\n"
                 "Unsupported saved MSAA, anisotropy, VSync or ray-query requests fail explicitly.\n"
                 "Disable ray_tracing explicitly on devices without hardware ray queries.\n"
@@ -558,18 +919,53 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
+        const InstalledActivity activity;
         if (request.capabilities) { capabilities(); return 0; }
+        if (!request.report.empty()) test.open(request.report);
         auto settings = pusu::read_settings(request.settings);
         if (!request.renderer.empty()) settings.renderer = request.renderer;
         if (settings.renderer != "opengl" && settings.renderer != "vulkan")
             throw std::runtime_error("Unsupported requested renderer '" + settings.renderer +
                                      "'; implemented backends are opengl and vulkan");
-        pusu::AssetStore assets(request.data);
-        pusu::MaterialLibrary materials(assets);
-        Window window(settings, false);
-        Images images;
-        return game_loop(window, assets, materials, settings, request.settings);
+        pusu::validate_fsr(settings);
+        test.fsr_upscale=settings.fsr_upscale;
+        test.fsr_frame_generation=settings.fsr_frame_generation;
+        test.renderer=settings.renderer;
+        test.rays=settings.renderer=="vulkan" && settings.ray_tracing;
+        test.ray_ao=test.rays && settings.ray_ao;
+        test.ray_gi=test.rays && settings.ray_gi;
+        test.ray_gi_second_bounce=test.ray_gi && settings.ray_gi_second_bounce;
+        test.ray_gi_filter=test.ray_gi && test.ray_ao && settings.ray_ao_filter && settings.ray_gi_filter;
+        test.ray_contacts=test.rays && settings.ray_contacts;
+        test.ray_area_lights=test.rays && settings.ray_area_lights;
+        test.ray_ao_filter=test.ray_ao && settings.ray_ao_filter;
+        test.temporal_upscale=settings.renderer=="vulkan" && settings.render_scale<100 && settings.temporal_upscale;
+        test.msaa=settings.msaa;
+        {
+            pusu::AssetStore assets(request.data);
+            if (!request.chapter.empty()) isolate_chapter(request.chapter);
+            pusu::MaterialLibrary materials(assets);
+            Window window(settings, false);
+            Images images;
+            const bool isolated = test.file || !request.chapter.empty();
+            game_loop(window, assets, materials, settings, isolated ? pusu::user_settings_file() : request.settings,
+                      test.file ? &test : nullptr, request.chapter);
+        }
+        if(test.file && test.fsr_upscale && !test.counts.upscaled)
+            throw std::runtime_error("No FSR upscale dispatch during self-test");
+        if(test.file && test.fsr_frame_generation && !test.counts.generated)
+            throw std::runtime_error("No generated presentation during self-test");
+        return !test.file || test.finish({}) ? 0 : 1;
+    } catch (const pusu::LoadQuit&) {
+        if (!test.file) return 0;
+        try { test.finish("Quit during loading"); }
+        catch (const std::exception& error) { std::cerr << error.what() << '\n'; }
+        return 1;
     } catch (const std::exception& error) {
+        if (test.file) {
+            try { test.finish(error.what()); }
+            catch (const std::exception& write_error) { std::cerr << write_error.what() << '\n'; }
+        }
         std::cerr << "pusu-game: " << error.what() << '\n';
         return 1;
     }

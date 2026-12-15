@@ -22,7 +22,7 @@ std::uint64_t texture_signature(const MaterialTexture& t) {
     for(auto& f:t.cube_faces)h=hash_text(f,h);for(auto& l:t.layers){h=hash_text(l.name,h);h=hash_text(l.image,h);h=hash_value(l.x,h);h=hash_value(l.y,h);}return h;
 }
 std::uint64_t material_signature(const Material& m) {
-    auto h=hash_text(m.name,1469598103934665603ull);h=hash_value(m.cull,h);h=hash_value(m.lightgrid,h);h=hash_value(m.sort,h);h=hash_value(m.sky,h);h=hash_value(m.polygon_offset,h);
+    auto h=hash_text(m.name,1469598103934665603ull);h=hash_value(m.cull,h);h=hash_value(m.lightgrid,h);h=hash_value(m.sort,h);h=hash_value(m.sky,h);h=hash_value(m.polygon_offset,h);h=hash_value(m.surface_light,h);
     h=hash_value(m.mipmaps,h);h=hash_value(m.picmip,h);h=hash_value(m.compression,h);h=hash_value(m.fog,h);
     for(auto& d:m.deforms){h=hash_value(d.kind,h);h=hash_value(d.spread,h);h=hash_value(d.wave,h);}
     for(auto& p:m.passes){h=hash_value(texture_signature(p.texture),h);h=hash_value(p.source_mode,h);h=hash_value(p.blend,h);h=hash_value(p.depth_test,h);h=hash_value(p.depth_write,h);h=hash_value(p.blend_source,h);h=hash_value(p.blend_destination,h);h=hash_value(p.depth_function,h);h=hash_value(p.alpha_test.has_value(),h);if(p.alpha_test)h=hash_value(*p.alpha_test,h);h=hash_value(p.rgb_gen,h);h=hash_value(p.color,h);h=hash_value(p.rgb_wave,h);h=hash_value(p.tc_gen,h);for(auto& t:p.tc_mods){h=hash_value(t.kind,h);h=hash_value(t.values,h);}h=hash_value(p.animation.has_value(),h);if(p.animation){h=hash_value(p.animation->frequency,h);h=hash_value(p.animation->wrap,h);for(auto& f:p.animation->frames)h=hash_text(f,h);}}
@@ -62,12 +62,14 @@ std::array<RenderVertex,4> unit_quad() { return {{{{0,0,0},{0,0},{},{0,0,1},{1,1
 template<class S> void publish_geometry(S& s,DrawGeometry& g) {
     if(g.dynamic)g.final_vertices=s.upload_bytes(std::as_bytes(std::span(g.final_pose)),4,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     else g.final_vertices=range(g.vertices);
-    if(g.indices.handle)g.index_range=range(g.indices);g.vertex_count=std::uint32_t(g.final_pose.size());g.index_count=std::uint32_t(g.index_type==VK_INDEX_TYPE_UINT16?g.indices16.size():g.indices32.size());
+    if(g.indices.handle)g.index_range=range(g.indices);
+    else if(g.dynamic&&!g.index_range.buffer)g.index_range=g.index_type==VK_INDEX_TYPE_UINT16?s.upload_bytes(std::as_bytes(std::span(g.indices16)),4,VK_BUFFER_USAGE_INDEX_BUFFER_BIT):s.upload_bytes(std::as_bytes(std::span(g.indices32)),4,VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
+    g.vertex_count=std::uint32_t(g.final_pose.size());g.index_count=std::uint32_t(g.index_type==VK_INDEX_TYPE_UINT16?g.indices16.size():g.indices32.size());
     if(g.dynamic||!g.payload_signature)g.payload_signature=hash_bytes(std::as_bytes(std::span(g.final_pose)));g.identity.pose_revision=s.pose_revision;
 }
 template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) {
     auto instance_id=std::uint32_t(s.prepared_instances.size());auto& g=s.geometry.at(i.geometry);auto& m=s.pass_materials.at(i.material);g.material=i.material;g.instance=instance_id;g.sky=m.sky!=MaterialSky::none;g.overlay=m.polygon_offset!=0;g.camera_dependent=std::any_of(m.deforms.begin(),m.deforms.end(),[](auto& d){return d.kind!=MaterialDeformKind::wave;});
-    i.first_pass=std::uint32_t(s.gpu_passes.size());bool base=false;
+    i.first_pass=std::uint32_t(s.gpu_passes.size());bool base=false,lit=false;
     for(std::size_t ordinal=0;ordinal<m.passes.size();++ordinal) {
         auto& p=m.passes[ordinal];bool cube=p.source_mode==MaterialSourceMode::cube;
         if(cube&&(!s.original.reflections||s.capture_mode==CaptureMode::cube))continue;
@@ -88,9 +90,23 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
         bool standard_cube=p.tc_gen==MaterialTcGen::cube&&std::count_if(p.tc_mods.begin(),p.tc_mods.end(),[](auto& tc){return tc.kind==MaterialTcModKind::cube;})==1&&std::all_of(p.tc_mods.begin(),p.tc_mods.end(),[](auto& tc){return tc.kind==MaterialTcModKind::cube;});
         if(cube&&p.texture.kind==MaterialTextureKind::cube_capture&&standard_cube&&!i.interface&&s.capture_mode==CaptureMode::ordinary)flags|=8;
         if(!base&&!i.interface&&!i.particle&&!g.sky&&!g.overlay&&!g.camera_dependent&&!p.blend&&p.depth_test&&p.depth_write&&p.depth_function==MaterialDepthFunc::lequal){flags|=16;base=true;}
+        // A lightmap can precede albedo or multiply it in a later filter pass.
+        // Inject the window irradiance once, before the authored multiplication.
+        if(base&&!lit&&has_lm&&lm&&((flags&16u)||(p.blend&&p.blend_source==MaterialBlendFactor::dst_color&&
+                                                p.blend_destination==MaterialBlendFactor::zero))) {
+            flags|=128u;lit=true;
+        }
         out.binding={image,sampler,cube?1u:0u,tc};out.modes={rgb,p.alpha_test?unsigned(*p.alpha_test)+1:0,flags,unsigned(p.source_mode)};
         out.blend={unsigned(p.blend_source),unsigned(p.blend_destination),(!i.interface&&p.depth_test?1u:0u)|(!i.interface&&p.depth_write?2u:0u)|(p.depth_function==MaterialDepthFunc::equal?4u:0u),unsigned(i.interface?MaterialCull::none:m.cull)};
-        out.parameters[0]=m.polygon_offset;s.gpu_passes.push_back(out);
+        out.parameters[0]=m.polygon_offset;
+        // Keep the 2D extent stable across divergent ray hits, including animated textures.
+        if(!i.interface&&!cube&&s.rt_enabled) {
+            const auto& bound=s.images.at(image).image;
+            const auto extent=bound.layers==6?s.images.front().image.extent:bound.extent;
+            out.parameters[1]=float(extent.width);
+            out.parameters[2]=float(extent.height);
+        }
+        s.gpu_passes.push_back(out);
     }
     i.pass_count=std::uint32_t(s.gpu_passes.size())-i.first_pass;
     const auto& classified=s.material_coverage.at(i.material);Coverage c;c.kind=classified.kind;c.cull=classified.cull;if(i.interface||i.particle||g.sky||g.overlay||g.camera_dependent)c.kind=Coverage::Kind::excluded;
@@ -99,12 +115,17 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
     // Match original ordinals after capture/cube exclusions, not raw pass offsets.
     unsigned compact=0;for(unsigned original=0;original<m.passes.size();++original){auto& p=m.passes[original];if(p.source_mode==MaterialSourceMode::cube&&(!s.original.reflections||s.capture_mode==CaptureMode::cube))continue;if(s.coverage.back().kind!=Coverage::Kind::excluded&&std::find(classified.pass_ordinals.begin(),classified.pass_ordinals.end(),original)!=classified.pass_ordinals.end()){s.coverage_passes.push_back(i.first_pass+compact);++gc.passes[1];}++compact;}
     s.gpu_coverage.push_back(gc);
-    GpuInstance gi;gi.model=i.model;auto nm=material_normal_matrix(i.model);for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)gi.normal_matrix[col*4+row]=nm[col*3+row];gi.entity_color=i.color;gi.ranges={i.first_pass,i.pass_count,0,std::uint32_t(s.gpu_triangles.size())};gi.metadata={i.geometry,i.coverage,i.lightmap,i.interface?1u:0u};
+    GpuInstance gi;gi.model=i.model;auto nm=material_normal_matrix(i.model);for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)gi.normal_matrix[col*4+row]=nm[col*3+row];gi.entity_color=i.color;gi.ranges={i.first_pass,i.pass_count,0,std::uint32_t(s.gpu_triangles.size())};gi.metadata={i.geometry,i.coverage,i.lightmap,i.interface?1u:(i.world?4u:0u)};
     auto emit=[&](std::uint32_t a,std::uint32_t b,std::uint32_t c,std::uint32_t original){GpuTriangle t;t.vertices={a,b,c,instance_id};t.source={original,i.geometry,i.coverage,0};s.gpu_triangles.push_back(t);};
     auto expand=[&](auto& indices){if(g.primitive==Primitive::triangle_strip){for(std::size_t k=2;k<indices.size();++k){auto a=indices[k-2],b=indices[k-1],c=indices[k];if(k&1)std::swap(a,b);emit(a,b,c,std::uint32_t(k-2));}}else for(std::size_t k=0;k+2<indices.size();k+=3)emit(indices[k],indices[k+1],indices[k+2],std::uint32_t(k/3));};
     if(g.index_type==VK_INDEX_TYPE_UINT16)expand(g.indices16);else expand(g.indices32);
     assert(s.gpu_triangles.size()-gi.ranges[3]==(g.primitive==Primitive::triangle_strip?(g.index_count>=2?g.index_count-2:0):g.index_count/3));
     assert(s.gpu_instances.size()==s.prepared_instances.size());
+    if(i.world&&!g.dynamic&&!g.sky&&!g.overlay&&!g.camera_dependent)gi.metadata[3]|=8u;
+    if((s.fsr_inputs_target.framebuffer||(s.previous_scene.framebuffer&&(gi.metadata[3]&8u)))&&std::any_of(m.passes.begin(),m.passes.end(),[](const auto& p) {
+        return p.animation||p.texture.kind==MaterialTextureKind::avi||p.rgb_gen==MaterialRgbGen::wave||
+            p.tc_gen==MaterialTcGen::environment||p.tc_gen==MaterialTcGen::cube||!p.tc_mods.empty();
+    }))gi.metadata[3]|=16u;
     s.gpu_instances.push_back(gi);s.prepared_instances.push_back(i);
     if(s.gpu_geometry.size()<=i.geometry)s.gpu_geometry.resize(i.geometry+1);GpuGeometry gg;gg.addresses={std::uint32_t(g.final_vertices.address),std::uint32_t(g.final_vertices.address>>32),std::uint32_t(g.index_range.address),std::uint32_t(g.index_range.address>>32)};gg.counts={g.vertex_count,g.index_count,g.index_type==VK_INDEX_TYPE_UINT16?1u:0u,14};s.gpu_geometry[i.geometry]=gg;
 }
@@ -112,6 +133,7 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
 
 void VulkanRenderer::State::initialize_raster() {
     auto module=[&](auto& words){VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};info.codeSize=words.size()*sizeof(std::uint32_t);info.pCode=words.data();VkShaderModule result{};checked(vkCreateShaderModule(device,&info,nullptr,&result),"Create embedded shader");return result;};
+    shaders.fsr_inputs_vertex=module(vk_shaders::fsr_inputs_vertex_spv);shaders.fsr_inputs_fragment=module(vk_shaders::fsr_inputs_fragment_spv);
     shaders.material_vertex=module(vk_shaders::material_vertex_spv);shaders.material_fragment=module(vk_shaders::material_fragment_spv);if(rt_enabled)shaders.material_ray_fragment=module(vk_shaders::material_ray_fragment_spv);shaders.fullscreen_vertex=module(vk_shaders::fullscreen_vertex_spv);shaders.post_fragment=module(vk_shaders::post_fragment_spv);shaders.history_fragment=module(vk_shaders::history_fragment_spv);
     auto& limits=properties.limits;unsigned storage=rt_enabled?8:6;unsigned resource_reserve=storage+20+(rt_enabled?1:0);
     if(limits.maxPerStageResources<=resource_reserve||limits.maxPerStageDescriptorSamplers<19||limits.maxDescriptorSetSamplers<19||limits.maxPerStageDescriptorStorageBuffers<storage)throw std::runtime_error("Vulkan material descriptor limits cannot hold original raster tables");
@@ -122,7 +144,7 @@ void VulkanRenderer::State::initialize_raster() {
     binding[5].descriptorCount=binding[6].descriptorCount=image_descriptor_capacity;binding[7].descriptorCount=19;
     std::array<VkDescriptorBindingFlags,13> flags{};flags[5]=flags[6]=VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo indexed{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};indexed.bindingCount=count;indexed.pBindingFlags=flags.data();VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};info.pNext=&indexed;info.bindingCount=count;info.pBindings=binding.data();checked(vkCreateDescriptorSetLayout(device,&info,nullptr,&material_descriptors),"Create original material descriptors");
-    VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(DrawPush)};VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layout_info.setLayoutCount=1;layout_info.pSetLayouts=&material_descriptors;layout_info.pushConstantRangeCount=1;layout_info.pPushConstantRanges=&push;checked(vkCreatePipelineLayout(device,&layout_info,nullptr,&material_layout),"Create original material layout");
+    VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(FsrInputPush)};VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layout_info.setLayoutCount=1;layout_info.pSetLayouts=&material_descriptors;layout_info.pushConstantRangeCount=1;layout_info.pPushConstantRanges=&push;checked(vkCreatePipelineLayout(device,&layout_info,nullptr,&material_layout),"Create original material layout");
     refresh_samplers();
     int display=SDL_GetWindowDisplayIndex(window);SDL_DisplayMode mode{};if(display<0||SDL_GetCurrentDisplayMode(display,&mode)!=0||mode.h<=0)throw std::runtime_error("Cannot determine cube display height");capture_display_height=mode.h;
     admit_texture("$whiteimage",false,false);admit_texture("yellowimage",false,false);
@@ -150,8 +172,8 @@ void VulkanRenderer::State::destroy_raster() noexcept {
     destroy_buffer(interface_index_buffer);
     destroy_buffer(particle_triangle_index_buffer);
     for(auto& p:pipelines)if(p.pipeline)vkDestroyPipeline(device,p.pipeline,nullptr);pipelines.clear();for(auto& s:samplers){if(s)vkDestroySampler(device,s,nullptr);s={};}if(font_sampler)vkDestroySampler(device,font_sampler,nullptr);font_sampler={};
-    VkShaderModule* modules[]{&shaders.material_vertex,&shaders.material_fragment,&shaders.material_ray_fragment,&shaders.fullscreen_vertex,&shaders.post_fragment,&shaders.history_fragment};for(auto* m:modules){if(*m)vkDestroyShaderModule(device,*m,nullptr);*m={};}
-    if(material_layout)vkDestroyPipelineLayout(device,material_layout,nullptr);if(material_descriptors)vkDestroyDescriptorSetLayout(device,material_descriptors,nullptr);material_layout={};material_descriptors={};geometry.clear();images.clear();
+    VkShaderModule* modules[]{&shaders.fsr_inputs_vertex,&shaders.fsr_inputs_fragment,&shaders.material_vertex,&shaders.material_fragment,&shaders.material_ray_fragment,&shaders.fullscreen_vertex,&shaders.post_fragment,&shaders.history_fragment};for(auto* m:modules){if(*m)vkDestroyShaderModule(device,*m,nullptr);*m={};}
+    if(material_layout)vkDestroyPipelineLayout(device,material_layout,nullptr);if(material_descriptors)vkDestroyDescriptorSetLayout(device,material_descriptors,nullptr);material_layout={};material_descriptors={};geometry.clear();dynamic_geometry_ids.clear();images.clear();
     pass_materials.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();interface_geometry.clear();world_vertices.clear();world_geometry.clear();world_order.clear();world_bounds.clear();capture_images.clear();lightmap_images.clear();level=nullptr;generation=std::numeric_limits<std::uint64_t>::max();
     material_coverage.clear();
 }
@@ -208,7 +230,7 @@ std::uint32_t VulkanRenderer::State::admit_material(const Material& material) {
     if(auto it=material_ids.find(&material);it!=material_ids.end())id=it->second;
     if(id==invalid_id){id=std::uint32_t(pass_materials.size());pass_materials.emplace_back();material_coverage.emplace_back();}
     material_ids[&material]=id;
-    auto& owned=pass_materials[id];if(owned.signature!=signature){owned.passes=material.passes;owned.deforms=material.deforms;owned.cull=material.cull;owned.lightgrid=material.lightgrid;owned.sort=material.sort;owned.sky=material.sky;owned.polygon_offset=material.polygon_offset;owned.mipmaps=material.mipmaps;owned.picmip=material.picmip;owned.compression=material.compression;owned.fog=material.fog;owned.name=material.name;owned.signature=signature;owned.image_ids.resize(material.passes.size());owned.animation_ids.resize(material.passes.size());
+    auto& owned=pass_materials[id];if(owned.signature!=signature){owned.passes=material.passes;owned.deforms=material.deforms;owned.cull=material.cull;owned.lightgrid=material.lightgrid;owned.sort=material.sort;owned.sky=material.sky;owned.polygon_offset=material.polygon_offset;owned.surface_light=material.surface_light;owned.mipmaps=material.mipmaps;owned.picmip=material.picmip;owned.compression=material.compression;owned.fog=material.fog;owned.name=material.name;owned.signature=signature;owned.image_ids.resize(material.passes.size());owned.animation_ids.resize(material.passes.size());
         material_coverage[id]=classify_coverage(owned);
         for(unsigned k=0;k<material.passes.size();++k){auto& p=material.passes[k];owned.image_ids[k]=admit_image(p.texture,material);auto& animation=owned.animation_ids[k];animation.clear();if(p.animation)for(auto& frame:p.animation->frames)animation.push_back(admit_texture(frame,material.picmip,material.compression));}}
     owned.prepared_revision=prepare_revision;return id;
@@ -232,9 +254,10 @@ void VulkanRenderer::State::update_video(std::uint32_t id) {
 
 void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* next_level) {
     if(generation==next&&level==next_level&&!resources_dirty)return;
+    ao_history.valid=false;
     // A dirty-resource rebuild retains this scene's remembered BSP; a real transition (including null) cannot.
-    wait_idle();if(generation!=next||level!=next_level)reflection_path.clear();
-    for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();destroy_buffer(world_vertex_buffer);world_vertices.clear();
+    wait_idle();destroy_ray_tracing();if(generation!=next||level!=next_level)reflection_path.clear();
+    for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();dynamic_geometry_ids.clear();destroy_buffer(world_vertex_buffer);world_vertices.clear();
     destroy_buffer(world_index_buffer);destroy_buffer(patch_index_buffer);
     for(auto& i:images)destroy_image(i.image);images.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();
     if(pass_materials.size()>1)pass_materials.resize(1);
@@ -271,6 +294,7 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
     std::vector<std::uint32_t> patch_indices;
     notify(0.6f);
     world_geometry.reserve(next.surfaces.size());world_bounds.reserve(next.surfaces.size());surface_stamps.resize(next.surfaces.size());
+    area_lights={};std::size_t light_count=0;
     std::array<Bounds,2> sky_bounds{};std::array<bool,2> has_sky{};
     for(std::uint32_t ordinal=0;ordinal<next.surfaces.size();++ordinal){
         service_window();
@@ -281,6 +305,24 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
             for(auto index:g.indices16)if(index>=g.final_pose.size())throw std::runtime_error("PL surface index outside local vertex range");
         }else throw std::runtime_error("Unsupported typed PL surface");
         auto& m=pass_materials.at(material_id);g.dynamic=!m.deforms.empty();if(g.dynamic){g.rest_pose=g.final_pose;g.scratch.resize(g.final_pose.size());}
+        // Only visible, static, prelit PL quads. The invisible compiler volumes
+        // and sky shaders also carry emission values but are not local lamps.
+        if(m.surface_light>0&&m.sky==MaterialSky::none&&!g.dynamic&&surface.lightmap>=0&&
+           !m.passes.empty()&&m.passes.front().texture.kind==MaterialTextureKind::image&&
+           m.passes.front().rgb_gen==MaterialRgbGen::constant&&!m.passes.front().blend&&
+           g.final_pose.size()==4&&g.indices16.size()==6&&light_count<area_lights.size()) {
+            const auto& v=g.final_pose;
+            const Vec3 center=(v[0].position+v[1].position+v[2].position+v[3].position)*0.25f;
+            const Vec3 normal=pusu::normalized(v[0].normal);
+            const float area=length(cross(v[1].position-v[0].position,v[3].position-v[0].position));
+            if(area>0&&std::isfinite(area)&&std::isfinite(dot(center,center))&&dot(normal,normal)>0) {
+                auto& light=area_lights[light_count++];
+                light.center_area={center.x,center.y,center.z,area};
+                light.normal={normal.x,normal.y,normal.z,0};
+                const auto& color=m.passes.front().color;
+                light.color={color[0]/255.f,color[1]/255.f,color[2]/255.f,std::min(m.surface_light/50.f,1.f)};
+            }
+        }
         if(g.index_type==VK_INDEX_TYPE_UINT16) {
             const auto offset=VkDeviceSize(surface.first_index)*sizeof(std::uint16_t);
             g.index_range={world_index_buffer.handle,offset,VkDeviceSize(g.indices16.size())*sizeof(std::uint16_t),world_index_buffer.address+offset};
@@ -323,18 +365,36 @@ void VulkanRenderer::State::prepare_interface_resources(std::span<const Interfac
 void VulkanRenderer::State::prepare_resources(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     begin_generation(scene.generation,scene.level);if(scene.level&&world_geometry.empty()&&!preparing_level)prepare_level_resources(*scene.level,scene.generation,nullptr,nullptr);
     ++prepare_revision;
-    // A parser reallocation or in-place override is resolved and signed at each borrow.
-    bool reorder=false;if(scene.level&&!preparing_level){for(unsigned k=0;k<world_geometry.size();++k){auto& surface=scene.level->surfaces[k];auto& g=geometry[world_geometry[k]];auto previous=pass_materials[g.material].sort;g.material=resolve_material(*this,scene.level->shaders.at(surface.shader).name,false);reorder=reorder||previous!=pass_materials[g.material].sort;}}
+    // Revalidate authored overrides once per shader per borrow. Surfaces share shader indices.
+    bool reorder=false;
+    if(scene.level&&!preparing_level) {
+        std::vector<std::uint32_t> ids(scene.level->shaders.size(),invalid_id);
+        for(unsigned k=0;k<world_geometry.size();++k) {
+            const auto shader=scene.level->surfaces[k].shader;
+            auto& id=ids.at(shader);
+            auto& g=geometry[world_geometry[k]];
+            const auto previous=pass_materials[g.material].sort;
+            if(id==invalid_id)id=resolve_material(*this,scene.level->shaders[shader].name,false);
+            g.material=id;
+            reorder|=previous!=pass_materials[id].sort;
+        }
+    }
     if(reorder){for(unsigned k=0;k<world_order.size();++k)world_order[k]=k;std::stable_sort(world_order.begin(),world_order.end(),[&](auto a,auto b){return pass_materials[geometry[world_geometry[a]].material].sort<pass_materials[geometry[world_geometry[b]].material].sort;});}
     for(auto& object:scene.objects){
         service_window();
         if(object.material_override)admit_material(*object.material_override);else resolve_material(*this,object.material);
         if(!object.mesh)continue;auto found=mesh_ids.find(object.mesh);bool changed=found==mesh_ids.end()||geometry[found->second].identity.geometry_generation!=object.geometry_generation;
-        if(!changed)continue;DrawGeometry g;g.identity.generation=generation;g.identity.object=reinterpret_cast<std::uintptr_t>(object.mesh);g.identity.geometry_generation=object.geometry_generation;g.primitive=object.mesh->primitive;g.bounds=object.mesh->bounds;g.indices16=object.mesh->indices;
+        if(!changed)continue;
+        if(found==mesh_ids.end()){auto id=std::uint32_t(geometry.size());geometry.emplace_back();found=mesh_ids.emplace(object.mesh,id).first;}
+        auto& g=geometry[found->second];
+        // Generated projectors/decals retain only CPU admission; frame-owned ranges
+        // are published after retirement, never copied through immutable staging.
+        if(g.vertices.handle||g.indices.handle){wait_idle();destroy_buffer(g.vertices);destroy_buffer(g.indices);}
+        g.identity.generation=generation;g.identity.object=reinterpret_cast<std::uintptr_t>(object.mesh);g.identity.geometry_generation=object.geometry_generation;g.primitive=object.mesh->primitive;g.bounds=object.mesh->bounds;g.indices16.assign(object.mesh->indices.begin(),object.mesh->indices.end());
         g.final_pose.resize(object.mesh->positions.size());for(unsigned k=0;k<g.final_pose.size();++k){g.final_pose[k]={object.mesh->positions[k],object.mesh->texcoords[k],{},object.mesh->normals[k],{1,1,1,1}};}
-        g.vertices=immutable_buffer(*this,std::span<const RenderVertex>(g.final_pose),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);g.indices=immutable_buffer(*this,std::span<const std::uint16_t>(g.indices16),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);g.topology_signature=hash_bytes(std::as_bytes(std::span(g.indices16)));
-        if(found==mesh_ids.end()){mesh_ids[object.mesh]=std::uint32_t(geometry.size());geometry.push_back(std::move(g));}
-        else{wait_idle();auto& previous=geometry[found->second];destroy_buffer(previous.vertices);destroy_buffer(previous.indices);previous=std::move(g);}
+        g.final_vertices={};g.index_range={};g.payload_signature=0;
+        if(!object.geometry_generation){g.vertices=immutable_buffer(*this,std::span<const RenderVertex>(g.final_pose),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);g.indices=immutable_buffer(*this,std::span<const std::uint16_t>(g.indices16),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);}
+        g.topology_signature=hash_bytes(std::as_bytes(std::span(g.indices16)));
     }
     for(auto& particle:scene.particles)resolve_material(*this,particle.material);
     prepare_interface_resources(quads);
@@ -354,9 +414,11 @@ template<class S> void deform_owned(S& s,DrawGeometry& g,PassMaterial& m,const M
 }
 template<class S> std::uint32_t dynamic_geometry(S& s,const GeometryIdentity& identity,std::uint64_t source_signature,std::span<const RenderVertex> base,std::span<const std::uint16_t> indices16,std::span<const std::uint32_t> indices32,Primitive primitive,BufferRange shared_indices,bool posed=false) {
     std::uint32_t id=invalid_id;
-    for(std::uint32_t k=0;k<s.geometry.size();++k){auto& g=s.geometry[k];if(g.dynamic&&!g.world&&g.identity.object==identity.object&&g.identity.part==identity.part&&g.identity.transient==identity.transient&&g.identity.geometry_generation==identity.geometry_generation&&g.identity.surface==identity.surface){id=k;break;}}
-    if(id==invalid_id)for(std::uint32_t k=0;k<s.geometry.size();++k){auto& previous=s.geometry[k];if(previous.dynamic&&!previous.world&&previous.identity.surface!=invalid_id-2&&previous.last_seen!=s.raster_frame_ordinal&&previous.last_submission<=s.completed_serial){id=k;break;}}
-    if(id==invalid_id){id=std::uint32_t(s.geometry.size());s.geometry.emplace_back();}
+    // Only helper-owned instance/particle records can match or be recycled;
+    // loading UI and immutable/world admission may be interspersed in geometry.
+    for(auto k:s.dynamic_geometry_ids){auto& g=s.geometry[k];if(g.identity.object==identity.object&&g.identity.part==identity.part&&g.identity.transient==identity.transient&&g.identity.geometry_generation==identity.geometry_generation&&g.identity.surface==identity.surface){id=k;break;}}
+    if(id==invalid_id)for(auto k:s.dynamic_geometry_ids){auto& previous=s.geometry[k];if(previous.last_seen!=s.raster_frame_ordinal&&previous.last_submission<=s.completed_serial){id=k;break;}}
+    if(id==invalid_id){id=std::uint32_t(s.geometry.size());s.geometry.emplace_back();s.dynamic_geometry_ids.push_back(id);}
     auto& g=s.geometry[id];bool replacement=g.final_pose.size()!=base.size()||g.identity.generation!=identity.generation||g.identity.surface!=identity.surface||g.identity.geometry_generation!=identity.geometry_generation||g.topology_signature!=source_signature;
     g.dynamic=true;g.identity=identity;g.primitive=primitive;g.last_seen=s.raster_frame_ordinal;
     if(replacement){g.final_pose.assign(base.begin(),base.end());g.indices16.assign(indices16.begin(),indices16.end());g.indices32.assign(indices32.begin(),indices32.end());g.index_type=indices32.empty()?VK_INDEX_TYPE_UINT16:VK_INDEX_TYPE_UINT32;
@@ -379,9 +441,14 @@ void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {
     prepare_frame_tables();
     // Decode clocks before any owned dynamic ranges or render-pass recording exist.
     for(unsigned k=0;k<images.size();++k)if(images[k].kind==MaterialTextureKind::avi)update_video(k);
+    // RT needs off-camera geometry. Capture views override their frustum after preparation.
+    const bool early_cull=capture_mode==CaptureMode::ordinary&&!rt_enabled;
+    if(early_cull)mark_world_visibility();
     for(auto surface_id:world_order){
         service_window();
-        auto id=world_geometry[surface_id];auto& g=geometry[id];auto& m=pass_materials[g.material];PreparedInstance i;i.geometry=id;i.material=g.material;i.world=true;i.visible=true;i.lightmap_selector=level->surfaces[surface_id].lightmap;i.lightmap=i.lightmap_selector<0?0:lightmap_images.at(i.lightmap_selector);i.part_bounds=g.bounds;
+        auto id=world_geometry[surface_id];auto& g=geometry[id];auto& m=pass_materials[g.material];
+        if(early_cull&&m.sky==MaterialSky::none&&surface_stamps.at(surface_id)!=frame_stamp)continue;
+        PreparedInstance i;i.geometry=id;i.material=g.material;i.world=true;i.visible=true;i.lightmap_selector=level->surfaces[surface_id].lightmap;i.lightmap=i.lightmap_selector<0?0:lightmap_images.at(i.lightmap_selector);i.part_bounds=g.bounds;
         if(m.sky!=MaterialSky::none){unsigned group=m.sky==MaterialSky::normal?0:1;float radius=sky_radii[0]>0?sky_radii[0]:sky_radii[group];if(radius<=0)i.visible=false;else{float scale=camera.far_plane/radius-0.0001f,zscale=group?scale*0.5f:scale;i.model[0]=i.model[5]=scale;i.model[10]=zscale;i.model[12]=camera.position.x-scale*sky_centers[group].x;i.model[13]=camera.position.y-scale*sky_centers[group].y;i.model[14]=camera.position.z-zscale*sky_centers[group].z;}}
         if(!m.deforms.empty()||!g.rest_pose.empty()){if(g.rest_pose.empty())g.rest_pose=g.final_pose;g.final_pose.assign(g.rest_pose.begin(),g.rest_pose.end());g.dynamic=true;deform_owned(*this,g,m,i.model);}
         if(g.dynamic)publish_geometry(*this,g);else{if(g.vertices.handle)g.final_vertices=range(g.vertices);if(g.indices.handle)g.index_range=range(g.indices);g.vertex_count=std::uint32_t(g.final_pose.size());g.index_count=std::uint32_t(g.index_type==VK_INDEX_TYPE_UINT16?g.indices16.size():g.indices32.size());if(!g.payload_signature)g.payload_signature=hash_bytes(std::as_bytes(std::span(g.final_pose)));}
@@ -392,7 +459,7 @@ void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {
         const auto& object=scene.objects[ordinal];if(!object.visible||!object.mesh||object.mesh->indices.empty())continue;
         auto material_id=object.material_override?material_ids.at(object.material_override):prepared_material(*this,object.material);auto& m=pass_materials[material_id];
         auto mesh_id=mesh_ids.at(object.mesh);auto& base=geometry[mesh_id];bool grid=object.vertex_colors.empty()&&level&&!level->light_grid.samples.empty()&&std::any_of(m.passes.begin(),m.passes.end(),[](auto& p){return p.rgb_gen==MaterialRgbGen::lighting_diffuse||p.rgb_gen==MaterialRgbGen::vertex;});
-        bool dynamic=!object.bones.empty()||!object.vertex_colors.empty()||grid||!m.deforms.empty();auto geometry_id=mesh_id;
+        bool dynamic=object.geometry_generation||!object.bones.empty()||!object.vertex_colors.empty()||grid||!m.deforms.empty();auto geometry_id=mesh_id;
         unsigned part=ordinal;if(object.lighting_id){part=0;for(unsigned previous=0;previous<ordinal;++previous)if(scene.objects[previous].lighting_id==object.lighting_id)++part;}
         if(dynamic){GeometryIdentity identity;identity.generation=generation;identity.object=object.lighting_id;identity.geometry_generation=object.geometry_generation;identity.part=part;identity.transient=object.lighting_id==0;identity.surface=mesh_id;geometry_id=dynamic_geometry(*this,identity,base.topology_signature,base.final_pose,base.indices16,{},base.primitive,range(base.indices),!object.bones.empty());}
         auto& g=geometry[geometry_id];ObjectLighting* lighting=nullptr;
@@ -426,6 +493,11 @@ void VulkanRenderer::State::upload_material_tables(VkCommandBuffer) {
     frame_range=upload_bytes(std::as_bytes(std::span(&gpu_frame,1)),properties.limits.minUniformBufferOffsetAlignment,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     passes_range=upload(gpu_passes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);instances_range=upload(gpu_instances,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);geometry_range=upload(gpu_geometry,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);triangles_range=upload(gpu_triangles,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);coverage_range=upload(gpu_coverage,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);coverage_passes_range=upload(coverage_passes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     if(rt_enabled){ray_instances_range=upload(gpu_ray_instances,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);primitive_map_range=upload(primitive_map,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);}
+    VkImageView previous{};
+    if((gpu_frame.flags[1]&32u)&&gpu_frame.ao[1])previous=ao_history.targets[ao_history.write^1u].color.view;
+    bind_material_tables(previous);
+}
+void VulkanRenderer::State::bind_material_tables(VkImageView ao) {
     VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};allocation.descriptorPool=frames[frame_index].descriptors;allocation.descriptorSetCount=1;allocation.pSetLayouts=&material_descriptors;checked(vkAllocateDescriptorSets(device,&allocation,&active_material_set),"Allocate slot-owned material set");
     std::array<BufferRange,13> ranges{};ranges[0]=frame_range;ranges[1]=passes_range;ranges[2]=instances_range;ranges[3]=geometry_range;ranges[4]=triangles_range;ranges[8]=coverage_range;ranges[9]=coverage_passes_range;ranges[11]=ray_instances_range;ranges[12]=primitive_map_range;
     std::array<VkDescriptorBufferInfo,13> buffers{};std::array<VkWriteDescriptorSet,13> writes{};unsigned count=0;
@@ -436,7 +508,8 @@ void VulkanRenderer::State::upload_material_tables(VkCommandBuffer) {
     // Every written descriptor is valid for its view type; unused cube holes remain partially bound.
     for(unsigned k=0;k<images.size();++k){bool is_cube=images[k].image.layers==6;descriptor_images_2d[k]={{},is_cube?white:images[k].image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};descriptor_images_cube[k]={{},is_cube?images[k].image.view:cube,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};}
     auto image_write=[&](unsigned binding,const VkDescriptorImageInfo* info,unsigned n,VkDescriptorType type){auto& w=writes[count++];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=active_material_set;w.dstBinding=binding;w.descriptorCount=n;w.descriptorType=type;w.pImageInfo=info;};
-    if(!images.empty())image_write(5,descriptor_images_2d.data(),std::uint32_t(images.size()),VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
+    if(ao)descriptor_images_2d.push_back({{},ao,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+    if(!images.empty())image_write(5,descriptor_images_2d.data(),std::uint32_t(descriptor_images_2d.size()),VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
     if(cube&&!images.empty())image_write(6,descriptor_images_cube.data(),std::uint32_t(images.size()),VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE);
     std::array<VkDescriptorImageInfo,19> sampler_info{};for(unsigned k=0;k<18;++k)sampler_info[k].sampler=samplers[k];sampler_info[18].sampler=font_sampler;image_write(7,sampler_info.data(),19,VK_DESCRIPTOR_TYPE_SAMPLER);
     VkWriteDescriptorSetAccelerationStructureKHR acceleration{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
@@ -448,6 +521,7 @@ VkPipeline VulkanRenderer::State::material_pipeline(const PipelineKey& key) {
     service_window();
     if(key.rays&&(!rt_enabled||!shaders.material_ray_fragment))throw std::runtime_error("Requested ray-query material pipeline is unavailable");
     std::array<VkPipelineShaderStageCreateInfo,2> stages{};for(auto& s:stages){s.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;s.pName="main";}stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=shaders.material_vertex;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=key.rays?shaders.material_ray_fragment:shaders.material_fragment;
+    if(key.fsr_input){stages[0].module=shaders.fsr_inputs_vertex;stages[1].module=shaders.fsr_inputs_fragment;}
     VkVertexInputBindingDescription vertex{0,sizeof(RenderVertex),VK_VERTEX_INPUT_RATE_VERTEX};constexpr std::array<VkVertexInputAttributeDescription,5> attributes{{{0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(RenderVertex,position)},{1,0,VK_FORMAT_R32G32_SFLOAT,offsetof(RenderVertex,uv)},{2,0,VK_FORMAT_R32G32_SFLOAT,offsetof(RenderVertex,light_uv)},{3,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(RenderVertex,normal)},{4,0,VK_FORMAT_R32G32B32A32_SFLOAT,offsetof(RenderVertex,color)}}};
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};input.vertexBindingDescriptionCount=1;input.pVertexBindingDescriptions=&vertex;input.vertexAttributeDescriptionCount=std::uint32_t(attributes.size());input.pVertexAttributeDescriptions=attributes.data();
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};assembly.topology=key.primitive==Primitive::triangle_strip?VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP:VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -461,19 +535,53 @@ VkPipeline VulkanRenderer::State::material_pipeline(const PipelineKey& key) {
     VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};depth.depthTestEnable=key.depth_test;depth.depthWriteEnable=key.depth_write;depth.depthCompareOp=key.equal?VK_COMPARE_OP_EQUAL:VK_COMPARE_OP_LESS_OR_EQUAL;
     VkPipelineColorBlendAttachmentState attachment{};attachment.blendEnable=key.blend;attachment.srcColorBlendFactor=blend_factor(key.source);attachment.dstColorBlendFactor=blend_factor(key.destination);attachment.colorBlendOp=VK_BLEND_OP_ADD;attachment.srcAlphaBlendFactor=alpha_factor(key.source);attachment.dstAlphaBlendFactor=alpha_factor(key.destination);attachment.alphaBlendOp=VK_BLEND_OP_ADD;attachment.colorWriteMask=15;
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};blend.attachmentCount=1;blend.pAttachments=&attachment;
+    std::array<VkPipelineColorBlendAttachmentState,2> inputs{};
+    if(key.fsr_input) {
+        // Only depth-writing passes replace motion. Blended overlays keep the underlying velocity.
+        inputs[0].colorWriteMask=key.depth_write?VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT:0;
+        auto& reactive=inputs[1];
+        reactive.colorWriteMask=VK_COLOR_COMPONENT_R_BIT;
+        reactive.blendEnable=!key.depth_write;
+        reactive.colorBlendOp=reactive.alphaBlendOp=VK_BLEND_OP_MAX;
+        reactive.srcColorBlendFactor=reactive.dstColorBlendFactor=VK_BLEND_FACTOR_ONE;
+        blend.attachmentCount=2;blend.pAttachments=inputs.data();
+    }
     constexpr VkDynamicState dynamic[]{VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};VkPipelineDynamicStateCreateInfo dynamics{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};dynamics.dynamicStateCount=2;dynamics.pDynamicStates=dynamic;
     VkGraphicsPipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pipeline.stageCount=2;pipeline.pStages=stages.data();pipeline.pVertexInputState=&input;pipeline.pInputAssemblyState=&assembly;pipeline.pViewportState=&viewport;pipeline.pRasterizationState=&raster;pipeline.pMultisampleState=&msaa;pipeline.pDepthStencilState=&depth;pipeline.pColorBlendState=&blend;pipeline.pDynamicState=&dynamics;pipeline.layout=material_layout;pipeline.renderPass=key.render_pass;
-    VkPipeline result{};checked(vkCreateGraphicsPipelines(device,{},1,&pipeline,nullptr,&result),"Create original material pipeline");pipelines.push_back({key,result});return result;
+    VkPipeline result{};checked(vkCreateGraphicsPipelines(device,pipeline_cache.handle,1,&pipeline,nullptr,&result),"Create original material pipeline");pipelines.push_back({key,result});return result;
 }
 void VulkanRenderer::State::draw_instance(VkCommandBuffer command,std::uint32_t instance_id,bool interface) {
     if(!active_target)throw std::runtime_error("Material draw requires active target");auto& i=prepared_instances.at(instance_id);auto& g=geometry.at(i.geometry);if(!g.index_count||!i.pass_count)return;
     auto offset=g.final_vertices.offset;vkCmdBindVertexBuffers(command,0,1,&g.final_vertices.buffer,&offset);vkCmdBindIndexBuffer(command,g.index_range.buffer,g.index_range.offset,g.index_type);vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_layout,0,1,&active_material_set,0,nullptr);
     for(std::uint32_t ordinal=0;ordinal<i.pass_count;++ordinal){auto id=i.first_pass+ordinal;auto& p=gpu_passes[id];PipelineKey key;key.render_pass=active_target->render_pass;key.samples=active_target->samples;key.primitive=g.primitive;key.cull=MaterialCull(p.blend[3]);key.source=MaterialBlendFactor(p.blend[0]);key.destination=MaterialBlendFactor(p.blend[1]);key.blend=p.modes[2]&32;key.depth_test=p.blend[2]&1;key.depth_write=p.blend[2]&2;key.equal=p.blend[2]&4;key.interface=interface;key.hdr=gpu_frame.flags[0];key.rays=rt_enabled&&!interface&&capture_mode==CaptureMode::ordinary;key.polygon_offset=(p.modes[2]&64u)?0:p.parameters[0];
-        vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_pipeline(key));bool pixels=interface&&(gpu_instances[instance_id].metadata[3]&2u);if(pixels&&active_target->extent.width>(std::numeric_limits<std::uint32_t>::max()>>2))throw std::runtime_error("Pixel UI width exceeds push-coordinate range");DrawPush push{instance_id,id,interface?(pixels?(active_target->extent.width<<2)|3u:1u):0u,pixels?std::bit_cast<std::uint32_t>(float(active_target->extent.height)):0u};vkCmdPushConstants(command,material_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);vkCmdDrawIndexed(command,g.index_count,1,0,0,0);
+        const bool receiver=active_target==&ao_history.targets[ao_history.write];
+        if(receiver) {
+            if(!key.depth_test||!key.depth_write||key.equal)continue;
+            key.blend=false; // Unsupported depth writers mask history on moving/disoccluded samples.
+        }
+        if(active_target==&fsr_inputs_target) {
+            if(!key.depth_test&&!key.blend)continue;
+            key.fsr_input=true;
+            key.rays=false;
+            FsrInputPush push;
+            push.draw={instance_id,id,0u,g.vertex_count};
+            push.previous_projection=fsr_motion.previous_projection;
+            push.clip_jitter=fsr_motion.clip_jitter;
+            push.previous_positions=fsr_motion.positions.at(instance_id);
+            if(!push.previous_positions&&(!i.world||g.dynamic||g.sky||g.camera_dependent))push.draw.flags|=8u;
+            if((gpu_instances[instance_id].metadata[3]&16u)||i.particle)push.draw.flags|=16u;
+            if(key.blend&&p.modes[3]!=unsigned(MaterialSourceMode::lightmap)&&!(p.modes[2]&128u))
+                push.draw.flags|=32u;
+            vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_pipeline(key));
+            vkCmdPushConstants(command,material_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);
+            vkCmdDrawIndexed(command,g.index_count,1,0,0,0);
+            continue;
+        }
+        vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_pipeline(key));bool pixels=interface&&(gpu_instances[instance_id].metadata[3]&2u);if(pixels&&active_target->extent.width>(std::numeric_limits<std::uint32_t>::max()>>2))throw std::runtime_error("Pixel UI width exceeds push-coordinate range");DrawPush push{instance_id,id,interface?(pixels?(active_target->extent.width<<2)|3u:1u):(receiver?4u:0u),pixels?std::bit_cast<std::uint32_t>(float(active_target->extent.height)):0u};vkCmdPushConstants(command,material_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);vkCmdDrawIndexed(command,g.index_count,1,0,0,0);
     }
     g.last_submission=submission_serial+1;
 }
-void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const RenderScene&,CaptureMode) {
+void VulkanRenderer::State::mark_world_visibility() {
     if(level){
         if(++frame_stamp==0){std::fill(surface_stamps.begin(),surface_stamps.end(),0);std::fill(node_stamps.begin(),node_stamps.end(),0);std::fill(leaf_stamps.begin(),leaf_stamps.end(),0);frame_stamp=1;}
         auto leaf=leaf_at(*level,camera.position);int cluster=leaf<0?-1:level->leaves.at(leaf).cluster;
@@ -485,6 +593,9 @@ void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const 
             if(level->nodes.empty())for(unsigned k=0;k<level->leaves.size();++k)visit(visit,~int(k),63,0);else visit(visit,0,63,0);
         }
     }
+}
+void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const RenderScene&,CaptureMode) {
+    if(capture_mode!=CaptureMode::ordinary||rt_enabled)mark_world_visibility();
     for(unsigned id=0;id<prepared_instances.size();++id){auto& i=prepared_instances[id];if(!i.visible||i.interface)continue;auto& g=geometry[i.geometry];
         if(i.world){if(!g.sky&&surface_stamps.at(g.identity.surface)!=frame_stamp)continue;}
         else if(!i.particle&&i.culling_enabled&&i.has_culling){if(i.has_root){auto root=cache_bounds(i.root_bounds);if(!frustum.visible(root,i.culling_transform))continue;}if(i.frustum_cull){auto part=cache_bounds(i.part_bounds);if(!frustum.visible(part,i.culling_transform))continue;}}
@@ -506,7 +617,7 @@ void VulkanRenderer::State::record_interface(VkCommandBuffer command,std::span<c
             p.parameters={q.uv.x+half_u,q.uv.y+half_v,q.uv.x+q.uv.width-half_u,q.uv.y+q.uv.height-half_v};
         }
     }
-    auto saved=gpu_frame.flags;if(active_target==&output_target)gpu_frame.flags[0]=0;gpu_frame.flags[1]=gpu_frame.flags[2]=gpu_frame.flags[3]=0;
+    auto saved=gpu_frame.flags;if(active_target==&output_target||active_target==&fsr_generated_target)gpu_frame.flags[0]=0;gpu_frame.flags[1]=gpu_frame.flags[2]=gpu_frame.flags[3]=0;
     if(prepared_instances.size()>first)upload_material_tables(command);
     for(unsigned id=first;id<prepared_instances.size();++id){auto& i=prepared_instances[id];auto& q=quads[i.frame_ordinal];
         if(q.mask_legacy_margins){auto bands=interface_margin_bands(width,height,ui[0],ui[1]);VkClearAttachment clear{};clear.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;clear.colorAttachment=0;clear.clearValue.color.float32[3]=1;for(auto& band:bands)if(band[2]>0&&band[3]>0){VkClearRect rect{{{band[0],height-band[1]-band[3]},{unsigned(band[2]),unsigned(band[3])}},0,1};vkCmdClearAttachments(command,1,&clear,1,&rect);}}
@@ -515,3 +626,5 @@ void VulkanRenderer::State::record_interface(VkCommandBuffer command,std::span<c
     gpu_frame.flags=saved;VkViewport viewport{0,float(height),float(width),-float(height),0,1};VkRect2D scissor{{0,0},size};vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&scissor);
 }
 } // namespace pusu
+
+#include "renderer_vulkan_fsr_inputs.hpp"

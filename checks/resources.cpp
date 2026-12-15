@@ -152,7 +152,7 @@ int main(int argc, char** argv) {
 
     pusu::MaterialLibrary grammar;
     grammar.parse(
-        "Check/Surface\n{\n"
+        "Check/Surface\n{\nq3map_surfacelight 50\n//q3map_surfacelight 100\n"
         "surfaceparm playerclip\nsurfaceparm nonsolid\ncull front\npolygonoffset\n"
         "{\nanimmap 2 a.tga b.tga\ntcgen environment\nmap diffuse.tga\n"
         "blendfunc blend\nblendfunc gl_one gl_src_alpha\n"
@@ -166,6 +166,7 @@ int main(int argc, char** argv) {
     assert(material->cull == pusu::MaterialCull::front);
     assert(material->lightgrid == pusu::MaterialLightGrid::interpolate);
     assert(material->polygon_offset == -2.f && material->reflection == .5f);
+    assert(material->surface_light == 50.f);
     assert(material->passes.size() == 2);
     const auto& first = material->passes[0];
     assert(first.texture.image == "diffuse.tga");

@@ -70,7 +70,6 @@ bool pusu_ray_candidate(in rayQueryEXT query,vec3 origin,vec3 direction,float fo
     return depth_written;
 }
 float pusu_ray_visibility(vec3 position,vec3 unit_normal,vec3 direction,float extent) {
-    if(frame.flags.y==0u)return 1.0;
     vec3 normal=pusu_ray_unit(unit_normal),ray=pusu_ray_unit(direction);
     if(!pusu_finite(position)||dot(normal,normal)==0||dot(ray,ray)==0||
        !pusu_ray_finite(extent)||extent<=0||!pusu_ray_finite(pusu_ray_receiver_footprint))return 1.0;
@@ -83,6 +82,253 @@ float pusu_ray_visibility(vec3 position,vec3 unit_normal,vec3 direction,float ex
                           0xff,origin,epsilon*0.25,ray,extent);
     while(rayQueryProceedEXT(query))if(pusu_ray_candidate(query,origin,ray,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
     return rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT?1.0:0.0;
+}
+vec3 pusu_area_lighting(vec3 position,vec3 face) {
+    vec3 normal=pusu_ray_unit(face);
+    if(dot(normal,frame.camera_time.xyz-position)<0)normal=-normal;
+    vec3 gain=vec3(0);
+    float epsilon=pusu_ray_epsilon(position);
+    for(int i=0;i<frame.area_lights.length();++i) {
+        GpuAreaLight light=frame.area_lights[i];
+        if(light.center_area.w<=0)break;
+        vec3 delta=light.center_area.xyz-position;
+        float distance=length(delta);
+        if(!pusu_ray_finite(distance)||distance<=4.0*epsilon)continue;
+        vec3 direction=delta/distance;
+        float receiver=dot(normal,direction),emitter=-dot(light.normal.xyz,direction);
+        if(receiver<=0||emitter<=0)continue;
+        // Projected disk approximation. The far field falls as A*cos/(pi*d^2).
+        float projected=light.center_area.w*emitter;
+        float factor=receiver*projected/(3.14159265*distance*distance+projected);
+        float visible=pusu_ray_visibility(position,normal,direction,distance-2.0*epsilon);
+        gain+=pusu_decode(light.color.rgb)*(light.color.a*factor*visible);
+    }
+    return 0.20*min(gain,vec3(1));
+}
+// Short upward rays approximate ground contact under animated meshes without
+// introducing a scene light. Reach is one player hull radius in world units.
+float pusu_contact_visibility(vec3 position,vec3 face) {
+    const float reach=11.0;
+    float epsilon=pusu_ray_epsilon(position);
+    vec3 n=pusu_ray_unit(face);
+    if(!pusu_finite(position)||epsilon>=reach||!pusu_ray_finite(pusu_ray_receiver_footprint))return 1.0;
+    if(dot(n,frame.camera_time.xyz-position)<0)n=-n;
+    if(n.z<=0.0)return 1.0;
+    vec3 origin=position+n*epsilon;
+    vec3 up=vec3(0,0,1);
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsNoOpaqueEXT,2,origin,epsilon*0.25,up,reach);
+    while(rayQueryProceedEXT(query))
+        if(pusu_ray_candidate(query,origin,up,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
+    if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)return 1.0;
+    return 1.0-0.30*n.z*(1.0-smoothstep(0.0,reach,rayQueryGetIntersectionTEXT(query,true)));
+}
+// One cosine-weighted continuation per first hit. Stratify the six
+// directions in the hit plane, independent of frame number and TLAS order.
+vec3 pusu_bounce_direction(uint triangle_id,vec3 incoming,int i,out vec3 normal) {
+    GpuTriangle t=triangles[triangle_id];
+    mat3 model=mat3(instances[t.vertices.w].model);
+    vec3 a=pusu_vertex(t.source.y,t.vertices.x).position;
+    vec3 ab=model*(pusu_vertex(t.source.y,t.vertices.y).position-a);
+    vec3 ac=model*(pusu_vertex(t.source.y,t.vertices.z).position-a);
+    normal=pusu_ray_unit(cross(ab,ac));
+    if(dot(normal,incoming)>0)normal=-normal;
+    vec3 tangent=pusu_ray_unit(cross(abs(normal.z)<0.9?vec3(0,0,1):vec3(1,0,0),normal));
+    float r2=(float(i)+0.5)/6.0,phi=2.39996323*float(i);
+    return sqrt(1.0-r2)*normal+sqrt(r2)*(cos(phi)*tangent+sin(phi)*cross(normal,tangent));
+}
+// One deterministic rotation per receiver pixel and frame. The regular AO
+// and diffuse paths keep the authored fixed axes and do not use this sequence.
+vec3 pusu_ao_rotation() {
+    uvec2 xy=uvec2(gl_FragCoord.xy);
+    uint h=xy.x*0x9e3779b9u+xy.y*0x85ebca6bu+frame.ao.z*0xc2b2ae35u;
+    h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;
+    return vec3(h&1023u,(h>>10)&1023u,h>>20)*vec3(1.0/1024.0,1.0/1024.0,1.0/4096.0);
+}
+float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
+    indirect=vec3(0);
+    bool receiver=draw.flags==4u;
+    bool ao=(frame.flags.y&2u)!=0u,gi=(!receiver||frame.ao.w!=0u)&&(frame.flags.y&4u)!=0u;
+    // One character hull width. Short-range contact only, since the base
+    // material may already include baked shadows and direct illumination.
+    const float radius=22.0,reach=4.0*radius;
+    float epsilon=pusu_ray_epsilon(position);
+    vec3 normal=pusu_ray_unit(face);
+    if(!pusu_finite(position)||dot(normal,normal)==0||epsilon>=radius||
+       !pusu_ray_finite(pusu_ray_receiver_footprint))return 1.0;
+    if(dot(normal,frame.camera_time.xyz-position)<0)normal=-normal;
+    vec3 origin=position+normal*epsilon;
+    // Opposite vertex pairs of an icosahedron. Choose the hemisphere
+    // facing this geometric normal. No frame seed or screen-space rotation.
+    const float a=0.5257311121,b=0.8506508084;
+    const vec3 axes[6]=vec3[6](vec3(0,a,b),vec3(0,-a,b),vec3(a,b,0),
+                               vec3(-a,b,0),vec3(b,0,a),vec3(b,0,-a));
+    vec4 rotation=vec4(0,0,0,1);
+    if(receiver) {
+        vec3 u=pusu_ao_rotation();
+        vec2 angle=u.yz*6.28318530718;
+        rotation=vec4(sqrt(1.0-u.x)*vec2(sin(angle.x),cos(angle.x)),
+                      sqrt(u.x)*vec2(sin(angle.y),cos(angle.y)));
+    }
+    float weight=0.0,occlusion=0.0;
+    for(int i=0;i<6;++i) {
+        vec3 axis=axes[i];
+        if(receiver)axis+=2.0*cross(rotation.xyz,cross(rotation.xyz,axis)+rotation.w*axis);
+        float cosine=dot(normal,axis);
+        if(cosine==0.0)continue;
+        vec3 ray=axis*sign(cosine);
+        weight+=abs(cosine);
+        // Finish traversal for the nearest covered hit so distance
+        // falloff is independent of acceleration structure traversal order.
+        vec3 start=origin,throughput=vec3(abs(cosine));
+        float bias=epsilon,path=0.0;
+        bool second=gi&&(frame.flags.y&64u)!=0u;
+        for(int segment=0;segment<(second?2:1);++segment) {
+            rayQueryEXT query;
+            rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsNoOpaqueEXT,0xff,start,bias*0.25,ray,gi?reach:radius);
+            while(rayQueryProceedEXT(query))
+                if(pusu_ray_candidate(query,start,ray,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
+            if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)break;
+            float distance=rayQueryGetIntersectionTEXT(query,true);
+            if(ao&&segment==0)occlusion+=abs(cosine)*(1.0-smoothstep(0.0,radius,distance));
+            if(!gi)break;
+            uint instance_id,triangle_id;
+            if(!pusu_ray_triangle(query,true,instance_id,triangle_id))break;
+            PusuSurface hit=pusu_triangle_surface(triangle_id,rayQueryGetIntersectionBarycentricsEXT(query,true));
+            if(!pusu_ray_surface_valid(hit))break;
+            // Cone covering 1/6 of a hemisphere. Diameter = 2*t*tan(acos(5/6)).
+            path+=distance;
+            float footprint=max(pusu_ray_receiver_footprint,1.32665*path);
+            vec3 albedo;
+            vec3 color=pusu_evaluate_hit(instance_id,hit,start,ray,-2.0-footprint,true,albedo).rgb;
+            if(!pusu_finite(color))break;
+            color=clamp(color,0,1);
+            throughput*=1.0-smoothstep(0.0,reach,distance);
+            indirect+=throughput*(frame.flags.x!=0u?color:pusu_decode(color));
+            if(!second||segment!=0||!any(greaterThan(albedo,vec3(0))))break;
+            vec3 n;
+            ray=pusu_bounce_direction(triangle_id,ray,i,n);
+            bias=pusu_ray_epsilon(hit.position);
+            if(dot(n,n)==0||bias>=radius||!pusu_finite(ray))break;
+            start=hit.position+n*bias;
+            throughput*=0.20*albedo;
+        }
+    }
+    // Retain the retail bake. Bound additional diffuse gain to 20% in linear light.
+    if(weight>0.0)indirect=min(indirect*(0.20/weight),vec3(0.20));
+    return weight>0.0?1.0-0.30*occlusion/weight:1.0;
+}
+// Single-sample receiver RGBA32F: age + visibility/2, positive clip W,
+// octahedral normal as an exact 20-bit integer, stable world geometry ID + 1.
+float pusu_ao_pack(vec3 n) {
+    n/=abs(n.x)+abs(n.y)+abs(n.z);
+    if(n.z<0.0)n.xy=(1.0-abs(n.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(n.xy,vec2(0)));
+    float base=frame.ao.w!=0u?256.0:1024.0;
+    vec2 code=round(clamp(n.xy*0.5+0.5,0.0,1.0)*(base-1.0));
+    return code.x+code.y*base;
+}
+vec3 pusu_ao_unpack(float code) {
+    float base=frame.ao.w!=0u?256.0:1024.0;
+    vec2 xy=vec2(mod(code,base),floor(code/base))*(2.0/(base-1.0))-1.0;
+    vec3 n=vec3(xy,1.0-abs(xy.x)-abs(xy.y));
+    if(n.z<0.0)n.xy=(1.0-abs(n.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(n.xy,vec2(0)));
+    return normalize(n);
+}
+// Joint mode keeps depth intact. Each other channel stores an exact 24-bit
+// integer: 8 bits of sqrt-encoded diffuse over a 16-bit guide field.
+vec4 pusu_encode_receiver(vec4 guide,vec3 diffuse) {
+    if(frame.ao.w==0u)return guide;
+    guide.x=floor(guide.x)*2048.0+round(clamp((fract(guide.x)*2.0-0.70)/0.30,0.0,1.0)*2047.0);
+    guide.xzw+=65536.0*round(sqrt(clamp(diffuse/0.20,0.0,1.0))*255.0);
+    return guide;
+}
+bool pusu_ao_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 diffuse) {
+    if(any(lessThan(pixel,ivec2(0)))||any(greaterThanEqual(pixel,size)))return false;
+    guide=texelFetch(images[frame.ao.x],pixel,0);
+    diffuse=vec3(0);
+    if(frame.ao.w!=0u) {
+        vec3 rgb=floor(guide.xzw/65536.0)/255.0;
+        diffuse=rgb*rgb*0.20;
+        guide.xzw=mod(guide.xzw,65536.0);
+        guide.x=floor(guide.x/2048.0)+0.35+0.15*mod(guide.x,2048.0)/2047.0;
+    }
+    return guide.w==float(instances[draw.instance].metadata.x+1u)&&
+           abs(abs(guide.y)-depth)<=clamp(depth*0.003,0.03,1.0)&&
+           dot(normal,pusu_ao_unpack(guide.z))>0.985;
+}
+vec4 pusu_ao_receiver(vec3 position,vec3 face) {
+    vec3 normal=pusu_ray_unit(face);
+    if(dot(normal,normal)==0.0||!pusu_finite(position)||
+       instances[draw.instance].metadata.x>=(frame.ao.w!=0u?0xffffu:0xffffffu))return vec4(0);
+    if(dot(normal,frame.camera_time.xyz-position)<0.0)normal=-normal;
+    vec3 diffuse;
+    float current=pusu_ray_ambient_visibility(position,face,diffuse);
+    vec4 result=vec4(1.0+0.5*current,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
+                     float(instances[draw.instance].metadata.x+1u));
+    if(frame.ao.y==0u)return pusu_encode_receiver(result,diffuse);
+    vec4 clip=frame.ao_previous_projection*vec4(position,1);
+    if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||any(greaterThan(abs(clip.xyz),vec3(clip.w))))return pusu_encode_receiver(result,diffuse);
+    ivec2 size=textureSize(images[frame.ao.x],0);
+    // Material vertex clip Z is remapped to [0,w]. Vulkan viewport height is negative.
+    vec2 uv=clip.xy/clip.w*vec2(0.5,-0.5)+0.5;
+    if(length(uv-gl_FragCoord.xy/vec2(size))>0.12)return pusu_encode_receiver(result,diffuse);
+    vec2 pixel=uv*vec2(size)-0.5;
+    ivec2 base=ivec2(floor(pixel));
+    vec2 phase=fract(pixel);
+    vec3 irradiance=vec3(0);
+    float sum=0.0,weight=0.0,age=0.0;
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
+        vec4 old;vec3 rgb;
+        if(!pusu_ao_tap(base+ivec2(x,y),size,normal,clip.w,old,rgb))continue;
+        float w=(x==0?1.0-phase.x:phase.x)*(y==0?1.0-phase.y:phase.y);
+        irradiance+=w*rgb;
+        sum+=w*fract(old.x)*2.0;
+        age+=w*floor(old.x);
+        weight+=w;
+    }
+    if(weight<0.25)return pusu_encode_receiver(result,diffuse);
+    float previous=sum/weight;
+    // A moving blocker can change visibility even on a stationary receiver.
+    float delta=abs(current-previous);
+    if(delta>0.15)return pusu_encode_receiver(result,diffuse);
+    float count=min(round(age/weight)+1.0,delta>0.075?4.0:24.0);
+    if(frame.ao.w!=0u) {
+        vec3 prior=irradiance/weight;
+        // A bright object may enter the sampling cone without changing contact AO.
+        float change=length(prior-diffuse);
+        float blend=(1.0-1.0/min(count,12.0))*(1.0-smoothstep(0.025,0.085,change));
+        diffuse=mix(diffuse,prior,blend);
+    }
+    result.x=count+0.5*mix(previous,current,1.0/count);
+    return pusu_encode_receiver(result,diffuse);
+}
+float pusu_ao_spatial(vec3 position,vec3 face,out vec3 indirect) {
+    ivec2 pixel=ivec2(gl_FragCoord.xy);
+    ivec2 size=textureSize(images[frame.ao.x],0);
+    vec3 normal=pusu_ray_unit(face);
+    if(dot(normal,frame.camera_time.xyz-position)<0.0)normal=-normal;
+    float depth=1.0/gl_FragCoord.w;
+    vec4 center;
+    if(!pusu_ao_tap(pixel,size,normal,depth,center,indirect))return -1.0;
+    float visibility=fract(center.x)*2.0;
+    vec3 sum=4.0*indirect;float support=4.0;
+    float total=4.0*visibility,weight=4.0;
+    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
+        if(x==0&&y==0)continue;
+        vec4 neighbor;vec3 rgb;
+        if(!pusu_ao_tap(pixel+ivec2(x,y),size,normal,depth,neighbor,rgb))continue;
+        float v=fract(neighbor.x)*2.0;
+        float w=(x==0||y==0?2.0:1.0)*(1.0-smoothstep(0.02,0.08,abs(v-visibility)));
+        if(frame.ao.w!=0u) {
+            float tap=w*(1.0-smoothstep(0.015,0.065,length(rgb-indirect)));
+            sum+=tap*rgb;
+            support+=tap;
+        }
+        total+=v*w;
+        weight+=w;
+    }
+    indirect=sum/support;
+    return clamp(total/weight,0.70,1.0);
 }
 vec3 pusu_ray_reflection(uint instance_id,uint pass_id,PusuSurface surface,vec3 incident,vec3 probe_rgb,float lod) {
     if(frame.flags.z==0u||(passes[pass_id].modes.z&8u)==0u)return probe_rgb;
@@ -119,7 +365,8 @@ vec3 pusu_ray_reflection(uint instance_id,uint pass_id,PusuSurface surface,vec3 
     if(!pusu_ray_finite(footprint))return probe_rgb;
     // <=-2 is the shared evaluator's physical world-footprint convention;
     // -1 remains implicit raster sampling, nonnegative values explicit mip LOD.
-    vec4 color=pusu_evaluate_hit(hit_instance,hit,origin,direction,-2.0-footprint);
+    vec3 unused;
+    vec4 color=pusu_evaluate_hit(hit_instance,hit,origin,direction,-2.0-footprint,false,unused);
     if(!pusu_finite(color.rgb))return probe_rgb;
     // Hit algebra accumulates linear working color in HDR mode, whereas this
     // function replaces an encoded raw sample BEFORE the receiver's algebra.
@@ -136,8 +383,8 @@ vec3 pusu_enhanced_directional(uint instance_id,PusuSurface surface,vec3 legacy_
     float cosine=max(dot(normal,light),0.0);
     if(cosine<=0||frame.light_color.w<=0||
        !pusu_finite(pusu_ray_origin(surface.position,normal,light,pusu_ray_epsilon(surface.position)))||
-       (frame.flags.y!=0u&&!pusu_ray_finite(pusu_ray_receiver_footprint)))return vec3(0);
-    float visibility=pusu_ray_visibility(surface.position,normal,light,frame.light_direction.w);
+       ((frame.flags.y&1u)!=0u&&!pusu_ray_finite(pusu_ray_receiver_footprint)))return vec3(0);
+    float visibility=(frame.flags.y&1u)!=0u?pusu_ray_visibility(surface.position,normal,light,frame.light_direction.w):1.0;
     vec3 radiance=pusu_decode(max(legacy_albedo_proxy,vec3(0)))*frame.light_color.rgb*frame.light_color.w*cosine*visibility;
     // The material caller adds this exactly once on its eligible base pass;
     // nothing here multiplies/subtracts the original bake, grid or shadow stages.

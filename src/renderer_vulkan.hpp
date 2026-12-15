@@ -8,7 +8,7 @@ struct SDL_Window;
 namespace pusu {
 struct VulkanCapabilities {
     bool available{},hardware_ray_tracing{},msaa{},anisotropy{},bloom{},gamma{},vsync{};
-    bool ray_shadows{},ray_reflections{},hdr_tonemapping{};
+    bool ray_shadows{},ray_reflections{},ray_ao{}, ray_gi{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{},hdr_tonemapping{},temporal_upscale{},fsr_upscale{},fsr_frame_generation{};
     int max_msaa{},max_anisotropy{1};
     std::vector<int> msaa_values,anisotropy_values;
     std::vector<std::string> present_modes;
@@ -23,6 +23,7 @@ public:
     using LevelProgress=Renderer::LevelProgress;
     VulkanRenderer(SDL_Window*,AssetStore&,MaterialLibrary&,const Settings&);
     ~VulkanRenderer();
+    const VulkanCapabilities& capabilities() const noexcept;
     VulkanRenderer(const VulkanRenderer&)=delete;
     VulkanRenderer& operator=(const VulkanRenderer&)=delete;
     void resize(int drawable_width,int drawable_height);
@@ -37,8 +38,18 @@ public:
     void render_loading(std::span<const InterfaceQuad>);
     // An acquire skipped by resize/minimize has no screenshot/presentation to consume.
     bool frame_ready() const noexcept;
+    struct FrameCounts { std::uint64_t upscaled{}, native{}, generated{}; };
+    FrameCounts frame_counts() const noexcept;
+    // Read the interpolated presentation with current HUD before present.
+    void readback_generated(std::span<std::uint8_t> rgba,std::size_t row_pitch);
+    void scene_size(int& width, int& height) const noexcept;
+    // Self-test only. Read completed submissions without waiting on the current frame.
+    void set_gpu_timing(bool enabled) noexcept;
+    std::vector<double> take_gpu_times();
     // Copy the final SDR output before present, RGBA8/top-left; explicit transfer wait.
     void readback(std::span<std::uint8_t> rgba,std::size_t row_pitch);
+    // Synchronous diagnostic readback at scene_size, four floats per pixel.
+    void readback_ao(std::span<float> guide);
     // False on a skipped/out-of-date frame; only success permits after_present.
     bool present();
     void after_present(const RenderScene&,std::span<const InterfaceQuad> = {});

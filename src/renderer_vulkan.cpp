@@ -6,6 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace pusu {
 namespace {
@@ -40,6 +41,7 @@ VkInstance make_instance(SDL_Window* window) {
     VkInstance result{};checked(vkCreateInstance(&info,nullptr,&result),"create instance");return result;
 }
 struct Candidate {
+    std::uint32_t timestamp_bits{};
     VkPhysicalDevice physical{};VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceFeatures features{};std::uint32_t graphics{},present{};
     VkFormat depth{VK_FORMAT_UNDEFINED};bool rays{};
@@ -98,6 +100,7 @@ Candidate select_device(VkInstance instance,VkSurfaceKHR surface) {
             if(present&&current.present==invalid_id)current.present=i;
         }
         if(current.graphics==invalid_id||current.present==invalid_id)continue;
+        current.timestamp_bits=families[current.graphics].timestampValidBits;
         VkSurfaceCapabilitiesKHR surface_caps{};checked(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,surface,&surface_caps),"query surface capabilities");
         if(!(surface_caps.supportedUsageFlags&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))continue;
         const auto formats=surface_formats(physical,surface);
@@ -117,7 +120,23 @@ Candidate select_device(VkInstance instance,VkSurfaceKHR surface) {
             VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&as;vkGetPhysicalDeviceProperties2(physical,&properties);
             current.rays=as.maxPerStageDescriptorAccelerationStructures>=1&&as.maxDescriptorSetAccelerationStructures>=1&&as.maxGeometryCount&&as.maxPrimitiveCount&&as.maxInstanceCount;
         }
-        auto& caps=current.caps;caps.available=true;caps.hardware_ray_tracing=current.rays;caps.ray_shadows=current.rays;caps.ray_reflections=current.rays;
+        auto& caps=current.caps;caps.available=true;caps.hardware_ray_tracing=current.rays;caps.ray_shadows=current.rays;caps.ray_reflections=current.rays;caps.ray_area_lights=caps.ray_contacts=caps.ray_gi=caps.ray_ao=current.rays;
+        VkImageFormatProperties ao_format{};
+        caps.temporal_upscale=vkGetPhysicalDeviceImageFormatProperties(physical,
+            VK_FORMAT_R32G32B32A32_SFLOAT,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|
+            VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,0,&ao_format)==VK_SUCCESS;
+        caps.ray_ao_filter=current.rays&&caps.temporal_upscale;
+        const char* reason{};
+        constexpr auto guide=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT;
+        caps.fsr_upscale=(families[current.graphics].queueFlags&VK_QUEUE_COMPUTE_BIT)&&
+            current.features.independentBlend&&limits.maxColorAttachments>=2&&
+            format_support(physical,VK_FORMAT_R16G16_SFLOAT,guide)&&
+            format_support(physical,VK_FORMAT_R8_UNORM,guide|VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT)&&
+            format_support(physical,VK_FORMAT_D32_SFLOAT,VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)&&
+            format_support(physical,VK_FORMAT_R16G16B16A16_SFLOAT,VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)&&
+            Fsr3Upscaler::supported(physical,&reason);
+        caps.fsr_frame_generation=caps.fsr_upscale&&Fsr3Upscaler::frame_generation_supported(physical,VK_FORMAT_R8G8B8A8_UNORM,&reason);
         caps.bloom=true;caps.gamma=true;caps.hdr_tonemapping=true;caps.vsync=std::find(modes.begin(),modes.end(),VK_PRESENT_MODE_FIFO_KHR)!=modes.end();
         caps.msaa_values.push_back(0);
         for(const int samples:{2,4,8,16})if(sample_counts&static_cast<VkSampleCountFlagBits>(samples))caps.msaa_values.push_back(samples);
@@ -153,6 +172,7 @@ VulkanRenderer::State::State(SDL_Window* win,AssetStore& store,MaterialLibrary& 
     :window(win),assets(store),materials(library),settings(config) {
     try {
         initialize_device();validate_settings(settings);
+        pipeline_cache.initialize(device,properties);
         samples=settings.msaa?static_cast<VkSampleCountFlagBits>(settings.msaa):VK_SAMPLE_COUNT_1_BIT;
         initialize_raster();initialize_quality();initialize_ray_tracing();
         int width{},height{};SDL_Vulkan_GetDrawableSize(window,&width,&height);resize(width,height);recreate_swapchain();resources_dirty=true;
@@ -163,7 +183,7 @@ VulkanRenderer::State::State(SDL_Window* win,AssetStore& store,MaterialLibrary& 
 }
 VulkanRenderer::State::~State() {
     // Device loss cannot prevent releasing host-side ownership.
-    if(device)vkDeviceWaitIdle(device);
+    if(device&&vkDeviceWaitIdle(device)==VK_SUCCESS)pipeline_cache.save(device,properties);
     destroy_ray_tracing();destroy_raster();destroy_quality();destroy_device();
 }
 void VulkanRenderer::State::initialize_device() {
@@ -171,6 +191,7 @@ void VulkanRenderer::State::initialize_device() {
     if(!SDL_Vulkan_CreateSurface(window,instance,&surface))throw std::runtime_error(SDL_GetError());
     auto selected=select_device(instance,surface);physical=selected.physical;properties=selected.properties;
     graphics_family=selected.graphics;present_family=selected.present;depth_format=selected.depth;
+    if(selected.timestamp_bits)timestamp_mask=UINT64_MAX>>(64-selected.timestamp_bits);
     capabilities=std::move(selected.caps);rt_supported=selected.rays;rt_enabled=settings.ray_tracing;
     validate_settings(settings);vkGetPhysicalDeviceMemoryProperties(physical,&memory_properties);
     const float priority=1;
@@ -189,6 +210,10 @@ void VulkanRenderer::State::initialize_device() {
         VkPhysicalDeviceProperties2 queried{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};queried.pNext=&acceleration_properties;vkGetPhysicalDeviceProperties2(physical,&queried);
     }
     VkPhysicalDeviceFeatures enabled{};enabled.samplerAnisotropy=selected.features.samplerAnisotropy;enabled.shaderInt64=VK_TRUE;enabled.shaderSampledImageArrayDynamicIndexing=VK_TRUE;enabled.textureCompressionBC=selected.features.textureCompressionBC;
+    if(capabilities.fsr_upscale) {
+        enabled.independentBlend=VK_TRUE;
+        Fsr3Upscaler::enable_features(physical,enabled);
+    }
     VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};info.pNext=&features12;info.pEnabledFeatures=&enabled;
     info.queueCreateInfoCount=graphics_family==present_family?1:2;info.pQueueCreateInfos=queues.data();info.enabledExtensionCount=static_cast<std::uint32_t>(extensions.size());info.ppEnabledExtensionNames=extensions.data();
     checked(vkCreateDevice(physical,&info,nullptr,&device),"create logical device");
@@ -210,7 +235,9 @@ void VulkanRenderer::State::initialize_device() {
         checked(vkAllocateCommandBuffers(device,&commands,&frame.command),"allocate frame command");
         // Pools are slot-owned and reset only after that slot's submission fence.
         const auto image_limit=std::min(properties.limits.maxDescriptorSetSampledImages,properties.limits.maxPerStageDescriptorSampledImages);
-        const std::array<VkDescriptorPoolSize,6> sizes{{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,256},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2048},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,std::max(4096u,image_limit*2)},{VK_DESCRIPTOR_TYPE_SAMPLER,4864},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,768},{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,256}}};
+        // World, filtered receiver, generated UI and native UI each bind two image arrays.
+        const auto material_sets=capabilities.fsr_frame_generation?4u:3u;
+        const std::array<VkDescriptorPoolSize,6> sizes{{{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,256},{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2048},{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,std::max(4096u,std::min(8192u,image_limit)*material_sets)},{VK_DESCRIPTOR_TYPE_SAMPLER,4864},{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,768},{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,256}}};
         VkDescriptorPoolCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};descriptors.maxSets=256;
         descriptors.poolSizeCount=rt_enabled?6:5;descriptors.pPoolSizes=sizes.data();checked(vkCreateDescriptorPool(device,&descriptors,nullptr,&frame.descriptors),"create frame descriptor pool");
     }
@@ -222,6 +249,7 @@ void VulkanRenderer::State::initialize_device() {
 }
 void VulkanRenderer::State::destroy_device() noexcept {
     if(device) {
+        if(pipeline_cache.handle)vkDestroyPipelineCache(device,pipeline_cache.handle,nullptr);
         destroy_swapchain();
         for(auto& frame:frames) {
             for(auto& block:frame.uploads)destroy_buffer(block.buffer);
@@ -233,6 +261,7 @@ void VulkanRenderer::State::destroy_device() noexcept {
             if(frame.pool)vkDestroyCommandPool(device,frame.pool,nullptr);
             if(frame.acquired)vkDestroySemaphore(device,frame.acquired,nullptr);
             if(frame.fence)vkDestroyFence(device,frame.fence,nullptr);
+            if(frame.timestamps)vkDestroyQueryPool(device,frame.timestamps,nullptr);
             frame={};
         }
         if(immediate_pool)vkDestroyCommandPool(device,immediate_pool,nullptr);
@@ -244,9 +273,17 @@ void VulkanRenderer::State::destroy_device() noexcept {
     surface={};instance={};
 }
 void VulkanRenderer::State::validate_settings(const Settings& config) const {
+    validate_fsr(config);
+    if(config.fsr_upscale&&!capabilities.fsr_upscale)throw std::runtime_error("FSR upscaling unavailable in this Vulkan build or on this GPU");
+    if(config.fsr_frame_generation&&!capabilities.fsr_frame_generation)throw std::runtime_error("FSR frame generation unavailable on this device");
+    if(config.render_scale<50||config.render_scale>100)throw std::runtime_error("Vulkan render scale must be 50 to 100 percent");
     const auto contains=[](const auto& values,int value){return std::find(values.begin(),values.end(),value)!=values.end();};
     if(!contains(capabilities.msaa_values,config.msaa))throw std::runtime_error("Requested Vulkan MSAA count is not supported by this device's float color/depth formats");
     if(!contains(capabilities.anisotropy_values,config.anisotropy))throw std::runtime_error("Requested Vulkan anisotropy is not supported by this device");
+    if(config.render_scale<100&&config.temporal_upscale&&!capabilities.temporal_upscale)
+        throw std::runtime_error("Temporal upscaling requires a sampled FP32 receiver target");
+    if(config.ray_tracing&&config.ray_ao&&config.ray_ao_filter&&!capabilities.ray_ao_filter)
+        throw std::runtime_error("Vulkan device does not support the temporal AO receiver format");
     if(config.ray_tracing&&!rt_supported)throw std::runtime_error("Requested Vulkan hardware ray queries are unavailable on the selected presentable device");
     if(!config.vsync&&std::none_of(capabilities.present_modes.begin(),capabilities.present_modes.end(),[](const auto& mode){return mode=="immediate"||mode=="mailbox"||mode=="fifo_relaxed";}))throw std::runtime_error("Vulkan VSync-off requested but no non-FIFO present mode is available");
     const auto finite_range=[](float value,float low,float high){return std::isfinite(value)&&value>=low&&value<=high;};
@@ -308,10 +345,19 @@ void VulkanRenderer::State::resize(int width,int height) {
 void VulkanRenderer::State::apply_settings(const Settings& config) {
     validate_settings(config);
     if(config.ray_tracing!=rt_enabled)throw std::runtime_error("Changing Vulkan hardware ray-query device enablement requires a new launch");
-    const bool targets=config.msaa!=settings.msaa||config.vsync!=settings.vsync;
+    const bool targets=config.msaa!=settings.msaa||config.vsync!=settings.vsync||
+        (rt_enabled&&(config.ray_ao&&config.ray_ao_filter)!=(settings.ray_ao&&settings.ray_ao_filter))||
+        (config.render_scale<100&&config.temporal_upscale!=settings.temporal_upscale)||
+        config.fsr_upscale!=settings.fsr_upscale||config.fsr_frame_generation!=settings.fsr_frame_generation||
+        (config.fsr_upscale&&config.hdr_tonemapping!=settings.hdr_tonemapping)||
+        config.render_scale!=settings.render_scale||
+        (config.render_scale<100&&config.hdr_tonemapping!=settings.hdr_tonemapping);
     const bool resources=config.anisotropy!=settings.anisotropy;
     const bool history_changed=config.hdr_tonemapping!=settings.hdr_tonemapping;
     if(acquired)throw std::runtime_error("Vulkan settings must be applied before frame acquisition");
+    const bool diffuse_changed=(config.ray_gi&&config.ray_gi_filter)!=(settings.ray_gi&&settings.ray_gi_filter)||
+        (config.ray_gi&&config.ray_gi_filter&&config.ray_gi_second_bounce!=settings.ray_gi_second_bounce);
+    if(resources||history_changed||diffuse_changed||config.reference_fov!=settings.reference_fov)ao_history.valid=fsr_valid=false;
     if(resources)wait_idle();
     settings=config;samples=config.msaa?static_cast<VkSampleCountFlagBits>(config.msaa):VK_SAMPLE_COUNT_1_BIT;
     if(resources)refresh_samplers();
@@ -320,6 +366,7 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
 }
 void VulkanRenderer::State::apply_original_options(const OriginalGraphicsOptions& options) {
     if(options==original)return;
+    ao_history.valid=fsr_valid=false;
     if(acquired)throw std::runtime_error("Original graphics options must be applied before Vulkan frame acquisition");
     // Divisors/filter interpretation remains the original shared policy, not a new Vk-only enum.
     if(options.texture_divisor<1||options.lightmap_divisor<1||options.reflection_divisor<1||options.motion_blur_size<1||options.motion_blur_frames<2||options.motion_blur_frames>10)
@@ -334,7 +381,7 @@ void VulkanRenderer::State::apply_original_options(const OriginalGraphicsOptions
     if(resources){
         // Resource replacement is not a scene transition: retain the committed BSP identity/path.
         const auto* committed_level=level;const auto committed_generation=generation;
-        destroy_raster();level=committed_level;generation=committed_generation;
+        destroy_ray_tracing();destroy_raster();level=committed_level;generation=committed_generation;
     }
     original=options;
     if(resources){initialize_raster();resources_dirty=true;reflections_pending=true;}
@@ -352,6 +399,13 @@ void VulkanRenderer::State::service_window() {
 void VulkanRenderer::State::retire_frame(FrameSlot& frame) {
     if(frame.recording)throw std::runtime_error("Vulkan cannot retire a recording frame");
     if(frame.submitted){checked(vkWaitForFences(device,1,&frame.fence,VK_TRUE,UINT64_MAX),"wait reusable frame");completed_serial=std::max(completed_serial,frame.serial);frame.submitted=false;}
+    if(frame.timed) {
+        std::uint64_t ticks[2]{};
+        checked(vkGetQueryPoolResults(device,frame.timestamps,0,2,sizeof ticks,ticks,sizeof ticks[0],
+                                     VK_QUERY_RESULT_64_BIT),"read completed GPU timestamps");
+        gpu_times.push_back(double((ticks[1]-ticks[0])&timestamp_mask)*properties.limits.timestampPeriod/1e6);
+        frame.timed=false;
+    }
     for(auto as:frame.retired_acceleration)if(as&&destroy_acceleration)destroy_acceleration(device,as,nullptr);
     for(auto& buffer:frame.retired_buffers)destroy_buffer(buffer);
     for(auto& image:frame.retired_images)destroy_image(image);
@@ -361,12 +415,13 @@ void VulkanRenderer::State::retire_frame(FrameSlot& frame) {
     checked(vkResetCommandPool(device,frame.pool,0),"reset frame command pool");
     checked(vkResetDescriptorPool(device,frame.descriptors,0),"reset frame descriptor pool");
 }
-bool VulkanRenderer::State::begin_frame() {
+bool VulkanRenderer::State::begin_frame(bool continuation) {
     if(acquired)throw std::runtime_error("Vulkan previous frame has not been presented");
     if(immediate_recording)throw std::runtime_error("Vulkan loading callback crossed an unfinished upload batch");
     presented=false;frame_rendered=false;
     int width{},height{};SDL_Vulkan_GetDrawableSize(window,&width,&height);resize(width,height);
     if(width<=0||height<=0)return false;
+    if(continuation&&(recreate_pending||!swapchain))return false;
     if(recreate_pending||!swapchain)recreate_swapchain();
     if(!swapchain||!extent.width||!extent.height)return false;
     auto& frame=frames[frame_index];retire_frame(frame);
@@ -390,10 +445,44 @@ void VulkanRenderer::State::submit_frame() {
     frame.submitted=true;frame.serial=++submission_serial;swap_images[image_index].in_flight=frame.fence;frame_rendered=true;
 }
 bool VulkanRenderer::State::present() {
+    if(!generated_pending) {
+        const bool ok=present_one();
+        if(ok&&capture_mode==CaptureMode::ordinary)++frame_counts.native;
+        if(!ok)fsr_valid=false;
+        return ok;
+    }
+    generated_pending=false;
+    // Each presentation owns its own acquire semaphore and swapchain image.
+    // Only the second one advances game history and the native frame counter.
+    // Start the pacing interval only when the midpoint is ready for display.
+    if(present_mode!=VK_PRESENT_MODE_FIFO_KHR)
+        checked(vkWaitForFences(device,1,&frames[frame_index].fence,VK_TRUE,UINT64_MAX),"wait interpolated frame");
+    const auto midpoint=std::chrono::steady_clock::now();
+    if(!present_one()){fsr_valid=false;return false;}
+    ++frame_counts.generated;
+    if(!begin_frame(true)){fsr_valid=false;return false;}
+    auto& frame=frames[frame_index];
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    checked(vkBeginCommandBuffer(frame.command,&begin),"begin native presentation");
+    frame.recording=true;
+    record_output_to_swapchain(frame.command);
+    submit_frame();
+    // FIFO already paces the pair. Other modes can replace the midpoint immediately.
+    if(present_mode!=VK_PRESENT_MODE_FIFO_KHR)
+        std::this_thread::sleep_until(midpoint+std::chrono::duration<float,std::milli>(fsr_period_ms*.5f));
+    const bool ok=present_one();
+    if(ok)++frame_counts.native;
+    else fsr_valid=false;
+    return ok;
+}
+bool VulkanRenderer::State::present_one() {
     if(!acquired||!frame_rendered)return false;
     const auto complete=swap_images[image_index].complete;
     VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};info.waitSemaphoreCount=1;info.pWaitSemaphores=&complete;info.swapchainCount=1;info.pSwapchains=&swapchain;info.pImageIndices=&image_index;
     const auto result=vkQueuePresentKHR(present_queue,&info);
+    // The replay records intervals only for frames that reached presentation.
+    if(result==VK_ERROR_OUT_OF_DATE_KHR){frames[frame_index].timed=false;ao_history.valid=false;}
     acquired=false;frame_rendered=false;frame_index=(frame_index+1)%static_cast<std::uint32_t>(frames.size());
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate_pending=true;presented=false;return false;}
     if(result==VK_SUBOPTIMAL_KHR)recreate_pending=true;else checked(result,"present image");
@@ -517,21 +606,27 @@ void VulkanRenderer::State::transition_image(VkCommandBuffer command,Image& imag
     if(image.layout==VK_IMAGE_LAYOUT_UNDEFINED){barrier.srcAccessMask=0;source_stage=VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;}
     vkCmdPipelineBarrier(command,source_stage,destination_stage,0,0,nullptr,0,nullptr,1,&barrier);image.layout=layout;
 }
-void VulkanRenderer::State::readback(std::span<std::uint8_t> rgba,std::size_t row_pitch) {
-    if(!acquired||!frame_rendered)throw std::runtime_error("Vulkan SDR readback requires a rendered frame before present");
-    const auto width=static_cast<std::size_t>(extent.width),height=static_cast<std::size_t>(extent.height);
-    if(width>std::numeric_limits<std::size_t>::max()/4)throw std::runtime_error("Vulkan readback width overflow");
-    const auto row=width*4;
+void VulkanRenderer::State::readback(std::span<std::uint8_t> rgba,std::size_t row_pitch,bool ao,bool generated) {
+    if(!acquired||!frame_rendered)throw std::runtime_error("Vulkan readback requires a rendered frame before present");
+    if(ao&&!ao_history.valid)throw std::runtime_error("No temporal AO receiver for this frame");
+    if(generated&&!generated_pending)throw std::runtime_error("No interpolated frame available");
+    auto& image=ao?ao_history.targets[ao_history.write^1u].color:generated?fsr_generated_target.color:output_target.color;
+    const auto size=ao?scene_target.extent:extent;
+    if(image.format!=(ao?VK_FORMAT_R32G32B32A32_SFLOAT:VK_FORMAT_R8G8B8A8_UNORM)||
+       image.extent.width!=size.width||image.extent.height!=size.height)
+        throw std::runtime_error("Vulkan readback target format or size mismatch");
+    const auto width=static_cast<std::size_t>(size.width),height=static_cast<std::size_t>(size.height);
+    const std::size_t pixel_bytes=ao?16:4;
+    if(width>std::numeric_limits<std::size_t>::max()/pixel_bytes)throw std::runtime_error("Vulkan readback width overflow");
+    const auto row=width*pixel_bytes;
     if(!height||row_pitch<row||(height-1&&row_pitch>(std::numeric_limits<std::size_t>::max()-row)/(height-1)))throw std::runtime_error("Vulkan readback row pitch overflow or undersized pitch");
     const auto required=(height-1)*row_pitch+row;
     if(rgba.size()<required||height>std::numeric_limits<std::size_t>::max()/row)throw std::runtime_error("Vulkan readback output span is too small");
-    auto& image=output_target.color;
-    if(image.format!=VK_FORMAT_R8G8B8A8_UNORM||image.extent.width!=extent.width||image.extent.height!=extent.height)throw std::runtime_error("Vulkan final SDR target is not RGBA8 drawable size");
     Buffer staging=create_buffer(row*height,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     try {
         const auto command=begin_commands();const auto previous=image.layout;
         transition_image(command,image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
-        VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={extent.width,extent.height,1};vkCmdCopyImageToBuffer(command,image.handle,image.layout,staging.handle,1,&copy);
+        VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={size.width,size.height,1};vkCmdCopyImageToBuffer(command,image.handle,image.layout,staging.handle,1,&copy);
         VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;host.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;host.buffer=staging.handle;host.size=VK_WHOLE_SIZE;
         vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
         transition_image(command,image,previous,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);finish_commands(command,true);
@@ -539,6 +634,15 @@ void VulkanRenderer::State::readback(std::span<std::uint8_t> rgba,std::size_t ro
         for(std::size_t y=0;y<height;++y)std::memcpy(rgba.data()+y*row_pitch,static_cast<const std::uint8_t*>(staging.mapped)+y*row,row);
     }catch(...){destroy_buffer(staging);throw;}
     destroy_buffer(staging);
+}
+bool VulkanRenderer::State::camera_continuous() const {
+    const auto& old=ao_history.camera;
+    const auto delta=camera.position-old.position;
+    const float facing=camera.view[2]*old.view[2]+camera.view[6]*old.view[6]+camera.view[10]*old.view[10];
+    // Reject cuts beyond two hull widths, 30 degrees, projection changes or long time gaps.
+    return tick_milliseconds-ao_history.tick<=500&&
+        camera.reference_fov_degrees==old.reference_fov_degrees&&camera.near_plane==old.near_plane&&
+        delta.x*delta.x+delta.y*delta.y+delta.z*delta.z<44.0f*44.0f&&facing>0.8660254f;
 }
 void VulkanRenderer::State::render(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     if(acquired||immediate_recording)throw std::runtime_error("Vulkan render called across an unfinished frame/upload");
@@ -548,22 +652,71 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     prepare_resources(scene,quads);resources_dirty=false;
     // Republish replacement cube images synchronously, before acquiring/recording ordinary sampling.
     if(scene.level&&original.reflections&&reflections_pending&&!reflection_path.empty())prepare_cube_resources(scene,reflection_path);
-    if(!begin_frame())return;
+    if(!begin_frame()){ao_history.valid=fsr_valid=false;return;}
+    fsr_active=false;
     prepare_frame_geometry(scene);
-    if(rt_enabled){prepare_acceleration(scene);update_ray_parameters(scene);}
+    prepare_fsr(scene);
+    if(rt_enabled) {
+        prepare_acceleration(scene);
+        update_ray_parameters(scene);
+        gpu_frame.ao[3]=(gpu_frame.flags[1]&(32u|4u))==(32u|4u)&&settings.ray_gi_filter;
+    }
     auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin frame command");frame.recording=true;
+    if(timing) {
+        if(!frame.timestamps) {
+            VkQueryPoolCreateInfo pool{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            pool.queryType=VK_QUERY_TYPE_TIMESTAMP;
+            pool.queryCount=2;
+            checked(vkCreateQueryPool(device,&pool,nullptr,&frame.timestamps),"create GPU timestamp pool");
+        }
+        vkCmdResetQueryPool(frame.command,frame.timestamps,0,2);
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,frame.timestamps,0);
+    }
     if(rt_enabled)record_acceleration(frame.command);
     upload_material_tables(frame.command);
+    if(fsr_active)record_fsr_inputs(frame.command,scene);
+    const bool filter=(gpu_frame.flags[1]&32u)!=0;
+    store_scene=previous_scene.framebuffer&&scene.level&&!(original.motion_blur&&scene.player_effect);
+    const bool receiver_pass=filter||store_scene;
+    if(receiver_pass) {
+        // The receiver and scene use distinct descriptor sets. Never sample an active attachment.
+        auto& receiver=ao_history.targets[ao_history.write];
+        begin_target(frame.command,receiver,{});
+        record_world_entities(frame.command,scene,CaptureMode::ordinary);
+        end_target(frame.command,receiver);
+        if(filter)bind_material_tables(receiver.color.view);
+    }
     begin_target(frame.command,scene_target,scene.clear_color);
     record_world_entities(frame.command,scene,CaptureMode::ordinary);record_history_consume(frame.command,scene);
-    if(!settings.hdr_tonemapping)record_interface(frame.command,quads);
-    end_target(frame.command,scene_target);record_post(frame.command);
-    if(settings.hdr_tonemapping)record_interface(frame.command,quads);
-    end_target(frame.command,output_target);record_output_to_swapchain(frame.command);submit_frame();
+    record_post(frame.command,quads);
+    end_target(frame.command,output_target);
+    if(store_scene)record_scene_history(frame.command);
+    record_output_to_swapchain(frame.command);
+    if(timing)vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,1);
+    submit_frame();
+    frame.timed=timing;
+    fsr_valid=fsr_active;
+    if(fsr_active) {
+        ++fsr_index;
+        ++frame_counts.upscaled;
+    }
+    previous_scene_valid=store_scene;
+    ao_history.valid=receiver_pass;
+    if(receiver_pass||fsr_active) {
+        if(receiver_pass)ao_history.write^=1u;
+        ao_history.camera=camera;
+        ao_history.projection=view_projection;
+        ao_history.tick=tick_milliseconds;
+        ao_history.phase=gpu_frame.ao[2]+1;
+    }
+    if(fsr_active)commit_fsr_inputs();
 }
 void VulkanRenderer::State::render_loading(std::span<const InterfaceQuad> quads) {
     if(acquired||immediate_recording)throw std::runtime_error("Vulkan loading render called across an unfinished frame/upload");
+    ao_history.valid=false;
+    store_scene=previous_scene_valid=false;
+    fsr_valid=fsr_active=generated_pending=false;
     capture_mode=CaptureMode::loading;
     // Game has already destroyed the outgoing Level at precommit progress callbacks.
     // Retire the upload slot, admit only UI, and leave world identity/dirty state untouched.
@@ -573,15 +726,14 @@ void VulkanRenderer::State::render_loading(std::span<const InterfaceQuad> quads)
     auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin loading command");frame.recording=true;upload_material_tables(frame.command);
     begin_target(frame.command,scene_target,{0,0,0,1});
-    if(!settings.hdr_tonemapping)record_interface(frame.command,quads);
-    end_target(frame.command,scene_target);record_post(frame.command);
-    if(settings.hdr_tonemapping)record_interface(frame.command,quads);
+    record_post(frame.command,quads);
     end_target(frame.command,output_target);record_output_to_swapchain(frame.command);submit_frame();
 }
 
 VulkanRenderer::VulkanRenderer(SDL_Window* window,AssetStore& assets,MaterialLibrary& materials,const Settings& settings)
     :state_(std::make_unique<State>(window,assets,materials,settings)){}
 VulkanRenderer::~VulkanRenderer()=default;
+const VulkanCapabilities& VulkanRenderer::capabilities() const noexcept { return state_->capabilities; }
 void VulkanRenderer::resize(int width,int height){state_->resize(width,height);}
 void VulkanRenderer::apply_settings(const Settings& settings){state_->apply_settings(settings);}
 void VulkanRenderer::apply_original_options(const OriginalGraphicsOptions& options){state_->apply_original_options(options);}
@@ -601,8 +753,20 @@ void VulkanRenderer::prepare_reflections(const RenderScene& scene,std::string_vi
 void VulkanRenderer::render(const RenderScene& scene,std::span<const InterfaceQuad> quads){state_->render(scene,quads);}
 void VulkanRenderer::render_loading(std::span<const InterfaceQuad> quads){state_->render_loading(quads);}
 void VulkanRenderer::readback(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch);}
+void VulkanRenderer::readback_ao(std::span<float> guide) {
+    state_->readback({reinterpret_cast<std::uint8_t*>(guide.data()),guide.size_bytes()},
+                     std::size_t(state_->scene_target.extent.width)*4*sizeof(float),true);
+}
+VulkanRenderer::FrameCounts VulkanRenderer::frame_counts() const noexcept{return state_->frame_counts;}
+void VulkanRenderer::readback_generated(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch,false,true);}
 bool VulkanRenderer::present(){return state_->present();}
 bool VulkanRenderer::frame_ready() const noexcept{return state_->acquired&&state_->frame_rendered;}
+void VulkanRenderer::scene_size(int& width,int& height) const noexcept {
+    width=int(state_->scene_target.extent.width);
+    height=int(state_->scene_target.extent.height);
+}
+void VulkanRenderer::set_gpu_timing(bool enabled) noexcept{state_->timing=enabled&&state_->timestamp_mask;}
+std::vector<double> VulkanRenderer::take_gpu_times(){return std::move(state_->gpu_times);}
 void VulkanRenderer::after_present(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     auto& state=*state_;if(!state.presented)return;
     if(state.capture_mode==CaptureMode::ordinary)state.record_history_after_present(scene,quads);

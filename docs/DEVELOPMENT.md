@@ -8,7 +8,7 @@ Install development headers/libraries and tools matching `CMakeLists.txt`. Distr
 
 - CMake **3.20+**, **Ninja**, a **C++20** compiler, `pkg-config`, and a working Linux development toolchain.
 - CMake packages: `OpenSSL` (component `Crypto`), `ZLIB`, `PNG`, `Threads`, `OpenGL`, `GLEW`, `Vulkan`.
-- pkg-config modules: `libarchive`, `gio-2.0`, `gtk+-3.0`, `json-c`, `sdl2`, `SDL2_image`, `SDL2_mixer`, `libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libswscale`.
+- pkg-config modules: `libarchive`, `libcurl >= 7.85`, `gio-2.0`, `gtk+-3.0`, `json-c`, `sdl2`, `SDL2_image`, `SDL2_mixer`, `libavformat`, `libavcodec`, `libavutil`, `libswresample`, `libswscale`.
 - `glslangValidator` or `glslang` for build-time Vulkan shader compilation.
 - libsquish: `squish.h` and the `squish` library.
 - Native libmsi: `libmsi.h` and `msi-1.0`; native libgcab: `libgcab.h` and `gcab-1.0`.

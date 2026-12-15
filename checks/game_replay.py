@@ -1,0 +1,110 @@
+"""Check a completed private New Game replay. Vulkan runs require sync validation."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import statistics
+
+
+def verify_opening_audio(cues):
+    paths = ["sound/demo/ilk_animasyon_nato.ogg", "sound/demo/ilk_animasyon_taksi.ogg",
+             "sound/dialog/fatih/fatih-GAIN_01.ogg", "sound/music_1.ogg"]
+    if [cue["path"] for cue in cues] != paths:
+        raise RuntimeError("missing or unexpected opening sound")
+    if len({cue["id"] for cue in cues}) != len(paths):
+        raise RuntimeError("opening sounds reused a playback identity")
+    last = -1
+    for cue in cues:
+        if (cue["id"] <= 0 or not last < cue["first_tick"] <= 0xffffffff
+                or not 0 <= cue["first_seconds"] < cue["furthest_seconds"] < math.inf):
+            raise RuntimeError(f"invalid opening sound progression {cue}")
+        last = cue["first_tick"]
+
+
+def verify(directory, renderer, rays, require_audio=False, require_ao=False, require_gpu=False, require_gi=False, require_contacts=False,
+           require_restore=False, require_collision=False):
+    log = (directory / "game.log").read_text(errors="replace")
+    if renderer == "vulkan":
+        if 'Inserted device layer "VK_LAYER_KHRONOS_validation"' not in log:
+            raise RuntimeError("Vulkan validation layer insertion was not recorded")
+        for line in log.splitlines():
+            if "Validation Error" in line or "SYNC-HAZARD" in line or "VUID-" in line:
+                raise RuntimeError(line)
+    result = json.loads((directory / "report.json").read_bytes())
+    if result["passed"] is not True or result["failure"]:
+        raise RuntimeError(result["failure"] or "replay failed")
+    if result["renderer"] != renderer or result["ray_tracing"] is not rays:
+        raise RuntimeError("unexpected renderer or ray tracing setting")
+    if require_ao and (renderer != "vulkan" or not rays or result.get("ray_ao") is not True):
+        raise RuntimeError("expected Vulkan ray-traced ambient occlusion")
+    for required, name in ((require_gi, "ray_gi"), (require_contacts, "ray_contacts")):
+        if required and (renderer != "vulkan" or not rays or result.get(name) is not True):
+            raise RuntimeError(f"expected Vulkan {name}")
+    state = result["observed"]
+    if state["level"] != "surlar_1" or not all(state[k] is True for k in
+            ("menu", "intro", "controlled", "paused", "resumed")) or not (state["distance"] > 0 and state["camera_distance"] > 0):
+        raise RuntimeError(f"incomplete New Game replay {state}")
+    if require_collision or "movement" in state or "door collision" in result.get("expected", ""):
+        trace = state.get("movement")
+        if (not isinstance(trace, dict) or trace.get("obstacle") != "int_door_04" or
+                any(type(trace.get(k)) is not int for k in ("first_contact", "steps", "tick")) or
+                not 0 < trace["first_contact"] < trace["steps"] or not 0 <= trace["tick"] <= 0xffffffff or
+                any(type(trace.get(k)) not in (float, int) for k in ("travelled", "requested")) or
+                not 0 <= trace["travelled"] < trace["requested"] < math.inf):
+            raise RuntimeError(f"missing or invalid opening door collision {trace}")
+    if require_restore or "checkpoint_restored" in state or "reload opening checkpoint" in result.get("expected", ""):
+        distance = state.get("restore_distance")
+        error = state.get("checkpoint_error")
+        if (state.get("checkpoint_restored") is not True or
+                not 0 < state["walk_generation"] < state["restored_generation"] or
+                not 0 < result["control_ms"] <= state["checkpoint_ms"] or
+                type(distance) not in (float, int) or not math.isfinite(distance) or
+                type(error) not in (float, int) or not 0 <= error < distance):
+            raise RuntimeError("missing opening checkpoint restore or unchanged scene")
+        save = (directory / "report.json.data/pusu/save/surlar_1_0.psv").read_bytes()
+        if (save[:8] != b"PUSUNSV4" or int.from_bytes(save[8:12], "little") != len(save)-44 or
+                hashlib.sha256(save[44:]).digest() != save[12:44]):
+            raise RuntimeError("invalid opening checkpoint envelope")
+    if "door02_pause_ms" in state or "door04_pause_ms" in state or "paused doors" in result.get("expected", ""):
+        for key, duration in (("door02_pause_ms", 2000), ("door04_pause_ms", 1975)):
+            value = state.get(key)
+            if type(value) is not int or not 1000 <= value < duration:
+                raise RuntimeError(f"missed opening pause {key}={value}")
+    if require_audio or "audio" in state:
+        verify_opening_audio(state.get("audio", []))
+    if not result["evidence"] or not all(Path(file).is_file() for file in result["evidence"]):
+        raise RuntimeError("missing gameplay readback")
+    frames = sorted(result["frame_ms"])
+    if sum(frames) < 2999.99 or not all(math.isfinite(t) and t > 0 for t in frames):
+        raise RuntimeError("invalid presentation intervals")
+    slow = frames[-math.ceil(.01 * len(frames)):]
+    metrics = dict(samples=len(frames), avg_fps=1000/statistics.mean(frames),
+                   low_1pct=1000/statistics.mean(slow),
+                   ms={p: frames[math.ceil(len(frames)*p/100)-1] for p in (50, 95, 99)})
+    gpu = result.get("gpu_frame_ms", [])
+    if require_gpu and not gpu:
+        raise RuntimeError("missing Vulkan GPU timestamps")
+    if gpu:
+        if len(gpu) != len(frames):
+            raise RuntimeError("GPU and presentation sample counts differ")
+        if renderer != "vulkan" or not all(type(t) in (int, float) and math.isfinite(t) and t > 0 for t in gpu):
+            raise RuntimeError("invalid GPU timings")
+        metrics.update(gpu_samples=len(gpu), gpu_mean_ms=statistics.mean(gpu), gpu_median_ms=statistics.median(gpu))
+    print(json.dumps(metrics))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("renderer", choices=("opengl", "vulkan"))
+    parser.add_argument("--rt", action="store_true")
+    parser.add_argument("--ao", action="store_true", help="Require Vulkan ray-traced ambient occlusion with --rt")
+    parser.add_argument("--gi", action="store_true", help="Require single-bounce indirect diffuse")
+    parser.add_argument("--contacts", action="store_true", help="Require ray-traced contact shadows")
+    parser.add_argument("--gpu-time", action="store_true", help="Require measured Vulkan GPU timestamps")
+    parser.add_argument("--opening-audio", action="store_true", help="Require mixer cursor evidence in the report")
+    parser.add_argument("--restore", action="store_true", help="Require actual opening checkpoint reload")
+    parser.add_argument("--collision", action="store_true", help="Require a blocked player sweep against door 04")
+    args = parser.parse_args()
+    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision)

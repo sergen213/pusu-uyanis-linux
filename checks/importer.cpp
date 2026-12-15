@@ -3,8 +3,15 @@
 #include <libmsi.h>
 #include <glib.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <signal.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <dlfcn.h>
 #include <utility>
 #include <openssl/evp.h>
+#include <cerrno>
 #include <array>
 #include <memory>
 #include <cassert>
@@ -132,11 +139,286 @@ static void reserve_msi_filename(const fs::path& msi, const char* reserved) {
     checked(libmsi_database_commit(database.get(), &error));
 }
 
+static auto file_identity(const fs::path& path) {
+    struct stat status {};
+    if (::stat(path.c_str(), &status)) throw std::runtime_error("cannot stat private fixture");
+    return std::pair{status.st_dev, status.st_ino};
+}
+
+static void own_fixture(const fs::path& root) {
+    static constexpr char hex[] = "0123456789abcdef";
+    std::string manifest = "PUSU-NATIVE-INSTALL-1\n";
+    for (const auto& [name, fingerprint] : snapshot(root)) {
+        if (!fingerprint.starts_with("file:")) continue;
+        for (unsigned char byte : fingerprint.substr(fingerprint.size() - 32)) {
+            manifest += hex[byte >> 4];
+            manifest += hex[byte & 15];
+        }
+        manifest += '\t' + name + '\n';
+    }
+    put(root / ".pusu-native-owned", manifest);
+}
+
+static void activity_fixture_marker(const fs::path& root) {
+    static constexpr char hex[] = "0123456789abcdef";
+    const auto game = snapshot(root / "bin").at("pusu-game");
+    std::string marker = "PUSU-NATIVE-ACTIVITY-LOCK-1\n";
+    for (unsigned char byte : game.substr(game.size() - 32)) {
+        marker += hex[byte >> 4];
+        marker += hex[byte & 15];
+    }
+    put(root / "share/pusu/activity-lock-version", marker + '\n');
+}
+
+static void runtime_updates(const fs::path& root) {
+    const auto installed = root / "update-install";
+    const auto runtime = root / "update-runtime";
+    for (const auto& directory : {installed, runtime}) {
+        for (const auto* child : {"bin", "lib", "share/pusu", "data/font"})
+            fs::create_directories(directory / child);
+        // Real native ELF fixtures, not synthetic headers or a substitute updater.
+        for (const auto* binary : {"pusu-game", "pusu-launcher"})
+            fs::copy_file("/proc/self/exe", directory / "bin" / binary);
+        put(directory / "lib/runtime-data", "old runtime bytes");
+        put(directory / "share/pusu/pusu.svg", "<svg/>");
+    }
+    put(installed / "data/font/console.fnt", "original retained asset");
+    put(installed / "original-notice.txt", "original retained notice");
+    put(installed / "share/pusu/removed-file", "obsolete owned runtime");
+    fs::create_directories(installed / "share/pusu/obsolete/nested");
+    put(installed / "share/pusu/obsolete/nested/asset", "obsolete owned subtree");
+    activity_fixture_marker(installed);
+    own_fixture(installed);
+    fs::create_directories(installed / "data/fo"); // Prefix of font, no owned descendants.
+    fs::create_directories(installed / "data/font/empty-user-dir");
+    put(installed / "data/save.psv", "user save bytes");
+    put(installed / "settings.ini", "user settings inside root");
+    const auto settings = root / "config/update-settings.ini";
+    const auto shortcut = root / "applications/update.desktop";
+    put(settings, "external user settings");
+    put(shortcut, "external shortcut");
+    const auto settings_before = snapshot(root / "config");
+    const auto shortcuts_before = snapshot(root / "applications");
+    const auto save_inode = file_identity(installed / "data/save.psv");
+    const auto settings_inode = file_identity(installed / "settings.ini");
+    const auto external_settings_inode = file_identity(settings);
+    const auto shortcut_inode = file_identity(shortcut);
+    const auto asset_time = fs::file_time_type::clock::now() - std::chrono::hours(72);
+    fs::last_write_time(installed / "data/font/console.fnt", asset_time);
+    fs::last_write_time(installed / "original-notice.txt", asset_time);
+    const auto retained_before = snapshot(installed);
+    const auto asset_before = snapshot(installed / "data");
+    put(runtime / "lib/runtime-data", "new runtime bytes");
+    put(runtime / "share/pusu/added-file", "new owned runtime");
+    for (const auto* binary : {"pusu-game", "pusu-launcher"}) {
+        std::ofstream changed(runtime / "bin" / binary, std::ios::binary | std::ios::app);
+        changed << "new release ELF trailing data";
+        if (!changed) throw std::runtime_error("cannot extend real ELF fixture");
+    }
+    activity_fixture_marker(runtime);
+    const auto before_bin = snapshot(installed / "bin");
+    pusu::update_runtime(installed, runtime);
+    assert(snapshot(installed / "bin") == snapshot(runtime / "bin"));
+    assert(snapshot(installed / "bin") != before_bin);
+    assert(snapshot(installed / "lib") == snapshot(runtime / "lib"));
+    assert(snapshot(installed / "share") == snapshot(runtime / "share"));
+    assert(!fs::exists(installed / "share/pusu/removed-file"));
+    assert(!fs::exists(installed / "share/pusu/obsolete"));
+    assert(fs::is_directory(installed / "data/fo"));
+    assert(fs::is_directory(installed / "data/font/empty-user-dir"));
+    assert(snapshot(installed / "data") == asset_before);
+    assert(fs::last_write_time(installed / "data/font/console.fnt") == asset_time);
+    assert(fs::hard_link_count(installed / "data/font/console.fnt") == 1);
+    assert(fs::last_write_time(installed / "original-notice.txt") == asset_time);
+    const auto retained_after = snapshot(installed);
+    for (const auto* name : {"original-notice.txt", "settings.ini"})
+        assert(retained_after.at(name) == retained_before.at(name));
+    std::ifstream manifest_stream(installed / ".pusu-native-owned", std::ios::binary);
+    const std::string manifest(std::istreambuf_iterator<char>(manifest_stream), {});
+    for (const auto* name : {"data/font/console.fnt", "original-notice.txt", "lib/runtime-data",
+                             "share/pusu/added-file", "bin/pusu-game", "bin/pusu-launcher"})
+        assert(manifest.find('\t' + std::string(name) + '\n') != std::string::npos);
+    for (const auto* name : {"data/save.psv", "settings.ini", "share/pusu/removed-file"})
+        assert(manifest.find('\t' + std::string(name) + '\n') == std::string::npos);
+    assert(file_identity(installed / "data/save.psv") == save_inode);
+    assert(file_identity(installed / "settings.ini") == settings_inode);
+    assert(snapshot(root / "config") == settings_before);
+    assert(snapshot(root / "applications") == shortcuts_before);
+    assert(file_identity(settings) == external_settings_inode);
+    assert(file_identity(shortcut) == shortcut_inode);
+    const auto expected_owned = snapshot(installed);
+    // A second update revalidates every retained owned entry and inventory.
+    pusu::update_runtime(installed, runtime);
+    assert(snapshot(installed) == expected_owned);
+
+    const auto reject_update = [&] {
+        const auto before = snapshot(root);
+        const auto old_root = file_identity(installed);
+        bool rejected = false;
+        try { pusu::update_runtime(installed, runtime); }
+        catch (const std::exception&) { rejected = true; }
+        assert(rejected);
+        assert(snapshot(root) == before);
+        assert(file_identity(installed) == old_root);
+    };
+    // Shortcut paths stay unchanged, so an icon format switch must not commit.
+    fs::remove(runtime / "share/pusu/pusu.svg");
+    put(runtime / "share/pusu/pusu.png", "replacement PNG icon");
+    reject_update(); // Existing SVG path cannot be replaced by a PNG-only runtime.
+    fs::remove(runtime / "share/pusu/pusu.png");
+    put(runtime / "share/pusu/pusu.svg", "<svg/>");
+    const auto png_install = root / "update-png-install";
+    fs::copy(installed, png_install, fs::copy_options::recursive);
+    fs::remove(png_install / ".pusu-native-owned");
+    fs::remove(png_install / "share/pusu/pusu.svg");
+    put(png_install / "share/pusu/pusu.png", "existing PNG icon");
+    own_fixture(png_install);
+    const auto before_icon_update = snapshot(root);
+    const auto png_root_inode = file_identity(png_install);
+    bool icon_rejected = false;
+    try { pusu::update_runtime(png_install, runtime); }
+    catch (const std::exception&) { icon_rejected = true; }
+    assert(icon_rejected); // Existing PNG path cannot be replaced by an SVG-only runtime.
+    assert(snapshot(root) == before_icon_update);
+    assert(file_identity(png_install) == png_root_inode);
+    fs::remove_all(png_install);
+    put(runtime / "share/pusu/activity-lock-version",
+        "PUSU-NATIVE-ACTIVITY-LOCK-1\n" + std::string(64, '0') + "\n");
+    reject_update(); // A stale new marker cannot assert game lock safety.
+    activity_fixture_marker(runtime);
+    fs::remove(runtime / "share/pusu/activity-lock-version");
+    reject_update(); // A release cannot remove the activity-lock protocol.
+    activity_fixture_marker(runtime);
+    const auto protocol_install = root / "update-protocol-install";
+    fs::copy(installed, protocol_install, fs::copy_options::recursive);
+    fs::remove(protocol_install / ".pusu-native-owned");
+    put(protocol_install / "share/pusu/activity-lock-version",
+        "PUSU-NATIVE-ACTIVITY-LOCK-1\n" + std::string(64, '0') + "\n");
+    own_fixture(protocol_install);
+    const auto protocol_before = snapshot(root);
+    const auto protocol_inode = file_identity(protocol_install);
+    std::string protocol_error;
+    try { pusu::update_runtime(protocol_install, runtime); }
+    catch (const std::exception& error) { protocol_error = error.what(); }
+    assert(protocol_error.find("does not match the owned game") != std::string::npos);
+    assert(snapshot(root) == protocol_before);
+    assert(file_identity(protocol_install) == protocol_inode);
+    fs::remove_all(protocol_install);
+    put(installed / "share/pusu/user-file", "unowned runtime user bytes");
+    put(runtime / "share/pusu/user-file", "conflicting release bytes");
+    reject_update();
+    fs::remove(runtime / "share/pusu/user-file");
+    const auto old_game = root / "held-game";
+    fs::rename(installed / "bin/pusu-game", old_game);
+    reject_update();
+    fs::rename(old_game, installed / "bin/pusu-game");
+    fs::copy_file(installed / "bin/pusu-game", old_game);
+    put(installed / "bin/pusu-game", "damaged owned executable");
+    reject_update();
+    fs::remove(installed / "bin/pusu-game");
+    fs::rename(old_game, installed / "bin/pusu-game");
+    fs::rename(installed / "data/font/console.fnt", root / "held-asset");
+    reject_update();
+    fs::rename(root / "held-asset", installed / "data/font/console.fnt");
+    // The copied check ELF loses its original $ORIGIN/../lib cohort. Use the
+    // actual loaded libmsi directory, not a colon-split absolute search path.
+    Dl_info msi_dependency{};
+    if (!::dladdr(::dlsym(RTLD_DEFAULT, "libmsi_database_new"), &msi_dependency) ||
+        !msi_dependency.dli_fname)
+        throw std::runtime_error("cannot resolve the actual native importer dependency directory");
+    const auto dependency_directory = fs::canonical(msi_dependency.dli_fname).parent_path();
+
+    const auto check_active_game = [&](const fs::path& target, bool legacy) {
+        int ready[2];
+        if (::pipe(ready)) throw std::runtime_error("cannot create child readiness pipe");
+        const auto child = ::fork();
+        if (child < 0) throw std::runtime_error("cannot fork owned game fixture");
+        if (!child) {
+            ::close(ready[0]);
+            if (::chdir(dependency_directory.c_str()) || ::setenv("LD_LIBRARY_PATH", ".", 1))
+                ::_exit(126);
+            const auto fd = std::to_string(ready[1]);
+            ::execl((target / "bin/pusu-game").c_str(), "pusu-game", "--hold-runtime", fd.c_str(), nullptr);
+            ::_exit(127);
+        }
+        ::close(ready[1]);
+        struct Child {
+            pid_t pid;
+            ~Child() {
+                ::kill(pid, SIGKILL);
+                while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+            }
+        } held{child};
+        char byte{};
+        assert(::read(ready[0], &byte, 1) == 1 && byte == 'R');
+        ::close(ready[0]);
+        const auto before = snapshot(root);
+        const auto target_inode = file_identity(target);
+        std::string failure;
+        try { pusu::update_runtime(target, runtime); }
+        catch (const std::exception& error) { failure = error.what(); }
+        assert(!failure.empty());
+        if (legacy)
+            assert(failure.find("running (PID " + std::to_string(child) + ")") != std::string::npos);
+        else
+            assert(failure.find("Installation parent is locked") != std::string::npos);
+        assert(snapshot(root) == before);
+        assert(file_identity(target) == target_inode);
+    };
+    check_active_game(installed, false); // Actual stable-parent LOCK_SH excludes the updater.
+    const auto legacy_install = root / "update-legacy-install";
+    fs::copy(installed, legacy_install, fs::copy_options::recursive);
+    fs::remove(legacy_install / ".pusu-native-owned");
+    fs::remove(legacy_install / "share/pusu/activity-lock-version");
+    own_fixture(legacy_install);
+    check_active_game(legacy_install, true); // Actual game inode wins over unrelated /proc ambiguity.
+    fs::remove_all(legacy_install);
+
+    const auto prior = snapshot(installed);
+    const auto prior_identity = file_identity(installed);
+    bool changed = false;
+    std::string error;
+    try {
+        pusu::update_runtime(installed, runtime, [&](double fraction, std::string_view) {
+            if (fraction != 0.99) return;
+            put(root / "new-save", "post-publication user bytes");
+            fs::rename(root / "new-save", installed / "data/save.psv");
+            changed = true;
+        });
+    } catch (const std::exception& failure) { error = failure.what(); }
+    assert(changed && !error.empty());
+    assert(file_identity(installed) == prior_identity);
+    assert(snapshot(installed) == prior);
+    fs::path recovery;
+    for (const auto& entry : fs::directory_iterator(root)) {
+        if (!entry.path().filename().string().starts_with(".pusu-stage")) continue;
+        assert(recovery.empty());
+        recovery = entry.path();
+    }
+    assert(!recovery.empty() && error.find(recovery.string()) != std::string::npos);
+    std::ifstream saved(recovery / "data/save.psv", std::ios::binary);
+    assert(std::string(std::istreambuf_iterator<char>(saved), {}) == "post-publication user bytes");
+    assert(snapshot(root / "config") == settings_before);
+    assert(snapshot(root / "applications") == shortcuts_before);
+    fs::remove_all(recovery);
+}
+
 
 int main(int argc, char** argv) {
 #ifdef NDEBUG
 #error Compile this assert-based check without NDEBUG (or pass -UNDEBUG).
 #endif
+    if (argc == 3 && std::string_view(argv[1]) == "--hold-runtime") {
+        const int fd = std::stoi(argv[2]);
+        const auto root = fs::canonical("/proc/self/exe").parent_path().parent_path();
+        const bool locked = fs::exists(root / "share/pusu/activity-lock-version");
+        const int activity = locked ?
+            ::open(root.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW) : -1;
+        if (locked && (activity < 0 || ::flock(activity, LOCK_SH | LOCK_NB))) return 4;
+        if (::write(fd, "R", 1) != 1) return 3;
+        ::close(fd);
+        for (;;) ::pause();
+    }
     if (argc != 1 && argc != 3 && argc != 4) {
         std::cerr << "Usage: importer-boundary-check [REAL_SOURCE REAL_RUNTIME [REAL_MSI]]\n";
         return 2;
@@ -195,6 +477,9 @@ int main(int argc, char** argv) {
         // A destination which is a regular file must also remain byte-for-byte intact.
         reject(root / "source-directory", root / "existing" / "unrelated-sentinel", install);
     }
+    fs::create_directories(root / "updates/config");
+    fs::create_directory(root / "updates/applications");
+    runtime_updates(root / "updates");
     if (argc >= 3) {
         const auto source = fs::absolute(argv[1]);
         const auto runtime = fs::absolute(argv[2]);
@@ -411,6 +696,21 @@ int main(int argc, char** argv) {
         assert(fs::is_regular_file(installed / "share" / "pusu" / "new-assets" / "actualfile"));
         assert(identity(installed / "data" / "unknown-save.sav") == save_identity);
         assert(identity(installed / "unknown-settings.ini") == settings_identity);
+        const auto before_runtime_assets = snapshot(installed / "data");
+        const auto before_runtime_apps = snapshot(root / "applications");
+        const auto before_runtime_desktop = snapshot(root / "desktop");
+        const auto before_runtime_config = snapshot(root / "config");
+        pusu::update_runtime(installed, runtime);
+        assert(snapshot(installed / "data") == before_runtime_assets);
+        assert(shader_times(installed / "data") == extracted_shader_times);
+        assert(snapshot(installed / "lib") == snapshot(runtime_lib));
+        assert(snapshot(installed / "share") == snapshot(runtime_share));
+        assert(!fs::exists(installed / "share/pusu/new-assets/actualfile"));
+        assert(identity(installed / "data/unknown-save.sav") == save_identity);
+        assert(identity(installed / "unknown-settings.ini") == settings_identity);
+        assert(snapshot(root / "applications") == before_runtime_apps);
+        assert(snapshot(root / "desktop") == before_runtime_desktop);
+        assert(snapshot(root / "config") == before_runtime_config);
         const auto recovery_directory = [&](const std::string& message) {
             fs::path recovery;
             for (const auto& entry : fs::directory_iterator(root)) {

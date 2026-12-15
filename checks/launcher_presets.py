@@ -1,0 +1,246 @@
+"""Real GTK preset replay. Run on a private display with dbus-run-session, PyGObject and AT-SPI."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import time
+
+import gi
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+
+
+def children(node):
+    for index in range(node.get_child_count()):
+        yield node.get_child_at_index(index)
+
+
+def tree(node):
+    yield node
+    for child in children(node):
+        yield from tree(child)
+
+
+def sensitive(node):
+    node.clear_cache()
+    return node.get_state_set().contains(Atspi.StateType.SENSITIVE)
+
+
+def check(args):
+    if not __debug__:
+        raise RuntimeError("Replay requires Python assertions")
+    out = args.out.resolve()
+    out.mkdir(parents=True, mode=0o700)
+    profile = out / "settings.ini"
+    config = ("renderer=opengl\nmsaa=0\nanisotropy=1\nrender_scale=73\ntemporal_upscale=1\nbloom=0\nray_tracing=0\n"
+              "ray_contacts=1\nray_gi_second_bounce=1\nray_gi_filter=1\nvirtual_light_enabled=1\nvirtual_light_azimuth=112\n"
+              "width=1024\nheight=768\ngamepad=0\nmusic_volume=0.25\nreference_fov=87\n")
+    raw = subprocess.check_output([args.bin / "pusu-game", "--capabilities"], text=True)
+    (out / "capabilities.json").write_text(raw)
+    backends = {b["name"]: b for b in json.loads(raw)["renderers"] if b["available"]}
+    assert "opengl" in backends, "This replay needs OpenGL for its initial profile"
+    if args.fsr_recovery:
+        if "vulkan" in backends:
+            config = config.replace("renderer=opengl", "renderer=vulkan")
+        config += "fsr_upscale=1\nfsr_frame_generation=1\nhdr_tonemapping=0\n"
+    profile.write_text(config)
+    Atspi.init()
+    child = subprocess.Popen([args.bin / "pusu-launcher", "--settings", profile, "--data", args.data])
+    try:
+        deadline = time.monotonic() + 30
+        buttons = {}
+        while time.monotonic() < deadline and child.poll() is None:
+            for app in children(Atspi.get_desktop(0)):
+                if app.get_process_id() == child.pid:
+                    buttons = {n.get_name(): n for n in tree(app) if n.get_role() == Atspi.Role.PUSH_BUTTON}
+                    break
+            ready = "1 Original" if args.fsr_recovery else "Save settings"
+            if ready in buttons and sensitive(buttons[ready]):
+                break
+            time.sleep(.2)
+        else:
+            raise RuntimeError(f"Launcher discovery did not finish. Found {list(buttons)}")
+
+        for node in tree(app):
+            if node.get_role() in (Atspi.Role.CHECK_BOX, Atspi.Role.SPIN_BUTTON):
+                for relation in node.get_relation_set():
+                    if relation.get_relation_type() == Atspi.RelationType.LABELLED_BY:
+                        buttons[relation.get_target(0).get_name()] = node
+        bounce = buttons["Second diffuse bounce"]
+        diffuse = buttons["Filter indirect diffuse lighting"]
+        temporal = buttons["Temporal upscaling"]
+        fsr = buttons["FSR upscaling"]
+        generation = buttons["FSR frame generation"]
+        if not args.fsr_recovery:
+            assert not any(map(sensitive, (temporal, fsr, generation)))
+        assert not sensitive(diffuse)
+        assert not sensitive(bounce)
+
+        def click(name):
+            if not sensitive(buttons[name]) or not buttons[name].do_action(0):
+                raise RuntimeError(f"Could not activate {name}")
+            time.sleep(.25)
+
+        def save(name):
+            old = profile.stat()
+            click("Save settings")
+            deadline = time.monotonic() + 8
+            while profile.stat().st_ino == old.st_ino:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"Save timed out for {name}")
+                time.sleep(.1)
+            text = profile.read_text()
+            (out / (name + ".ini")).write_text(text)
+            result = dict(line.split("=", 1) for line in text.splitlines())
+            for k in ("width", "height", "gamepad", "virtual_light_azimuth", "music_volume", "reference_fov"):
+                assert f"{k}={result[k]}\n" in config, (k, result[k])
+            return result
+
+        if args.fsr_recovery:
+            def enabled(value):
+                assert sensitive(buttons["Save settings"]) == value
+                assert sensitive(buttons["Play Pusu"]) == value
+
+            enabled(False)
+            assert sensitive(fsr) and sensitive(generation)
+            click("1 Original")
+            enabled(True)
+            click("0 Restore saved")
+            enabled(False)
+            assert profile.read_text() == config
+            features = backends.get("vulkan", {}).get("features", {})
+            if features:
+                click("Temporal upscaling")
+                enabled(features["fsr_frame_generation"])
+                assert profile.read_text() == config
+                assert not sensitive(temporal)
+                click("0 Restore saved")
+            click("FSR frame generation")
+            enabled(False)
+            click("FSR upscaling")
+            assert not sensitive(fsr) and not sensitive(generation)
+            if features:
+                enabled(features["temporal_upscale"])
+                click("Temporal upscaling")
+                assert sensitive(fsr) == features["fsr_upscale"]
+            enabled(True)
+            recovered = save("recovered")
+            assert recovered["fsr_upscale"] == recovered["fsr_frame_generation"] == "0"
+            if features.get("fsr_upscale"):
+                click("FSR upscaling")
+                assert not sensitive(temporal)
+                assert sensitive(generation) == features["fsr_frame_generation"]
+                if sensitive(generation):
+                    click("FSR frame generation")
+                    click("FSR upscaling")
+                    enabled(False)
+                    assert sensitive(generation)
+                    click("FSR upscaling")
+                enabled(True)
+                scaled = save("fsr-scaled")
+                assert scaled["render_scale"] == "73" and scaled["fsr_upscale"] == "1"
+                assert int(scaled["fsr_frame_generation"]) == features["fsr_frame_generation"]
+                for preset in ("1 Original", "2 Enhanced", "3 Ray-Traced"):
+                    if not sensitive(buttons[preset]):
+                        continue
+                    click(preset)
+                    if preset != "1 Original" and any(v in (2, 4) for v in backends["vulkan"]["hardware"]["msaa_values"]):
+                        assert not sensitive(fsr)
+                    assert not sensitive(generation)
+                    for node in (fsr, generation):
+                        node.clear_cache()
+                        assert not node.get_state_set().contains(Atspi.StateType.CHECKED)
+                    click("0 Restore saved")
+                    assert save("restored-fsr") == scaled
+                scale = buttons["Vulkan render scale (%):"]
+                assert scale.set_current_value(100)
+                time.sleep(.25)
+                assert sensitive(fsr) and save("fsr-native") == dict(scaled, render_scale="100")
+            (out / "result.json").write_text(json.dumps({"passed": True, "recovery": True,
+                "fsr_upscale": features.get("fsr_upscale", False),
+                "fsr_frame_generation": features.get("fsr_frame_generation", False)}) + "\n")
+            return
+
+        click("2 Enhanced")
+        click("0 Restore saved")
+        assert profile.read_text() == config
+        restored = save("restored")
+        for line in config.splitlines():
+            k, value = line.split("=")
+            assert restored[k] == value, (k, restored[k])
+        click("1 Original")
+        original = save("original")
+        assert original["temporal_upscale"] == "0" and not sensitive(temporal)
+        assert original["renderer"] == "opengl" and original["anisotropy"] == "1"
+        assert all(original[k] == "0" for k in ("msaa", "bloom", "ray_tracing", "ray_gi_second_bounce", "ray_gi_filter",
+                                                "hdr_tonemapping", "virtual_light_enabled"))
+        click("2 Enhanced")
+        enhanced = save("enhanced")
+        assert enhanced["temporal_upscale"] == "0" and not sensitive(temporal)
+        best = backends.get("vulkan", backends["opengl"])
+        assert enhanced["renderer"] == best["name"] and enhanced["ray_tracing"] == "0"
+        assert enhanced["ray_gi_second_bounce"] == "0" and not sensitive(bounce)
+        assert enhanced["ray_gi_filter"] == "0" and not sensitive(diffuse)
+        assert int(enhanced["msaa"]) == max(v for v in best["hardware"]["msaa_values"] if v <= 4)
+        assert int(enhanced["anisotropy"]) == max(best["hardware"]["anisotropy_values"])
+        assert int(enhanced["hdr_tonemapping"]) == best["features"]["hdr_tonemapping"]
+        assert int(enhanced["bloom"]) == best["features"]["bloom"]
+        click("1 Original")
+        click("0 Restore saved")
+        assert save("restored-enhanced") == enhanced
+        rt = best["features"]["hardware_ray_tracing"]
+        assert sensitive(buttons["3 Ray-Traced"]) == rt
+        if rt:
+            click("3 Ray-Traced")
+            traced = save("traced")
+            assert traced["renderer"] == "vulkan" and traced["ray_tracing"] == "1"
+            assert traced["virtual_light_enabled"] == "0"
+            for key in ("ray_shadows", "ray_reflections", "ray_ao", "ray_contacts", "ray_gi", "ray_area_lights"):
+                assert int(traced[key]) == best["features"][key], key
+            assert int(traced["ray_ao_filter"]) == (best["features"]["ray_ao"] and best["features"]["ray_ao_filter"])
+            assert traced["ray_gi_second_bounce"] == "0"
+            assert traced["ray_gi_filter"] == "0"
+            assert traced["temporal_upscale"] == "0" and not sensitive(temporal)
+            assert sensitive(diffuse) == (traced["ray_gi"] == traced["ray_ao_filter"] == "1")
+            assert sensitive(bounce) == best["features"]["ray_gi"]
+            if sensitive(bounce):
+                click("Second diffuse bounce")
+                for parent in ("Ray-traced indirect diffuse lighting", "Vulkan hardware ray tracing:"):
+                    click(parent)
+                    assert not sensitive(bounce), parent
+                    click(parent)
+                    assert sensitive(bounce), parent
+                custom = save("second-bounce")
+                assert custom == dict(traced, ray_gi_second_bounce="1")
+                for preset in ("2 Enhanced", "3 Ray-Traced"):
+                    click(preset)
+                    bounce.clear_cache()
+                    assert not bounce.get_state_set().contains(Atspi.StateType.CHECKED), preset
+                    click("0 Restore saved")
+                    assert sensitive(bounce) and bounce.get_state_set().contains(Atspi.StateType.CHECKED)
+                assert save("restored-second-bounce") == custom
+                if traced["ray_ao_filter"] == "1":
+                    assert sensitive(diffuse)
+                    click("Filter indirect diffuse lighting")
+                    for parent in ("Filter ray-traced ambient occlusion", "Ray-traced indirect diffuse lighting"):
+                        click(parent)
+                        assert not sensitive(diffuse)
+                        click(parent)
+                        assert sensitive(diffuse)
+                    assert save("diffuse") == dict(custom, ray_gi_filter="1")
+        (out / "result.json").write_text(json.dumps({"passed": True, "enhanced": best["name"], "rt": rt}) + "\n")
+        print("Verified Original, Enhanced, Restore saved. Ray-Traced available:", rt)
+    finally:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bin", type=Path)
+    parser.add_argument("data", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--fsr-recovery", action="store_true",
+                        help="Recover incompatible saved FSR settings and exercise available FSR controls")
+    check(parser.parse_args())

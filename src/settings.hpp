@@ -9,6 +9,8 @@ struct Settings {
     std::string renderer{"opengl"};
     int width{1280}, height{720};
     bool fullscreen{}, vsync{true};
+    int display_index{-1}, refresh_hz{};
+    bool gamepad{true};
     // Horizontal FOV at 4:3; preserve its vertical FOV as the viewport widens.
     float reference_fov{90.0f};
     // Original -100..100 slider; the controller applies its piecewise mapping.
@@ -17,7 +19,9 @@ struct Settings {
     float gamma{1.0f};
     bool bloom{true}, ray_tracing{true};
     // Vulkan-only preferences survive OpenGL launches without affecting GL.
-    bool ray_shadows{true}, ray_reflections{true}, hdr_tonemapping{true};
+    int render_scale{100}; // Percentage of each drawable dimension for the 3D scene.
+    bool ray_shadows{true}, ray_reflections{true}, ray_ao{}, ray_gi{}, ray_gi_second_bounce{}, ray_gi_filter{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, hdr_tonemapping{true}, temporal_upscale{};
+    bool fsr_upscale{}, fsr_frame_generation{};
     float exposure_ev{0.0f};
     // Explicit enhancement; original baked lighting is never a runtime sun.
     bool virtual_light_enabled{};
@@ -30,6 +34,9 @@ struct Settings {
 // Strict key=value native configuration. Missing file uses these defaults;
 // malformed or out-of-range values produce a useful error, not silent repair.
 Settings read_settings(const std::filesystem::path& path);
+// Check feature combinations after any renderer override. Reading remains
+// permissive here so that a stale selection can be corrected in the launcher.
+void validate_fsr(const Settings& settings);
 void write_settings(const std::filesystem::path& path, const Settings& settings);
 std::filesystem::path user_data_directory();
 std::filesystem::path user_settings_file();

@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.20)
+
+if(NOT DEFINED GAME OR NOT DEFINED OUTPUT)
+    message(FATAL_ERROR "Activity-lock marker generation requires GAME and OUTPUT")
+endif()
+file(SHA256 "${GAME}" game_sha256)
+get_filename_component(directory "${OUTPUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${directory}")
+file(WRITE "${OUTPUT}.pending" "PUSU-NATIVE-ACTIVITY-LOCK-1\n${game_sha256}\n")
+file(RENAME "${OUTPUT}.pending" "${OUTPUT}")

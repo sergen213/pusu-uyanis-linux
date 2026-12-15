@@ -8,7 +8,8 @@ struct GpuInstance { mat4 model; vec4 normal0; vec4 normal1; vec4 normal2; vec4 
 struct GpuGeometry { uvec4 addresses; uvec4 counts; };
 struct GpuTriangle { uvec4 vertices; uvec4 source; };
 struct GpuCoverage { uvec4 passes; };
-layout(set=0,binding=0,std140) uniform Frame { mat4 view; mat4 view_projection; vec4 camera_time; vec4 fog_color; vec4 fog_parameters; vec4 light_direction; vec4 light_color; vec4 quality; uvec4 flags; } frame;
+struct GpuAreaLight { vec4 center_area; vec4 normal; vec4 color; };
+layout(set=0,binding=0,std140) uniform Frame { mat4 view; mat4 view_projection; vec4 camera_time; vec4 fog_color; vec4 fog_parameters; vec4 light_direction; vec4 light_color; vec4 quality; uvec4 flags; GpuAreaLight area_lights[8]; mat4 ao_previous_projection; uvec4 ao; } frame;
 layout(set=0,binding=1,std430) readonly buffer Passes { GpuPass passes[]; };
 layout(set=0,binding=2,std430) readonly buffer Instances { GpuInstance instances[]; };
 layout(set=0,binding=3,std430) readonly buffer Geometries { GpuGeometry geometries[]; };
@@ -19,7 +20,14 @@ layout(set=0,binding=7) uniform sampler samplers[19];
 layout(set=0,binding=8,std430) readonly buffer Coverages { GpuCoverage coverages[]; };
 layout(set=0,binding=9,std430) readonly buffer CoveragePasses { uint coverage_passes[]; };
 layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer VertexWords { float words[]; };
-layout(push_constant) uniform Draw { uint instance; uint pass; uint flags; uint history_layer; } draw;
+layout(push_constant) uniform Draw {
+    uint instance; uint pass; uint flags; uint history_layer;
+#ifdef PUSU_FSR_INPUTS
+    mat4 previous_projection;
+    vec2 clip_jitter;
+    uvec2 previous_positions;
+#endif
+} draw;
 struct PusuSurface { vec3 position; vec3 normal; vec2 uv; vec2 light_uv; vec4 color; uint triangle_id; vec2 barycentrics; };
 bool pusu_finite(vec3 v) { return !any(isnan(v))&&!any(isinf(v)); }
 PusuSurface pusu_vertex(uint geometry_id,uint vertex_id) {
@@ -96,7 +104,7 @@ vec4 pusu_sample_texture(uint instance_id,uint pass_id,PusuSurface s,vec3 view_o
                 float side=float(textureSize(samplerCube(cubes[nonuniformEXT(p.binding.x)],samplers[nonuniformEXT(p.binding.y)]),0).x);
                 density=max(max(length(gx),length(gy)),length(gz))*side;
             }else {
-                vec2 size=vec2(textureSize(sampler2D(images[nonuniformEXT(p.binding.x)],samplers[nonuniformEXT(p.binding.y)]),0));
+                vec2 size=p.parameters.yz;
                 vec3 gx=dual1*delta1.x+dual2*delta2.x,gy=dual1*delta1.y+dual2*delta2.y;
                 density=max(length(gx)*size.x,length(gy)*size.y);
             }
@@ -148,14 +156,26 @@ vec4 pusu_blend_pass(uint pass_id,vec4 source,vec4 destination) {
     GpuPass p=passes[pass_id];if((p.modes.z&32u)==0u)return source;
     return source*pusu_blend_factor(p.blend.x,source,destination)+destination*pusu_blend_factor(p.blend.y,source,destination);
 }
-vec4 pusu_evaluate_hit(uint instance_id,PusuSurface s,vec3 origin,vec3 direction,float lod) {
+vec4 pusu_evaluate_hit(uint instance_id,PusuSurface s,vec3 origin,vec3 direction,float lod,bool diffuse,out vec3 albedo) {
+    albedo=vec3(0);
     GpuInstance i=instances[instance_id];vec4 result=vec4(0);bool depth_written=false;
     for(uint k=0;k<i.ranges.y;++k) {
         uint id=i.ranges.x+k;GpuPass p=passes[id];
         if((p.blend.z&5u)==5u&&!depth_written)continue;
-        vec4 c=pusu_sample_pass(instance_id,id,s,origin,direction,lod);
+        // Fog and view-dependent environment maps do not emit diffuse light.
+        if(diffuse&&(p.binding.z!=0u||p.binding.w>=2u))continue;
+        vec4 texel,c;
+        if(diffuse) {
+            texel=pusu_sample_texture(instance_id,id,s,origin,direction,lod);
+            c=pusu_modulate_pass(instance_id,id,s,texel);
+        } else c=pusu_sample_pass(instance_id,id,s,origin,direction,lod);
         if(any(isnan(c))||any(isinf(c)))return c;
         if(!pusu_pass_accepts_alpha(id,c.a))continue;
+        // Only an authored base texture or its multiplicative filter can reflect
+        // another bounce. Never reinterpret a lightmap or white fallback as paint.
+        if(diffuse&&p.binding.w==0u&&p.binding.x!=0u&&
+           ((p.modes.z&16u)!=0u||((p.modes.z&32u)!=0u&&p.blend.x==4u&&p.blend.y==0u)))
+            albedo=min(pusu_decode(clamp(texel.rgb,0,1)),vec3(0.85));
         if(frame.flags.x!=0u)c.rgb=pusu_decode(c.rgb);
         result=pusu_blend_pass(id,c,result);
         if((p.blend.z&3u)==3u)depth_written=true;

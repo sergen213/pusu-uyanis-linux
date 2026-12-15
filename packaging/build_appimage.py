@@ -21,6 +21,7 @@ SOURCE_KINDS = {"source", "recipe", "build-material"}
 # Keep the host dynamic loader, libc ABI and hardware-specific driver stack together.
 HOST_LIBRARIES = re.compile(
     r"^(?:ld-linux.*|lib(?:c|m|mvec|BrokenLocale|c_malloc_debug|thread_db|dl|pthread|rt|resolv|util|anl|nss_[^.]+)\.so(?:\..*)?"
+    r"|lib(?:wayland-(?:client|cursor|egl|server)|expat|ffi|xcb-dri3)\.so(?:\.[0-9]+)*"
     r"|lib(?:GLX_mesa|EGL_mesa|gbm|drm[^.]*|vulkan_(?:radeon|intel[^.]*|lvp|nouveau))\.so(?:\..*)?"
     r"|lib(?:nvidia[^.]*|cuda|nvcuvid)\.so(?:\..*)?)$"
 )
@@ -336,6 +337,25 @@ def publish_outputs(outputs):
 
 
 
+def has_activity_marker(game):
+    # CMake places share/ beside bin/. Flat runtime trees keep it beside the game.
+    directory = game.parent
+    roots = (directory.parent, directory) if directory.name == "bin" else (directory,)
+    found = False
+    for root in roots:
+        activity_marker = root / "share/pusu/activity-lock-version"
+        if not activity_marker.exists() and not activity_marker.is_symlink():
+            continue
+        if (activity_marker.is_symlink() or not activity_marker.is_file() or
+                activity_marker.stat().st_nlink != 1 or activity_marker.stat().st_size > 128):
+            raise ValueError(f"Unsafe activity lock protocol marker: {activity_marker}")
+        expected = f"PUSU-NATIVE-ACTIVITY-LOCK-1\n{digest(game)}\n"
+        if activity_marker.read_bytes() != expected.encode("ascii"):
+            raise ValueError("Activity lock protocol marker does not match the built game executable")
+        found = True
+    return found
+
+
 def package(args):
     patchelf = str(args.patchelf.resolve(strict=True)) if args.patchelf else tool("patchelf")
     appimagetool = tool("appimagetool")
@@ -343,6 +363,7 @@ def package(args):
     missing = [str(path) for path in binaries if not path.is_file()]
     if missing:
         raise ValueError("Native binaries are not built: " + ", ".join(missing))
+    has_activity_lock = has_activity_marker(binaries[BINARIES.index("pusu-game")])
     output = args.output.resolve()
     if output.exists() or output.is_symlink():
         raise ValueError(f"Refusing to overwrite existing output: {output}")
@@ -363,8 +384,18 @@ def package(args):
         share = appdir / "usr/share/pusu"
         share.mkdir(parents=True)
         records, external = copy_closure(binaries, [path.resolve(strict=True) for path in args.library_dir], appdir, patchelf, args.module)
+        if has_activity_lock:
+            # copy_closure has patched the packaged game's relative RPATH.
+            packaged_game = appdir / "usr/bin/pusu-game"
+            (share / "activity-lock-version").write_text(
+                f"PUSU-NATIVE-ACTIVITY-LOCK-1\n{digest(packaged_game)}\n", encoding="ascii")
         notices = bundle_licenses([*records, runtime_record], args.provenance.resolve(strict=True),
                                  appdir / "usr/share/licenses", strict=args.redistributable)
+        # The optional FidelityFX code links statically and escapes ELF dependency discovery.
+        amd = appdir / "usr/share/licenses/FidelityFX"
+        amd.mkdir()
+        for name in ("LICENSE.txt", "SOURCE.txt"):
+            shutil.copyfile(HERE.parent / "third_party/fidelityfx" / name, amd / name)
         companions = (build_source_companions(appdir, notices, Path(directory), source_prefix)
                       if source_prefix else [])
         schemas = package_schemas(appdir)
@@ -396,6 +427,7 @@ def package(args):
             "gtk_schemas": schemas,
             "runtime_data": [{"source": str(thai_dictionary), "packaged": str(thai_target.relative_to(appdir)),
                               "sha256": thai_dictionary_hash}],
+            "optional_fidelityfx_notices": {str(file.relative_to(appdir)): digest(file) for file in sorted(amd.iterdir())},
             "artwork": art_record, "game_assets": "Not bundled; extracted from the user's own disc image.",
             "build_tools": {
                 "patchelf": {"path": str(Path(patchelf).resolve()), "version": run(patchelf, "--version"),

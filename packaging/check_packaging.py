@@ -6,7 +6,7 @@ import json
 import tarfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from build_appimage import build_source_companions, digest, host_library, publish_outputs, validate_name
+from build_appimage import build_source_companions, digest, has_activity_marker, host_library, publish_outputs, validate_name
 from license_bundle import bundle_licenses
 
 
@@ -145,13 +145,28 @@ def check_source_companions():
 
 
 def main():
-    for name in ("libc.so.6", "libmvec.so.1", "libthread_db.so.1", "libpthread.so.0", "ld-linux-x86-64.so.2", "libGLX_mesa.so.0", "libdrm_amdgpu.so.1", "libvulkan_radeon.so", "libnvidia-glcore.so.590.1"):
+    for name in ("libc.so.6", "libmvec.so.1", "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1", "libwayland-server.so.0", "libexpat.so.1", "libffi.so.8", "libxcb-dri3.so.0", "libthread_db.so.1", "libpthread.so.0", "ld-linux-x86-64.so.2", "libGLX_mesa.so.0", "libdrm_amdgpu.so.1", "libvulkan_radeon.so", "libnvidia-glcore.so.590.1"):
         assert host_library(name), name
     for name in ("libGL.so.1", "libGLX.so.0", "libEGL.so.1", "libvulkan.so.1", "libmsi.so.0", "libstdc++.so.6", "libSDL2-2.0.so.0"):
         assert not host_library(name), name
     assert host_library("radeonsi_dri.so", Path("/usr/lib/dri/radeonsi_dri.so"))
     with TemporaryDirectory(prefix="pusu: packaging ") as directory:
         root = Path(directory)
+        game = root / "bin/pusu-game"
+        game.parent.mkdir()
+        game.write_bytes(b"test game")
+        assert not has_activity_marker(game)
+        marker = root / "share/pusu/activity-lock-version"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(f"PUSU-NATIVE-ACTIVITY-LOCK-1\n{digest(game)}\n")
+        assert has_activity_marker(game)
+        game.write_bytes(b"different build")
+        try:
+            has_activity_marker(game)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Accepted an activity marker for a different game")
         driver = root / "libvulkan_radeon.so"
         driver.touch()
         alias = root / "libplugin.so"

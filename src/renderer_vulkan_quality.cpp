@@ -15,9 +15,10 @@ void checked(VkResult result,const char* operation) {
 struct QualityPush {
     std::uint32_t operation{},hdr{},layer{},adapt{};
     float dx{},dy{},gamma{1},exposure{};
-    float strength{},alpha{1};std::uint32_t padding[2]{};
+    float strength{},alpha{1};std::uint32_t temporal{},packed{};
+    Matrix previous_clip{};
 };
-static_assert(sizeof(QualityPush)==48&&offsetof(QualityPush,dx)==16&&offsetof(QualityPush,strength)==32);
+static_assert(sizeof(QualityPush)==112&&offsetof(QualityPush,previous_clip)==48&&offsetof(QualityPush,dx)==16&&offsetof(QualityPush,strength)==32);
 Image& sampled(Target& target) {return target.samples==VK_SAMPLE_COUNT_1_BIT?target.color:target.resolve;}
 bool srgb_format(VkFormat format) {
     return format==VK_FORMAT_B8G8R8A8_SRGB||format==VK_FORMAT_R8G8B8A8_SRGB||format==VK_FORMAT_A8B8G8R8_SRGB_PACK32;
@@ -101,7 +102,7 @@ template<class State> VkPipeline screen_pipeline(State& s,VkRenderPass pass,VkSa
     info.pVertexInputState=&vertex;info.pInputAssemblyState=&assembly;info.pViewportState=&viewport;info.pRasterizationState=&raster;
     info.pMultisampleState=&multisample;info.pDepthStencilState=&depth;info.pColorBlendState=&color;info.pDynamicState=&dynamic;
     info.layout=s.post_layout;info.renderPass=pass;
-    VkPipeline result{};checked(vkCreateGraphicsPipelines(s.device,VK_NULL_HANDLE,1,&info,nullptr,&result),"Creating quality pipeline");return result;
+    VkPipeline result{};checked(vkCreateGraphicsPipelines(s.device,s.pipeline_cache.handle,1,&info,nullptr,&result),"Creating quality pipeline");return result;
 }
 template<class State> void screen_draw(State& s,VkCommandBuffer command,VkPipeline pipeline,Image& source,Image& bloom,QualityPush push) {
     VkDescriptorSetAllocateInfo allocate{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};allocate.descriptorPool=s.frames[s.frame_index].descriptors;
@@ -110,8 +111,11 @@ template<class State> void screen_draw(State& s,VkCommandBuffer command,VkPipeli
     const VkDescriptorImageInfo infos[]{
         {s.post_sampler,source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {s.post_sampler,bloom.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {s.history_sampler,s.history.image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-    std::array<VkWriteDescriptorSet,3> writes{};
+        {s.history_sampler,s.history.image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {s.guide_sampler,push.temporal?s.ao_history.targets[s.ao_history.write].color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {s.guide_sampler,push.temporal?s.ao_history.targets[s.ao_history.write^1u].color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {s.guide_sampler,push.temporal?s.previous_scene.color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    std::array<VkWriteDescriptorSet,std::size(infos)> writes{};
     for(std::uint32_t i=0;i<writes.size();++i){auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=set;w.dstBinding=i;
         w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;w.pImageInfo=&infos[i];}
     vkUpdateDescriptorSets(s.device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
@@ -134,10 +138,10 @@ template<class State> void invalidate(State& s,const Buffer& buffer) {
 } // namespace
 
 void VulkanRenderer::State::initialize_quality() {
-    std::array<VkDescriptorSetLayoutBinding,3> bindings{};
+    std::array<VkDescriptorSetLayoutBinding,6> bindings{};
     for(std::uint32_t i=0;i<bindings.size();++i){bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;}
-    VkDescriptorSetLayoutCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};descriptors.bindingCount=3;descriptors.pBindings=bindings.data();
+    VkDescriptorSetLayoutCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};descriptors.bindingCount=std::uint32_t(bindings.size());descriptors.pBindings=bindings.data();
     checked(vkCreateDescriptorSetLayout(device,&descriptors,nullptr,&post_descriptors),"Creating quality descriptor layout");
     VkPushConstantRange push{VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(QualityPush)};
     VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layout.setLayoutCount=1;layout.pSetLayouts=&post_descriptors;
@@ -147,22 +151,48 @@ void VulkanRenderer::State::initialize_quality() {
     sampler.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;sampler.addressModeU=sampler.addressModeV=sampler.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     sampler.borderColor=VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;sampler.maxLod=0;
     checked(vkCreateSampler(device,&sampler,nullptr,&post_sampler),"Creating quality sampler");
+    sampler.magFilter=sampler.minFilter=VK_FILTER_NEAREST;
+    checked(vkCreateSampler(device,&sampler,nullptr,&guide_sampler),"Creating receiver sampler");
+    sampler.magFilter=sampler.minFilter=VK_FILTER_LINEAR;
     sampler.addressModeU=sampler.addressModeV=sampler.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER;
     checked(vkCreateSampler(device,&sampler,nullptr,&history_sampler),"Creating original history sampler");
 }
 void VulkanRenderer::State::destroy_quality() noexcept {
     destroy_targets();
     if(post_sampler)vkDestroySampler(device,post_sampler,nullptr);
+    if(guide_sampler)vkDestroySampler(device,guide_sampler,nullptr);
     if(history_sampler)vkDestroySampler(device,history_sampler,nullptr);
     if(post_layout)vkDestroyPipelineLayout(device,post_layout,nullptr);
     if(post_descriptors)vkDestroyDescriptorSetLayout(device,post_descriptors,nullptr);
-    post_sampler={};history_sampler={};post_layout={};post_descriptors={};
+    guide_sampler={};post_sampler={};history_sampler={};post_layout={};post_descriptors={};
 }
 void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits sample_count) {
     if(!size.width||!size.height)return;
     extent=size;samples=sample_count;
     try {
-        make_target(*this,scene_target,size,VK_FORMAT_R16G16B16A16_SFLOAT,samples,true);
+        // Keep extent and projection tied to the drawable. Only the world viewport scales.
+        const auto scaled=[&](unsigned n){return std::max(1u,(n*unsigned(settings.render_scale)+50u)/100u);};
+        const VkExtent2D world{scaled(size.width),scaled(size.height)};
+        make_target(*this,scene_target,world,VK_FORMAT_R16G16B16A16_SFLOAT,samples,true);
+        if(settings.render_scale<100&&settings.temporal_upscale)
+            make_target(*this,previous_scene,world,VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
+        if(previous_scene.framebuffer||(rt_enabled&&settings.ray_ao&&settings.ray_ao_filter))
+            for(auto& target:ao_history.targets)
+                make_target(*this,target,world,VK_FORMAT_R32G32B32A32_SFLOAT,VK_SAMPLE_COUNT_1_BIT,true);
+        if(settings.fsr_upscale) {
+            const auto generation=settings.fsr_frame_generation?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_UNDEFINED;
+            fsr=std::make_unique<Fsr3Upscaler>(physical,device,world,size,settings.hdr_tonemapping,generation);
+            create_fsr_inputs(world);
+            constexpr auto usage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+            fsr_output=create_image(size,VK_FORMAT_R16G16B16A16_SFLOAT,usage);
+            if(fsr->generates()) {
+                fsr_interpolated=create_image(size,generation,usage);
+                make_target(*this,fsr_hudless,size,generation,VK_SAMPLE_COUNT_1_BIT,false);
+                make_target(*this,fsr_generated_target,size,generation,VK_SAMPLE_COUNT_1_BIT,false);
+            }
+        }
+        if(settings.fsr_upscale||(settings.render_scale<100&&!settings.hdr_tonemapping))
+            make_target(*this,composition_target,size,VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
         make_target(*this,output_target,size,VK_FORMAT_R8G8B8A8_UNORM,VK_SAMPLE_COUNT_1_BIT,false);
         VkExtent2D half{std::max(1u,size.width/2),std::max(1u,size.height/2)};
         for(auto& target:blur_targets)make_target(*this,target,half,VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
@@ -184,7 +214,18 @@ void VulkanRenderer::State::destroy_targets() noexcept {
     for(auto* pipeline:{&post_pipeline,&blur_pipeline,&swap_pipeline,&history_pipeline}){if(*pipeline)vkDestroyPipeline(device,*pipeline,nullptr);*pipeline={};}
     for(auto& image:swap_images){if(image.framebuffer)vkDestroyFramebuffer(device,image.framebuffer,nullptr);image.framebuffer={};}
     if(output_render_pass)vkDestroyRenderPass(device,output_render_pass,nullptr);output_render_pass={};
-    release_target(*this,scene_target);release_target(*this,output_target);release_target(*this,cube_target);
+    fsr.reset();
+    fsr_active=fsr_valid=generated_pending=false;
+    fsr_index=0;
+    destroy_fsr_inputs();
+    destroy_image(fsr_output);destroy_image(fsr_interpolated);
+    release_target(*this,fsr_hudless);release_target(*this,fsr_generated_target);
+    release_target(*this,scene_target);release_target(*this,composition_target);
+    for(auto& target:ao_history.targets)release_target(*this,target);
+    ao_history={};
+    release_target(*this,previous_scene);
+    store_scene=previous_scene_valid=false;
+    release_target(*this,output_target);release_target(*this,cube_target);
     for(auto& target:blur_targets)release_target(*this,target);
     release_target(*this,history.target);release_target(*this,history.display_target);
     if(history.layer_view)vkDestroyImageView(device,history.layer_view,nullptr);
@@ -213,9 +254,106 @@ void VulkanRenderer::State::end_target(VkCommandBuffer cmd,Target& target) {
     if(active_target!=&target)throw std::logic_error("Mismatched Vulkan render target end");
     vkCmdEndRenderPass(cmd);active_target=nullptr;sampled_layout(*this,cmd,sampled(target));
 }
-void VulkanRenderer::State::record_post(VkCommandBuffer cmd) {
-    if(active_target)throw std::logic_error("Post processing requires resolved scene");
-    auto& scene=sampled(scene_target);QualityPush push;push.hdr=settings.hdr_tonemapping;push.gamma=settings.gamma;push.exposure=settings.exposure_ev;
+void VulkanRenderer::State::record_scene_history(VkCommandBuffer cmd) {
+    // Preserve the raw resolved world before UI, bloom, tone mapping and reconstruction.
+    begin_target(cmd,previous_scene,{});
+    auto& source=sampled(scene_target);
+    QualityPush copy;copy.operation=6;
+    screen_draw(*this,cmd,blur_pipeline,source,source,copy);
+    end_target(cmd,previous_scene);
+}
+void VulkanRenderer::State::prepare_fsr(const RenderScene& scene) {
+    generated_pending=false;
+    if(!fsr||!scene.level||!scene.gameplay_frame)return;
+    const auto now=std::chrono::steady_clock::now();
+    const auto elapsed=std::chrono::duration<float,std::milli>(now-fsr_clock).count();
+    fsr_clock=now;
+    fsr_reset=!fsr_valid||fsr_generation!=scene.generation||!camera_continuous()||elapsed>500;
+    fsr_frame_ms=fsr_reset?0.f:elapsed;
+    if(fsr_reset)fsr_period_ms=0;
+    else if(elapsed<250.f) {
+        // IKV pacing policy. Bound the influence of a single compositor stall.
+        fsr_period_ms=fsr_period_ms>0?fsr_period_ms*.9f+std::min(elapsed,fsr_period_ms*1.5f)*.1f:elapsed;
+    }
+    fsr_generation=scene.generation;
+    fsr_offset=fsr->jitter(fsr_index);
+    const float fov=camera.reference_fov_degrees>0?camera.reference_fov_degrees:settings.reference_fov;
+    fsr_fov=2.f*std::atan(1.f/perspective(fov,float(extent.width)/extent.height,camera.near_plane,1.e11f)[5]);
+    prepare_fsr_inputs(fsr_offset,fsr_reset);
+}
+namespace {
+constexpr VkImageUsageFlags fsr_storage=VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+constexpr VkImageUsageFlags fsr_color=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT;
+Fsr3Upscaler::Image fsr_image(const Image& image,VkImageUsageFlags usage) {
+    return {image.handle,image.format,image.extent,usage};
+}
+}
+void VulkanRenderer::State::record_fsr(VkCommandBuffer cmd) {
+    // Include earlier post reads of the reusable output in the compute dependency.
+    for(auto* image:{&scene_target.color,&fsr_output})
+        transition_image(cmd,*image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    fsr->dispatch({cmd,fsr_image(scene_target.color,fsr_color|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+        fsr_image(fsr_inputs_target.depth,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT),
+        fsr_image(fsr_inputs_target.color,fsr_color),fsr_image(fsr_reactive,fsr_color),fsr_image(fsr_output,fsr_storage),
+        fsr_offset,fsr_frame_ms,0.f,camera.near_plane,1.e11f,fsr_fov,fsr_reset});
+    sampled_layout(*this,cmd,fsr_output);
+}
+void VulkanRenderer::State::record_interpolation(VkCommandBuffer cmd,std::span<const InterfaceQuad> quads) {
+    end_target(cmd,fsr_hudless);
+    transition_image(cmd,fsr_hudless.color,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,
+                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    transition_image(cmd,fsr_interpolated,VK_IMAGE_LAYOUT_GENERAL,
+                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
+                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
+    fsr->interpolate({cmd,fsr_image(fsr_hudless.color,fsr_color|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+        fsr_image(fsr_interpolated,fsr_storage),fsr_frame_ms,camera.near_plane,1.e11f,fsr_fov,fsr_reset,fsr_index,{}});
+    sampled_layout(*this,cmd,fsr_interpolated);
+    // Interpolate only world colour. Paint the current native UI onto both outputs.
+    auto compose=[&](Target& target,Image& source) {
+        begin_target(cmd,target,{0,0,0,1});
+        QualityPush copy;copy.operation=6;
+        screen_draw(*this,cmd,post_pipeline,source,source,copy);
+        record_interface(cmd,quads);
+    };
+    generated_pending=!fsr_reset;
+    if(generated_pending) {
+        compose(fsr_generated_target,fsr_interpolated);
+        end_target(cmd,fsr_generated_target);
+    }
+    compose(output_target,fsr_hudless.color);
+}
+void VulkanRenderer::State::record_post(VkCommandBuffer cmd,std::span<const InterfaceQuad> quads) {
+    auto temporal=[&](QualityPush& push) {
+        if(!store_scene||!previous_scene_valid||!receiver_history_valid()||ao_history.projection==view_projection)return;
+        const float fov=camera.reference_fov_degrees>0?camera.reference_fov_degrees:settings.reference_fov;
+        const auto projection=perspective(fov,float(extent.width)/extent.height,camera.near_plane,1.0e11f);
+        push.previous_clip=multiply(ao_history.projection,inverse_unchecked(camera.view));
+        // Convert NDC times clip W to current view space before applying the previous camera.
+        for(int i=0;i<4;++i) {
+            push.previous_clip[i]/=projection[0];
+            push.previous_clip[i+4]/=projection[5];
+        }
+        push.temporal=1;
+        push.packed=gpu_frame.ao[3];
+    };
+    // SDR interface participates in bloom and gamma. Upscale the resolved scene first
+    // into a full-size FP16 target compatible with the fullscreen blur pipeline.
+    if(composition_target.framebuffer) {
+        end_target(cmd,scene_target);
+        if(fsr_active)record_fsr(cmd);
+        begin_target(cmd,composition_target,{0,0,0,1});
+        auto& source=fsr_active?fsr_output:sampled(scene_target);
+        QualityPush copy;copy.operation=fsr_active?6:5;temporal(copy);
+        screen_draw(*this,cmd,blur_pipeline,source,source,copy);
+    }
+    auto& composite=composition_target.framebuffer?composition_target:scene_target;
+    const bool interpolate=fsr_active&&fsr->generates();
+    if(!settings.hdr_tonemapping&&!interpolate)record_interface(cmd,quads);
+    end_target(cmd,composite);
+    auto& scene=sampled(composite);QualityPush push;push.hdr=settings.hdr_tonemapping;push.gamma=settings.gamma;push.exposure=settings.exposure_ev;
     if(settings.bloom) {
         push.operation=1;begin_target(cmd,blur_targets[0],{0,0,0,1});screen_draw(*this,cmd,blur_pipeline,scene,scene,push);end_target(cmd,blur_targets[0]);
         push.operation=2;const auto half=blur_targets[0].extent;
@@ -224,8 +362,12 @@ void VulkanRenderer::State::record_post(VkCommandBuffer cmd) {
             push.dx=0;push.dy=1.0f/half.height;begin_target(cmd,blur_targets[0],{0,0,0,1});screen_draw(*this,cmd,blur_pipeline,blur_targets[1].color,scene,push);end_target(cmd,blur_targets[0]);}
     }
     push.operation=0;push.dx=push.dy=0;push.strength=settings.bloom?0.25f:0;
-    begin_target(cmd,output_target,{0,0,0,1});screen_draw(*this,cmd,post_pipeline,scene,settings.bloom?blur_targets[0].color:scene,push);
-    // Intentionally open: HDR ordinary UI composites here, untouched by world post.
+    if(settings.hdr_tonemapping)temporal(push);
+    begin_target(cmd,interpolate?fsr_hudless:output_target,{0,0,0,1});
+    screen_draw(*this,cmd,post_pipeline,scene,settings.bloom?blur_targets[0].color:scene,push);
+    // The linear post sampler upscales HDR directly to the drawable before interface draws.
+    if(interpolate)record_interpolation(cmd,quads);
+    else if(settings.hdr_tonemapping)record_interface(cmd,quads);
 }
 void VulkanRenderer::State::record_output_to_swapchain(VkCommandBuffer cmd) {
     if(active_target)throw std::logic_error("Output must close before swapchain composition");
@@ -234,12 +376,14 @@ void VulkanRenderer::State::record_output_to_swapchain(VkCommandBuffer cmd) {
     acquire.srcQueueFamilyIndex=acquire.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     if(graphics_family!=present_family&&image.layout!=VK_IMAGE_LAYOUT_UNDEFINED){acquire.srcQueueFamilyIndex=present_family;acquire.dstQueueFamilyIndex=graphics_family;}
     acquire.image=image.handle;acquire.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};acquire.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,0,0,nullptr,0,nullptr,1,&acquire);
+    // Chain the layout transition to submit_frame's acquire semaphore wait.
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,0,0,nullptr,0,nullptr,1,&acquire);
     VkClearValue clear{};clear.color.float32[3]=1;VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};begin.renderPass=output_render_pass;
     begin.framebuffer=image.framebuffer;begin.renderArea={{0,0},extent};begin.clearValueCount=1;begin.pClearValues=&clear;
     vkCmdBeginRenderPass(cmd,&begin,VK_SUBPASS_CONTENTS_INLINE);viewport(cmd,extent);
     QualityPush push;push.operation=4;push.adapt=srgb_format(swap_format);
-    screen_draw(*this,cmd,swap_pipeline,output_target.color,output_target.color,push);vkCmdEndRenderPass(cmd);
+    auto& source=generated_pending?fsr_generated_target.color:output_target.color;
+    screen_draw(*this,cmd,swap_pipeline,source,source,push);vkCmdEndRenderPass(cmd);
     VkImageMemoryBarrier release=acquire;release.oldLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;release.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     release.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;release.dstAccessMask=0;
     release.srcQueueFamilyIndex=release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
@@ -323,8 +467,11 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
     std::string key(bsp_path);for(char& c:key){if(c=='\\')c='/';else if(c>='A'&&c<='Z')c=char(c-'A'+'a');}
     if(key.ends_with(".pl"))key.resize(key.size()-3);
     if(!reflections_pending&&reflection_path==key)return;reflection_path=key;if(!original.reflections)return;
-    // cw2 excludes owned captures generated before the GL_CW raster-facing cutover.
-    std::string shape="vk-legacy/cw2/q"+std::to_string(original.reflection_divisor),part="s";
+    bind_model_probes(scene,[&](const Material& material,std::size_t pass)->auto& {
+        return images.at(pass_materials.at(material_ids.at(&material)).image_ids.at(pass));
+    });
+    // Exclude older all-generated captures from mixed-cache reads.
+    std::string shape="vk-legacy/cw2-mixed/q"+std::to_string(original.reflection_divisor),part="s";
     for(std::size_t first=0;first<capture_images.size();) {
         std::size_t end=first+1;unsigned side=images.at(capture_images[first]).image.extent.width;
         while(end<capture_images.size()&&images.at(capture_images[end]).image.extent.width==side)++end;
@@ -332,25 +479,30 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
         if(part.size()+run.size()+1>200){shape+="/"+part;part="s";}if(part.size()>1)part+="_";part+=run;first=end;
     }
     shape+="/"+(part=="s"?std::string("empty"):part);PrivateCubeCache private_cache(user_data_directory()/"cache",key,shape);
-    auto cache=private_cache.read(original.reflection_divisor);bool owned=cache.has_value();
-    if(cache)try {
-        validate_cube_cache_geometry(*cache);if(cache->entries.size()!=capture_images.size())throw CubeCacheValidationError("Owned cube registry count differs");
-        for(std::size_t i=0;i<capture_images.size();++i){const auto& image=images.at(capture_images[i]);owned_cube_cache_faces(*cache,i,image.center,int(image.image.extent.width));}
-    }catch(const CubeCacheValidationError& error){std::cerr<<"Invalid owned Vulkan cube cache for "<<key<<": "<<error.what()<<'\n';cache.reset();}
+    std::vector<std::pair<Vec3,int>> registry;
+    for(auto id:capture_images) {
+        const auto& image=images.at(id);
+        registry.emplace_back(image.center,int(image.image.extent.width));
+    }
+    auto cache=private_cache.read_registry(original.reflection_divisor,registry);
+    bool owned=cache.has_value();
     if(!cache){owned=false;cache=read_cube_cache(assets,"textures/cubemaps/"+key,original.reflection_divisor);
-        if(cache){validate_cube_cache_geometry(*cache);for(auto id:capture_images){const auto& image=images.at(id);
-            if(cube_cache_region_bytes(*cache,cube_cache_offset(*cache,image.center))!=std::size_t(image.image.extent.width)*image.image.extent.height*18){cache.reset();break;}}}}
+        if(cache)validate_cube_cache_geometry(*cache);
+    }
     if(cache) {
+        bool complete=true;
         // Cached publication also mutates sampled images: neither frame/history slot may still use them.
         wait_idle();
         for(std::size_t i=0;i<capture_images.size();++i){auto& image=images.at(capture_images[i]);
-            const auto bytes=owned?owned_cube_cache_faces(*cache,i,image.center,int(image.image.extent.width)):cube_cache_faces(*cache,image.center,int(image.image.extent.width));
+            const auto bytes=owned?owned_cube_cache_faces(*cache,i,image.center,int(image.image.extent.width)):compatible_cube_faces(*cache,image.center,int(image.image.extent.width));
+            if(bytes.empty()){complete=false;continue;}
             const auto face_size=std::size_t(image.image.extent.width)*image.image.extent.height*3;
             for(unsigned face=0;face<6;++face) {
+                service_loading_events();
                 retire_frame(frames[frame_index]);upload_image(image,bytes.subspan(face*face_size,face_size),3,face);
             }
         }
-        reflections_pending=false;return;
+        if(complete){reflections_pending=false;return;}
     }
     auto output=private_cache.begin_output();std::vector<std::uint8_t> rgb;
     const auto main_extent=extent;const auto mode=capture_mode;const Vec3 directions[6]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
@@ -359,8 +511,14 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
     try {
         wait_idle();capture_mode=CaptureMode::cube;
         for(auto id:capture_images) {
+            service_loading_events();
             // No resource admission/progress callbacks while a pass or command batch is live.
             const auto side=images.at(id).image.extent.width;const auto center=images.at(id).center;
+            output.begin_cube(center);
+            if(cache) {
+                auto bytes=compatible_cube_faces(*cache,center,int(side));
+                if(!bytes.empty()){output.copy_faces(bytes);continue;}
+            }
             if(cube_target.extent.width!=side) {
                 // Prior faces/uploads completed synchronously; retire this pass's pipelines before handle reuse.
                 std::erase_if(pipelines,[&](const PipelineRecord& entry) {
@@ -371,7 +529,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
             }
             const auto byte_size=VkDeviceSize(side)*side*4;
             if(readback_buffer.size<byte_size){destroy_buffer(readback_buffer);readback_buffer=create_buffer(byte_size,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);}
-            rgb.resize(std::size_t(side)*side*3);output.begin_cube(center);extent={side,side};
+            rgb.resize(std::size_t(side)*side*3);extent={side,side};
             for(unsigned face=0;face<6;++face) {
                 RenderScene view=scene;auto& camera=view.camera;const auto f=directions[face],r=cross(f,ups[face]),u=cross(r,f);
                 camera.position=center;camera.near_plane=4;camera.far_plane=20000;camera.reference_fov_degrees=90;
@@ -396,6 +554,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
                 for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)for(unsigned c=0;c<3;++c)
                     rgb[(std::size_t(y)*side+x)*3+c]=rgba[(std::size_t(side-1-y)*side+x)*4+c];
                 output.face(rgb);retire_frame(frames[frame_index]);upload_image(images.at(id),rgb,3,face);
+                service_loading_events();
             }
         }
         output.commit(original.reflection_divisor);reflections_pending=false;destroy_buffer(readback_buffer);

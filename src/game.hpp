@@ -39,7 +39,7 @@ struct GameInput {
     bool forward_down{},backward_down{},left_down{},right_down{};
     bool fire{}, use{}, jump{}, crouch{}, walk{}, reload{};
     bool change_weapon{},drop_weapon{},aim{},pause{};
-    bool pistol{}, rifle{};
+    bool pistol{}, rifle{}, retry{};
 };
 
 class Game {
@@ -50,6 +50,8 @@ public:
     Game(const Game&) = delete;
     Game& operator=(const Game&) = delete;
     void boot();
+    static std::string chapter_level(std::string_view selector);
+    void start_chapter(std::string_view selector);
     void new_game();
     void update(float seconds, const GameInput& input);
     void resize(unsigned width,unsigned height) noexcept { viewport_width_=width;viewport_height_=height; }
@@ -72,6 +74,23 @@ public:
     const script::Runtime& runtime() const noexcept { return runtime_; }
     bool wants_quit() const noexcept { return quit_; }
     bool menu_visible() const noexcept { return menu_; }
+    std::string_view level_name() const noexcept { return level_name_; }
+    std::string_view retry_checkpoint() const noexcept { return retry_checkpoint_; }
+    const ActorState* controlled_player() const noexcept {
+        return processing_ && input_processing_ && !cinematic_ && !menu_ ? actors_.player() : nullptr;
+    }
+    std::optional<std::uint32_t> paused_keyframe_ms(std::string_view target) const;
+    struct MovementTrace {
+        std::uint32_t steps{}, first_contact{}, contact_tick{};
+        std::string obstacle;
+        float requested{}, travelled{};
+    };
+    void begin_movement_trace() { movement_trace_.emplace(); }
+    MovementTrace end_movement_trace() {
+        auto trace=std::move(movement_trace_.value());
+        movement_trace_.reset();
+        return trace;
+    }
     bool scene_changed() noexcept;
     float camera_fov() const noexcept { return camera_fov_; }
 
@@ -169,7 +188,7 @@ private:
         Vec3 position{};
         float radius{}, damage{};
     };
-    struct MenuSaveSlot { std::filesystem::path path; std::string name,label,shader; };
+    struct MenuSaveSlot { std::string name,shader; };
     AssetStore& assets_;
     Settings& settings_;
     Interface& interface_;
@@ -207,8 +226,10 @@ private:
     std::optional<MediaSnapshot> saved_media_;
     std::optional<InterfaceSnapshot> saved_interface_;
     std::string level_name_,bsp_path_;
+    std::string retry_checkpoint_; // Session state survives staged level swaps.
     double time_{}, clock_{};
     std::uint32_t player_{};
+    std::optional<MovementTrace> movement_trace_; // Observation only, outside saved state.
     float camera_fov_{};
     bool menu_{true}, quit_{}, scene_changed_{};
     bool processing_{true}, input_processing_{true}, rendering_{true};
@@ -259,6 +280,8 @@ private:
     void save(const std::filesystem::path&, SnapshotPurpose) const;
     void load(const std::filesystem::path&, SnapshotPurpose);
     void load_checkpoint(const std::filesystem::path&);
+    static std::filesystem::path checkpoint_path(std::string_view name);
+    void load_named_checkpoint(const std::string& name);
     void write_save(std::ostream&, SnapshotPurpose) const;
     void read_save(std::istream&);
     void swap_saved_state(Game&) noexcept;

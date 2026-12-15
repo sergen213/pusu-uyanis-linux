@@ -168,6 +168,7 @@ struct Material {
     // not optical reflectance or Fresnel/PBR data. Traced original +0x98 reads:
     // collision 0044b224 -> 0044bd20; proof: .work/native-gl-gaps/reflection.
     float polygon_offset{}, reflection{0.5f};
+    float surface_light{}; // Map-compiler emission, used only by optional Vulkan lighting.
     std::vector<MaterialDeform> deforms;
     // Zero passes is an authored invisible material, not a missing texture.
     std::vector<MaterialPass> passes;

@@ -109,6 +109,7 @@ private:
     std::function<void(const MenuAction&)> handler_;
     Media* media_{};
     std::string active_page_; Control* binding_{};
+    std::optional<SDL_ControllerButtonEvent> menu_press_;
     std::array<Uint8,SDL_NUM_SCANCODES> key_state_{};
     Uint32 buttons_{};bool binding_wait_{};
     std::string fullscreen_shader_,subtitle_shader_;
@@ -134,6 +135,9 @@ private:
     float health_deadline_ms_{};int desktop_width_{};
     std::filesystem::path settings_file_{user_settings_file()};
     Vec2 mouse_{}; int focus_{-1}; float scroll_{},elapsed_{};
+    bool keyboard_focus_{};
+    void menu_key(SDL_Scancode key);
+    void select_control(Control& control,int direction);
     bool menu_visible_{true},hud_visible_{true},outside_{},invert_mouse_{},game_active_{};
     void load_fonts(); void load_page(std::string_view); void load_hud();
     void activate(Control&); void rebuild(const HudState&);

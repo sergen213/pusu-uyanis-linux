@@ -23,6 +23,19 @@ void extract_source(const std::filesystem::path& source,
                     const std::filesystem::path& destination,
                     const ImportProgress& progress = {});
 void install_source(const InstallRequest& request, const ImportProgress& progress = {});
+// Media-free replacement of an intact owned native installation. Retains owned
+// nonruntime data and unowned user inodes; leaves settings and shortcuts alone.
+// Releases must supply an owned share/pusu/activity-lock-version binding the
+// activity-lock protocol to the game SHA256. Verified old protocol cohorts use
+// the parent lock; legacy cohorts require a fail-closed executable-identity scan.
+// The 0.98 progress callback is prepublication: all runtime source reads have
+// finished, so the caller may release its source tree there. Callback failure
+// leaves the old root intact; later publication failures use atomic rollback.
+// No callbacks follow successful commit; the caller must immediately exec the
+// installed launcher rather than continue using the replaced runtime.
+void update_runtime(const std::filesystem::path& destination,
+                    const std::filesystem::path& runtime_directory,
+                    const ImportProgress& progress = {});
 std::filesystem::path executable_directory();
 
 } // namespace pusu

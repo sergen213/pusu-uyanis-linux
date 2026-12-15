@@ -49,8 +49,11 @@ void validate(const Settings& s) {
     };
     if (s.renderer != "opengl" && s.renderer != "vulkan")
         throw std::runtime_error("Setting 'renderer' must be opengl or vulkan");
+    range(s.display_index, -1, 65534, "display_index");
+    range(s.refresh_hz, 0, 65535, "refresh_hz");
     range(s.width, 320, 16384, "width");
     range(s.height, 200, 16384, "height");
+    range(s.render_scale, 50, 100, "render_scale");
     range(s.reference_fov, 45.0f, 130.0f, "reference_fov");
     range(s.mouse_sensitivity, -100.0f, 100.0f, "mouse_sensitivity");
     if (s.msaa != 0 && s.msaa != 2 && s.msaa != 4 && s.msaa != 8 && s.msaa != 16)
@@ -78,17 +81,31 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     if (key == "renderer") s.renderer = value;
     else if (key == "width") s.width = number<int>(value, key);
     else if (key == "height") s.height = number<int>(value, key);
+    else if (key == "display_index") s.display_index = number<int>(value, key);
+    else if (key == "refresh_hz") s.refresh_hz = number<int>(value, key);
+    else if (key == "gamepad") s.gamepad = boolean();
     else if (key == "fullscreen") s.fullscreen = boolean();
     else if (key == "vsync") s.vsync = boolean();
     else if (key == "reference_fov") s.reference_fov = number<float>(value, key);
     else if (key == "mouse_sensitivity") s.mouse_sensitivity = number<float>(value, key);
     else if (key == "msaa") s.msaa = number<int>(value, key);
+    else if (key == "render_scale") s.render_scale = number<int>(value, key);
     else if (key == "anisotropy") s.anisotropy = number<int>(value, key);
     else if (key == "gamma") s.gamma = number<float>(value, key);
     else if (key == "bloom") s.bloom = boolean();
     else if (key == "ray_tracing") s.ray_tracing = boolean();
     else if (key == "ray_shadows") s.ray_shadows = boolean();
     else if (key == "ray_reflections") s.ray_reflections = boolean();
+    else if (key == "ray_ao") s.ray_ao = boolean();
+    else if (key == "ray_gi") s.ray_gi = boolean();
+    else if (key == "ray_gi_second_bounce") s.ray_gi_second_bounce = boolean();
+    else if (key == "ray_gi_filter") s.ray_gi_filter = boolean();
+    else if (key == "ray_contacts") s.ray_contacts = boolean();
+    else if (key == "ray_area_lights") s.ray_area_lights = boolean();
+    else if (key == "ray_ao_filter") s.ray_ao_filter = boolean();
+    else if (key == "fsr_upscale") s.fsr_upscale = boolean();
+    else if (key == "fsr_frame_generation") s.fsr_frame_generation = boolean();
+    else if (key == "temporal_upscale") s.temporal_upscale = boolean();
     else if (key == "hdr_tonemapping") s.hdr_tonemapping = boolean();
     else if (key == "exposure_ev") s.exposure_ev = number<float>(value, key);
     else if (key == "virtual_light_enabled") s.virtual_light_enabled = boolean();
@@ -172,8 +189,21 @@ Settings read_settings(const std::filesystem::path& path) {
     return settings;
 }
 
+void validate_fsr(const Settings& settings) {
+    if (settings.fsr_frame_generation && !settings.fsr_upscale)
+        throw std::runtime_error("FSR frame generation requires FSR upscaling. Enable upscaling or disable frame generation.");
+    if (!settings.fsr_upscale) return;
+    if (settings.renderer != "vulkan")
+        throw std::runtime_error("FSR requires Vulkan. Select Vulkan or disable FSR.");
+    if (settings.temporal_upscale)
+        throw std::runtime_error("FSR replaces temporal upscaling. Disable one of these options.");
+    if (settings.msaa > 1)
+        throw std::runtime_error("FSR requires MSAA off. Set multisample anti-aliasing to 0 or disable FSR.");
+}
+
 void write_settings(const std::filesystem::path& path, const Settings& settings) {
     validate(settings);
+    validate_fsr(settings);
     if (path.filename().empty() || path.filename() == "." || path.filename() == "..")
         throw std::runtime_error("Invalid settings filename: " + path.string());
     const auto parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
@@ -196,11 +226,24 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     };
     field("renderer", settings.renderer);
     field("width", settings.width); field("height", settings.height);
+    field("display_index", settings.display_index); field("refresh_hz", settings.refresh_hz);
+    field("gamepad", settings.gamepad);
     field("fullscreen", settings.fullscreen); field("vsync", settings.vsync);
     field("reference_fov", settings.reference_fov); field("mouse_sensitivity", settings.mouse_sensitivity);
     field("msaa", settings.msaa); field("anisotropy", settings.anisotropy);
+    field("render_scale", settings.render_scale);
     field("gamma", settings.gamma); field("bloom", settings.bloom); field("ray_tracing", settings.ray_tracing);
     field("ray_shadows", settings.ray_shadows); field("ray_reflections", settings.ray_reflections);
+    field("ray_ao", settings.ray_ao);
+    field("ray_gi", settings.ray_gi);
+    field("ray_gi_second_bounce", settings.ray_gi_second_bounce);
+    field("ray_gi_filter", settings.ray_gi_filter);
+    field("ray_contacts", settings.ray_contacts);
+    field("ray_area_lights", settings.ray_area_lights);
+    field("ray_ao_filter", settings.ray_ao_filter);
+    field("fsr_upscale", settings.fsr_upscale);
+    field("fsr_frame_generation", settings.fsr_frame_generation);
+    field("temporal_upscale", settings.temporal_upscale);
     field("hdr_tonemapping", settings.hdr_tonemapping); field("exposure_ev", settings.exposure_ev);
     field("virtual_light_enabled", settings.virtual_light_enabled);
     field("virtual_light_azimuth", settings.virtual_light_azimuth); field("virtual_light_elevation", settings.virtual_light_elevation);

@@ -109,6 +109,16 @@ std::span<const std::uint8_t> cube_cache_faces_at_offset(const CubeCache& cache,
 std::span<const std::uint8_t> cube_cache_faces(const CubeCache& cache,Vec3 center,int side) {
     return cube_cache_faces_at_offset(cache,cube_cache_offset(cache,center),side);
 }
+std::span<const std::uint8_t> compatible_cube_faces(const CubeCache& cache,Vec3 center,int side) {
+    // Retain the first positional match, but never read into the next probe.
+    const auto offset=cube_cache_offset(cache,center);
+    const auto bytes=cube_cache_region_bytes(cache,offset);
+    if(side<=0 || bytes%18 || std::uint64_t(side)*side!=bytes/18)return {};
+    return cube_cache_faces_at_offset(cache,offset,side);
+}
+struct CubeCenterMismatch : CubeCacheValidationError {
+    using CubeCacheValidationError::CubeCacheValidationError;
+};
 std::span<const std::uint8_t> owned_cube_cache_faces(const CubeCache& cache,std::size_t index,Vec3 center,int side) {
     // Owned publication and the side-directory key share capture-registry order.
     // Original imported lookup remains positional: coincident centers need not identify the same cube.
@@ -117,7 +127,7 @@ std::span<const std::uint8_t> owned_cube_cache_faces(const CubeCache& cache,std:
     if(std::bit_cast<std::uint32_t>(entry.center.x)!=std::bit_cast<std::uint32_t>(center.x)||
        std::bit_cast<std::uint32_t>(entry.center.y)!=std::bit_cast<std::uint32_t>(center.y)||
        std::bit_cast<std::uint32_t>(entry.center.z)!=std::bit_cast<std::uint32_t>(center.z))
-        throw CubeCacheValidationError("Owned cube cache record center differs from its capture registry");
+        throw CubeCenterMismatch("Owned cube cache record center differs from its capture registry");
     auto faces=cube_cache_faces_at_offset(cache,entry.offset,side);
     const std::size_t end=index+1<cache.entries.size()?cache.entries[index+1].offset:cache.rgb.size();
     if(end<entry.offset||end>cache.rgb.size()||end-entry.offset!=faces.size())
@@ -294,6 +304,11 @@ void CubeCacheOutput::face(std::span<const std::uint8_t> rgb) {
             throw std::runtime_error("Private cubemap RGB payload exceeds signed 32-bit bounds");
         cube_cache_write(files_[0].value,rgb);offset_+=rgb.size();face_size_=rgb.size();++faces_;
     }
+void CubeCacheOutput::copy_faces(std::span<const std::uint8_t> rgb) {
+    if(rgb.size()%6)throw std::runtime_error("Invalid cubemap record length");
+    const auto stride=rgb.size()/6;
+    for(unsigned i=0;i<6;++i)face(rgb.subspan(i*stride,stride));
+}
 void CubeCacheOutput::commit(int divisor) {
         require_open();
         if(divisor<=0||(has_cube_&&faces_!=6))throw std::runtime_error("Cannot commit incomplete private cubemap output");
@@ -364,6 +379,31 @@ std::optional<CubeCache> PrivateCubeCache::read(int reflection_divisor) {
             return std::nullopt;
         }
     }
+std::optional<CubeCache> PrivateCubeCache::read_registry(int divisor,std::span<const std::pair<Vec3,int>> registry) {
+    // Restored actors can move probes without changing their dimensions. Keep one
+    // alternate registry so subsequent poses cannot evict the opening or grow without bound.
+    for(int slot=0;slot<2;++slot) {
+        auto cache=read(divisor);
+        if(!cache)return std::nullopt;
+        try {
+            validate_cube_cache_geometry(*cache);
+            if(cache->entries.size()!=registry.size())
+                throw CubeCacheValidationError("Owned cube registry count differs");
+            for(std::size_t i=0;i<registry.size();++i)
+                owned_cube_cache_faces(*cache,i,registry[i].first,registry[i].second);
+            return cache;
+        } catch(const CubeCenterMismatch&) {
+            if(slot)return std::nullopt;
+            leaf_name_+="-alt";
+            level_.replace_filename(leaf_name_);
+            dir_.replace_filename(leaf_name_);
+        } catch(const CubeCacheValidationError& error) {
+            std::cerr<<"Invalid owned cube cache payload for "<<dir_<<": "<<error.what()<<'\n';
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
 CubeCacheOutput PrivateCubeCache::begin_output() {
         bool created=false;
         auto parent=open_parent(true);auto lock=open_lock(parent.value,true,&created);

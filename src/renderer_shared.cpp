@@ -514,6 +514,12 @@ void renderer_math_check() {
         cube_cache_region_bytes(geometry_cache,cube_cache_offset(geometry_cache,{100,100,100}))==72,
         "Cube cache region geometry must retain varying face sides and original no-match region zero");
     auto coincident=geometry_cache;coincident.entries[1].center=coincident.entries[0].center;
+    require_cube(compatible_cube_faces(geometry_cache,{},2).size()==72&&
+        compatible_cube_faces(geometry_cache,{},4).empty()&&
+        compatible_cube_faces(geometry_cache,{1,2,3},2).empty()&&
+        compatible_cube_faces(geometry_cache,{1,2,3},4).data()==geometry_cache.rgb.data()+72&&
+        compatible_cube_faces(coincident,{},4).empty(),
+        "Mismatched face sizes must neither borrow adjacent bytes nor hide compatible probes");
     validate_cube_cache_geometry(coincident);
     require_cube(cube_cache_offset(coincident,{})==0&&
         owned_cube_cache_faces(coincident,0,{},2).data()==coincident.rgb.data()&&
@@ -547,5 +553,18 @@ void renderer_math_check() {
 #endif
 } // namespace pusu
 #ifdef PUSU_RENDERER_MATH_CHECK
-int main() { pusu::renderer_math_check(); }
+int main() {
+    pusu::renderer_math_check();
+    if (SDL_Init(SDL_INIT_EVENTS) != 0) throw std::runtime_error(SDL_GetError());
+    SDL_Event input{SDL_KEYUP}, quit{SDL_QUIT};
+    if (SDL_PushEvent(&input) != 1) throw std::runtime_error("Cannot queue test input");
+    pusu::service_loading_events();
+    if (SDL_PushEvent(&quit) != 1) throw std::runtime_error("Cannot queue test quit");
+    bool cancelled = false;
+    try { pusu::service_loading_events(); }
+    catch (const pusu::LoadQuit&) { cancelled = true; }
+    if (!cancelled || !SDL_HasEvent(SDL_KEYUP) || !SDL_HasEvent(SDL_QUIT))
+        throw std::runtime_error("Loading must notice quit without consuming events");
+    SDL_Quit();
+}
 #endif

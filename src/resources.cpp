@@ -495,6 +495,7 @@ void shader_material_command(Material& m, const ShaderTokens& t) {
     } else if (t.size() == 2) {
         if (is("material")) m.physical_material_name = t[1];
         else if (is("reflection")) m.reflection = shader_float(t[1]);
+        else if (is("q3map_surfacelight")) m.surface_light = std::max(0.f, shader_float(t[1]));
         else if (is("cull")) {
             if (arg("front")) m.cull = MaterialCull::front;
             else if (arg("back")) m.cull = MaterialCull::back;

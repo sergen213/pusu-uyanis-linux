@@ -26,19 +26,49 @@ def check(binary: Path) -> None:
         assert set(backends) == {"opengl", "vulkan"}, backends
         assert all(name and not any(char.isspace() for char in name) for name in backends)
         assert not result.stderr, result.stderr
-        assert run("--help").returncode == 0
+        help_text = run("--help")
+        assert help_text.returncode == 0 and "--chapter" in help_text.stdout
         for backend in backends:
             assert run("--renderer", backend, "--help").returncode == 0
         for arguments in (("--renderer", "does-not-exist-native-renderer"),
+                          ("--self-test",), ("--self-test", ""),
+                          ("--self-test", str(root / "unused.json"), "--list-renderers"),
+                          ("--chapter",), ("--chapter", ""), ("--chapter", "0"),
+                          ("--chapter", "15"), ("--chapter", "../surlar_1"),
+                          ("--chapter", "beyaz_oda"), ("--chapter", "end_game"),
+                          ("--chapter", "2", "--chapter", "1"),
+                          ("--chapter", "2", "--list-renderers"),
+                          ("--chapter", "2", "--capabilities"),
+                          ("--chapter", "2", "--self-test", str(root / "unused.json")),
                           ("--data",), ("--settings",), ("--unknown",),
                           ("--list-renderers", "--capabilities")):
             rejected = run(*arguments)
             assert rejected.returncode != 0, arguments
             assert rejected.stderr, arguments
             assert not rejected.stdout, (arguments, rejected.stdout)
+            if arguments[0] == "--chapter":
+                assert "chapter" in rejected.stderr.lower(), rejected.stderr
+        assert not (root / "unused.json").exists()
+
+        report = root / "failed.json"
+        failure = run("--self-test", str(report), "--data", str(root / "absent"), "--renderer", "opengl")
+        assert failure.returncode != 0
+        original = report.read_bytes()
+        observed = json.loads(original)
+        assert observed["passed"] is False and observed["failure"]
+        assert observed["renderer"] == "opengl" and not observed["observed"]["menu"]
+        assert not observed["frame_ms"] and not observed["evidence"]
+        assert run("--self-test", str(report)).returncode != 0
+        assert report.read_bytes() == original
 
         settings = root / "settings.ini"
         settings.write_text("width=not-a-number\n", encoding="utf-8")
+        # Valid selectors reach the ordinary settings loader before opening a window.
+        invalid_settings = run("--settings", str(settings))
+        assert invalid_settings.returncode != 0 and invalid_settings.stderr
+        for chapter in (*map(str, range(1, 15)), "surlar_2", "bitis_demosu_helikopter"):
+            rejected = run("--chapter", chapter, "--settings", str(settings))
+            assert rejected.returncode != 0 and rejected.stderr == invalid_settings.stderr, chapter
         for backend in backends:
             rejected = run("--settings", str(settings), "--renderer", backend)
             assert rejected.returncode != 0
@@ -54,6 +84,15 @@ def check(binary: Path) -> None:
                            "--data", str(root / "absent-original-data"))
             assert rejected.returncode != 0 and rejected.stderr
             assert settings.read_text(encoding="utf-8") == saved
+        for backend, options in (("opengl", "msaa=0\nfsr_upscale=1"),
+                                 ("vulkan", "msaa=0\nfsr_frame_generation=1"),
+                                 ("vulkan", "msaa=2\nfsr_upscale=1"),
+                                 ("vulkan", "msaa=0\nfsr_upscale=1\ntemporal_upscale=1")):
+            stale = f"renderer=vulkan\n{options}\n"
+            settings.write_text(stale, encoding="utf-8")
+            rejected = run("--settings", str(settings), "--renderer", backend)
+            assert rejected.returncode != 0 and "fsr" in rejected.stderr.lower(), rejected.stderr
+            assert settings.read_text(encoding="utf-8") == stale
         missing = root / "missing-settings.ini"
         for backend in backends:
             rejected = run("--settings", str(missing), "--renderer", backend,
@@ -68,7 +107,8 @@ def check(binary: Path) -> None:
         assert {renderer["name"] for renderer in renderers} == set(backends)
         # Neither real backend can initialize with the deliberately unavailable SDL driver.
         features = {"hardware_ray_tracing", "msaa", "anisotropy", "bloom", "gamma", "vsync",
-                    "ray_shadows", "ray_reflections", "hdr_tonemapping"}
+                    "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_contacts", "ray_area_lights", "ray_ao_filter", "temporal_upscale",
+                    "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping"}
         for renderer in renderers:
             assert renderer["available"] is False
             assert isinstance(renderer["error"], str) and renderer["error"]
