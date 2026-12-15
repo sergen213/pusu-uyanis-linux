@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <sstream>
 #include <set>
@@ -506,10 +507,11 @@ int main(int argc,char** argv) {
     std::array<pusu::RenderRect,256> glyphs{};float font_height{};
     {std::istringstream metrics(assets.text(font_metrics));assert(metrics>>font_height);int code;float x,y,width;while(metrics>>code>>x>>y>>width)glyphs[static_cast<unsigned char>(code)]={x,y,width,font_height};assert(metrics.eof());}
     assert(font_height==22&&glyphs['A'].width>0&&glyphs['B'].width>0&&glyphs['C'].width>0);
-    const auto check_glyph=[&](const pusu::InterfaceQuad& quad,unsigned char code,float x,float y){
+    const auto check_glyph=[&](const pusu::InterfaceQuad& quad,unsigned char code,float x,float y,
+                               std::array<float,4> color={1,1,0,1}){
         const auto& glyph=glyphs[code];
         assert(quad.font_atlas&&quad.drawable_pixel_coordinates&&quad.full_viewport&&!quad.history_capture_visible);
-        assert(quad.shader==font_shader&&(quad.color==std::array<float,4>{1,1,0,1}));
+        assert(quad.shader==font_shader&&quad.color==color);
         assert(quad.rect.x==x&&quad.rect.y==y&&quad.rect.width==glyph.width&&quad.rect.height==font_height-1);
         assert(quad.uv.x==glyph.x/atlas_width&&quad.uv.y==glyph.y/atlas_height&&quad.uv.width==glyph.width/atlas_width&&quad.uv.height==font_height/atlas_height);
     };
@@ -558,19 +560,26 @@ int main(int argc,char** argv) {
         frame.game_tick=7000;ui.update(0,frame);ui.console_presented(frame.game_tick);
         frame.game_tick+=5000;ui.update(0,frame);
         constexpr std::string_view message="Oyun kaydedildi...";
-        assert(console_count(ui)==message.size()+1);
-        float x=5;
-        for(std::size_t i=0;i<message.size();++i){
-            const auto& q=ui.draw_data()[i];const auto& glyph=glyphs[message[i]];
-            assert(q.drawable_pixel_coordinates && q.font_atlas && q.shader==font_shader);
-            assert((q.color==std::array<float,4>{1,0,0,1}) && q.rect.x==x && q.rect.y==0);
-            assert(q.uv.x==glyph.x/atlas_width && q.uv.y==glyph.y/atlas_height && q.rect.height==font_height-1);
-            x=std::trunc(x+glyph.width+font_spacing);
-        }
+        const auto check_line=[&](std::string_view text,std::array<float,4> color){
+            float x=5;
+            for(std::size_t i=0;i<text.size();++i){
+                const auto code=static_cast<unsigned char>(text[i]);
+                check_glyph(ui.draw_data()[i],code,x,0,color);
+                x=std::trunc(x+glyphs[code].width+font_spacing);
+            }
+        };
+        assert(console_count(ui)==std::ssize(message)+1);
+        check_line(message,{1,0,0,1});
         check_glyph(ui.draw_data()[message.size()],'A',5,22);
         ++frame.game_tick;ui.update(0,frame);
         assert(console_count(ui)==1);check_glyph(ui.draw_data()[0],'A',5,0);
         ui.clear_console();ui.update(0,frame);assert(console_count(ui)==0);
+        constexpr std::string_view health="Sa\xf0l\xfdk"; // CP1254
+        ui.pickup_notice(health);ui.update(0,frame);ui.console_presented(frame.game_tick);
+        frame.game_tick+=3000;ui.update(0,frame);
+        assert(console_count(ui)==std::ssize(health));
+        check_line(health,{1,1,1,1});
+        ++frame.game_tick;ui.update(0,frame);assert(console_count(ui)==0);
     }
     for(const std::uint32_t first_tick:{0u,static_cast<std::uint32_t>(-100)}){
         pusu::Settings console_settings;pusu::Interface console(assets,console_settings,materials);pusu::HudState frame{};

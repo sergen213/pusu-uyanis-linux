@@ -875,6 +875,9 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
                     } else if (e.pickup_kind == 3) {
                         if (recipient->health < 1.0f) {
                             actors_.set_health(pickup_actor,std::min(1.0f,recipient->health+e.pickup_health));
+                            // 004163f9–0041641f queues the translated line before sound and _on_taken.
+                            const auto notice=language_.find("health_taken");
+                            if(notice!=language_.end())interface_.pickup_notice(notice->second);
                             taken = true;
                             cue = "medikit_taken";
                         }

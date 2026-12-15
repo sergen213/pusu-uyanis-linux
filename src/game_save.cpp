@@ -1204,6 +1204,12 @@ void game_save_check(Game& game) {
     const auto pickup_start=transform_point(pickup->orientation,
         {pickup->model.bounds.minimum.x-1,pickup_local_center.y,pickup_local_center.z});
     const auto pickup_center=transform_point(pickup->orientation,pickup_local_center);
+    game.interface_.clear_console();
+    game.actors_.set_health(game.player_,1.f);
+    game.trace_scene(pickup_start,pickup_center,game.player_,0,2,true);
+    game.interface_.update(0,{});
+    require(game.entities_[pickup_handle-1].alive && game.actor_events_.empty());
+    require(std::ranges::none_of(game.interface_.draw_data(),[](const auto& q){return q.drawable_pixel_coordinates;}));
     game.actors_.set_health(game.player_,.25f);
     const auto checkpoint_health=std::min(1.f,.25f+pickup->pickup_health);
     const auto checkpoint_actor=*game.actors_.find(game.player_);
@@ -1262,6 +1268,11 @@ void game_save_check(Game& game) {
     };
     if(save_glyphs()!=std::ssize(std::string_view("Oyun kaydedildi...")))
         throw std::runtime_error("Missing public checkpoint confirmation");
+    const auto notifications=game.interface_.draw_data();
+    const auto& health_text=game.language_.at("health_taken");
+    if(notifications.size()<=health_text.size() || notifications.front().color!=std::array<float,4>{1,1,1,1}
+       || notifications[health_text.size()].color!=std::array<float,4>{1,0,0,1})
+        throw std::runtime_error("Missing health pickup notice before checkpoint confirmation");
     require(game.runtime_.stack_size()==stack_size);
     close_matrix(game.actors_.find(game.player_)->orientation,game.entity(game.player_).orientation);
     require(game.host_position(game.player_).x==later_position.x &&

@@ -133,6 +133,9 @@ void Interface::checkpoint_saved() {
     // 0042d327–31 passes five seconds and the red color tag at 004767a0.
     console_lines_.push_back({"Oyun kaydedildi...",std::nullopt,5000,{1,0,0,1}});
 }
+void Interface::pickup_notice(std::string_view text) {
+    console_lines_.push_back({std::string(text),std::nullopt,3000,{1,1,1,1}});
+}
 void Interface::clear_console() {
     console_lines_.clear();
     console_pending_count_=0;

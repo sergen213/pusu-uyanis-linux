@@ -41,6 +41,7 @@ public:
     // Plain CP1254 WARNING line; the native console applies severity-two styling.
     void console_warning(std::string_view line,std::uint32_t tick);
     void checkpoint_saved();
+    void pickup_notice(std::string_view text);
     void clear_console();
     void set_drawable_size(unsigned width,unsigned height);
     void console_presented(std::uint32_t tick);
