@@ -367,3 +367,19 @@ The Windows player dispatch at `0041648b` calls `0041f710` with no position or e
 The chapter 9 check waits for the first scripted checkpoint. It tries the door before collecting the card, then restores the earlier scene to try collecting the card first. The second path also saves and reloads the card. The first update after a checkpoint load initializes the movement clock. A Use tap confined to that update can be missed.
 
 In both paths the fixture places the player in front of the door and allows gravity to settle the player on the floor. One second of backward and right input moves toward the door from the authored heading. The closed ring must stop the player at the hull trace contact. From that position a Use press and release must start the opening sequence. The check verifies the green lock, the four animation targets and the dialogue specific to each route. Once control returns, identical input must move the whole hull across the doorway. The route to the switch from the chapter start remains unverified.
+
+## Material texture storage
+
+Run `build/check_interface "$ASSET_ROOT"` to check how the imported 24-bit
+TGA, JPEG and 32-bit TGA samples select storage before the renderer uploads
+them. With material compression enabled, RGB uses BC1 (DXT1) and RGBA uses
+BC2 (DXT3). This follows the patched Windows executable's regular material
+path at 00405A20. The game's TGA-first name resolution still applies to
+requests ending in .JPG. Both backends share equivalent material uploads.
+
+OpenGL uses RGBA8 when S3TC is unavailable. Vulkan checks the requested
+block format before allocation. Uncompressed textures keep the existing
+RGBA8 path. Font atlases, procedural colors, video and reflection captures
+have separate handling. Compare each backend against its own repeat using
+the [camera test](#compare-returning-camera-views). Drivers can choose
+different compressed blocks from the same image.

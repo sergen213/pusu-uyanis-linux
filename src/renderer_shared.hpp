@@ -55,7 +55,16 @@ Matrix interface_model(const InterfaceQuad&,const RenderRect&);
 std::array<std::array<int,4>,4> interface_margin_bands(int width,int height,InterfaceViewport ui);
 RenderVertex from_world(const WorldVertex&);
 using SurfacePtr=std::unique_ptr<SDL_Surface,decltype(&SDL_FreeSurface)>;
-struct DecodedLayout { int components{3};bool bgr{}; };
+enum class MaterialStorage { rgba8, bc1, bc2 };
+struct DecodedLayout {
+    int components{3};
+    bool bgr{};
+    MaterialStorage storage(bool compress) const {
+        // 00405a20 selects from the source channels, before RGBA staging.
+        if(!compress)return MaterialStorage::rgba8;
+        return components==4?MaterialStorage::bc2:MaterialStorage::bc1;
+    }
+};
 std::string material_image_key(std::string_view name,const OriginalGraphicsOptions&,bool picmip,bool compression);
 SurfacePtr image_surface(AssetStore&,std::string_view name,int diagnostic_size=4,DecodedLayout* layout=nullptr);
 SurfacePtr reduce_image(SurfacePtr,int divisor);

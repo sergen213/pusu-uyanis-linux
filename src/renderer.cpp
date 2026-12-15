@@ -238,9 +238,14 @@ struct Renderer::State {
         if(NameEqual{}(name,"yellowimage"))return yellow;
         auto key=material_image_key(name,original,picmip,compression);
         if(auto it=textures.find(key);it!=textures.end())return it->second;
-        auto image=reduce_image(image_surface(assets,name),picmip?original.texture_divisor:1);
+        DecodedLayout layout;
+        auto image=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);
+        GLint format=GL_RGBA8;
+        const auto storage=layout.storage(compression&&original.texture_compression&&GLEW_EXT_texture_compression_s3tc);
+        if(storage==MaterialStorage::bc1)format=GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
+        if(storage==MaterialStorage::bc2)format=GL_COMPRESSED_RGBA_S3TC_DXT3_EXT;
         GLuint id;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_UNPACK_ROW_LENGTH,image->pitch/4);
-        glTexImage2D(GL_TEXTURE_2D,0,compression&&original.texture_compression?GL_COMPRESSED_RGBA:GL_RGBA8,image->w,image->h,0,GL_RGBA,GL_UNSIGNED_BYTE,image->pixels);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
+        glTexImage2D(GL_TEXTURE_2D,0,format,image->w,image->h,0,GL_RGBA,GL_UNSIGNED_BYTE,image->pixels);glPixelStorei(GL_UNPACK_ROW_LENGTH,0);
         glGenerateMipmap(GL_TEXTURE_2D);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         if(GLEW_EXT_texture_filter_anisotropic)glTexParameterf(GL_TEXTURE_2D,GL_TEXTURE_MAX_ANISOTROPY_EXT,std::clamp(float(settings.anisotropy),1.0f,max_anisotropy));
         textures.emplace(std::move(key),id);return id;

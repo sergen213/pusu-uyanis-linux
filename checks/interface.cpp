@@ -279,6 +279,17 @@ int main(int argc,char** argv) {
     struct Quit {~Quit(){SDL_Quit();}} quit;
     pusu::AssetStore assets(argv[1]);pusu::MaterialLibrary materials(assets);pusu::Settings settings;pusu::Interface ui(assets,settings,materials);ui.set_settings_file(temporary/"settings.cfg");
     {
+        const auto check_image=[&](std::string_view name,int width,int height,pusu::MaterialStorage storage) {
+            pusu::DecodedLayout layout;
+            auto image=pusu::image_surface(assets,name,4,&layout);
+            assert(image->w==width && image->h==height && image->format->format==SDL_PIXELFORMAT_RGBA32);
+            assert(layout.storage(true)==storage && layout.storage(false)==pusu::MaterialStorage::rgba8);
+        };
+        check_image("textures/3te_metal_rusty/rusty_metal_02",64,64,pusu::MaterialStorage::bc1);
+        check_image("textures/3te_wall_brick/brick_wall_39",1024,1024,pusu::MaterialStorage::bc1);
+        check_image("textures/3te_metal_cover/cover_13",256,128,pusu::MaterialStorage::bc2);
+    }
+    {
         std::string heading_atlas,version_atlas;
         std::istringstream list(assets.text("font/fonts.lst"));std::string line,name,image;
         while(std::getline(list,line)){std::istringstream record(line);record>>std::quoted(name,'"', '\0')>>std::quoted(image,'"', '\0');if(name=="menu_ana_baslik_font")heading_atlas=image;if(name=="menu_secenekler")version_atlas=image;}

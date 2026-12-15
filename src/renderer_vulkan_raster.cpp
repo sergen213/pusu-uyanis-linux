@@ -32,11 +32,12 @@ std::uint64_t material_signature(const Material& m) {
 }
 std::uint32_t mip_count(VkExtent2D e,bool enabled) { return enabled?std::bit_width(std::max(e.width,e.height)):1; }
 std::uint8_t rgb5(std::uint8_t c) { unsigned v=(unsigned(c)*31+127)/255;return std::uint8_t((v*255+15)/31); }
-VkFormat texture_format(VkPhysicalDevice device,bool compressed,bool alpha) {
-    if(!compressed)return VK_FORMAT_R8G8B8A8_UNORM;
-    VkFormat candidate=alpha?VK_FORMAT_BC3_UNORM_BLOCK:VK_FORMAT_BC1_RGB_UNORM_BLOCK;VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(device,candidate,&p);
+VkFormat texture_format(VkPhysicalDevice device,MaterialStorage storage) {
+    if(storage==MaterialStorage::rgba8)return VK_FORMAT_R8G8B8A8_UNORM;
+    const bool alpha=storage==MaterialStorage::bc2;
+    VkFormat candidate=alpha?VK_FORMAT_BC2_UNORM_BLOCK:VK_FORMAT_BC1_RGB_UNORM_BLOCK;VkFormatProperties p{};vkGetPhysicalDeviceFormatProperties(device,candidate,&p);
     constexpr auto needed=VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    if((p.optimalTilingFeatures&needed)!=needed)throw std::runtime_error(alpha?"Requested BC3 texture compression is unsupported by the Vulkan device":"Requested BC1 texture compression is unsupported by the Vulkan device");return candidate;
+    if((p.optimalTilingFeatures&needed)!=needed)throw std::runtime_error(alpha?"Requested BC2 texture compression is unsupported by the Vulkan device":"Requested BC1 texture compression is unsupported by the Vulkan device");return candidate;
 }
 VkBlendFactor blend_factor(MaterialBlendFactor f) {
     constexpr VkBlendFactor factors[]{VK_BLEND_FACTOR_ZERO,VK_BLEND_FACTOR_ONE,VK_BLEND_FACTOR_SRC_COLOR,VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,VK_BLEND_FACTOR_DST_COLOR,VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR,VK_BLEND_FACTOR_SRC_ALPHA,VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA};
@@ -186,16 +187,19 @@ void VulkanRenderer::State::upload_image(ImageResource& resource,std::span<const
     if(resource.kind==MaterialTextureKind::cube_capture||resource.kind==MaterialTextureKind::cube_faces||resource.kind==MaterialTextureKind::avi)for(std::size_t k=0;k<rgba.size();k+=4)for(unsigned c=0;c<3;++c)rgba[k+c]=rgb5(rgba[k+c]);
     auto& encoded=image_upload_encoded;auto& regions=image_upload_regions;encoded.clear();regions.clear();std::uint32_t w=image.extent.width,h=image.extent.height;
     for(unsigned mip=0;mip<image.mip_levels;++mip){VkBufferImageCopy r{};r.bufferOffset=encoded.size();r.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip,layer,1};r.imageExtent={w,h,1};regions.push_back(r);
-        bool bc=image.format==VK_FORMAT_BC1_RGB_UNORM_BLOCK||image.format==VK_FORMAT_BC3_UNORM_BLOCK;auto start=encoded.size();auto size=bc?std::size_t(squish::GetStorageRequirements(int(w),int(h),image.format==VK_FORMAT_BC3_UNORM_BLOCK?squish::kDxt5:squish::kDxt1)):std::size_t(w)*h*4;encoded.resize(start+size);
-        if(bc) {
-            const bool alpha=image.format==VK_FORMAT_BC3_UNORM_BLOCK;
-            const auto stride=std::size_t((w+3)/4)*(alpha?16:8);
+        const int codec=image.format==VK_FORMAT_BC1_RGB_UNORM_BLOCK?squish::kDxt1:
+                        image.format==VK_FORMAT_BC2_UNORM_BLOCK?squish::kDxt3:0;
+        const auto start=encoded.size();
+        const auto size=codec?std::size_t(squish::GetStorageRequirements(int(w),int(h),codec)):std::size_t(w)*h*4;
+        encoded.resize(start+size);
+        if(codec) {
+            const auto stride=std::size_t(squish::GetStorageRequirements(int(w),1,codec));
             // BC blocks are independent: keep identical encoded bytes while servicing
             // the native window between block rows, not after a whole large texture.
             for(unsigned y=0;y<h;y+=4) {
                 service_window();
                 squish::CompressImage(rgba.data()+std::size_t(y)*w*4,int(w),int(std::min(4u,h-y)),
-                    encoded.data()+start+std::size_t(y/4)*stride,(alpha?squish::kDxt5:squish::kDxt1)|squish::kColourClusterFit);
+                    encoded.data()+start+std::size_t(y/4)*stride,codec|squish::kColourClusterFit);
             }
         } else std::memcpy(encoded.data()+start,rgba.data(),size);
         if(mip+1<image.mip_levels){unsigned nw=std::max(1u,w/2),nh=std::max(1u,h/2);for(unsigned y=0;y<nh;++y)for(unsigned x=0;x<nw;++x)for(unsigned c=0;c<4;++c){unsigned sum=0,n=0;for(unsigned dy=0;dy<2;++dy)for(unsigned dx=0;dx<2;++dx){unsigned sx=std::min(w-1,x*2+dx),sy=std::min(h-1,y*2+dy);sum+=rgba[(std::size_t(sy)*w+sx)*4+c];++n;}auto value=std::uint8_t(sum/n);if(c<3&&(resource.kind==MaterialTextureKind::cube_capture||resource.kind==MaterialTextureKind::cube_faces))value=rgb5(value);rgba[(std::size_t(y)*nw+x)*4+c]=value;}w=nw;h=nh;rgba.resize(std::size_t(w)*h*4);}
@@ -215,9 +219,10 @@ std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool pi
     if(auto found=image_names.find(key);found!=image_names.end())return found->second;if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
     assert(font||(!white&&!yellow)||images.size()==(yellow?1u:0u));
     ImageResource r;r.name=std::string(name);r.kind=MaterialTextureKind::image;r.picmip=picmip;r.compression=compression;r.font=font;r.mipmaps=!white&&!font;std::vector<std::uint8_t> data;VkExtent2D size{};
+    DecodedLayout layout;
     if(white||yellow){size=yellow?VkExtent2D{4,4}:VkExtent2D{1,1};data.resize(std::size_t(size.width)*size.height*4);for(std::size_t k=0;k<data.size();k+=4){data[k]=255;data[k+1]=yellow?240:255;data[k+2]=yellow?150:255;data[k+3]=255;}r.mipmaps=yellow;}
-    else {auto surface=reduce_image(image_surface(assets,name),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
-    auto format=texture_format(physical,compression&&original.texture_compression&&!font,true);r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
+    else {auto surface=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
+    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
 }
 std::uint32_t VulkanRenderer::State::admit_image(const MaterialTexture& texture,const Material& material) {
     if(texture.kind==MaterialTextureKind::none||texture.kind==MaterialTextureKind::white||texture.kind==MaterialTextureKind::lightmap)return 0;
@@ -292,7 +297,7 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
         if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original lightmaps exceed Vulkan descriptor limits");
         auto source=std::span<const std::uint8_t,map_bytes>(normalized.data()+k*map_bytes,map_bytes);if(divisor!=1)reduce_lightmap(source,divisor,reduced);
         ImageResource r;r.kind=MaterialTextureKind::lightmap;r.mipmaps=true;r.compression=original.lightmap_compression;VkExtent2D size{unsigned(side),unsigned(side)};
-        r.image=create_image(size,texture_format(physical,original.lightmap_compression,false),VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,true));
+        r.image=create_image(size,texture_format(physical,original.lightmap_compression?MaterialStorage::bc1:MaterialStorage::rgba8),VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,true));
         upload_image(r,divisor==1?std::span<const std::uint8_t>(source):std::span<const std::uint8_t>(reduced),3);lightmap_images.push_back(std::uint32_t(images.size()));images.push_back(std::move(r));
     }
     notify(0.5f);
