@@ -38,12 +38,21 @@ struct VirtualPad {
     }
 };
 
-int pump(pusu::Gamepad& pad, bool* retry = nullptr) {
+struct RetryEvent {
+    SDL_JoystickID source{-1};
+    bool accepted{};
+};
+
+int pump(pusu::Gamepad& pad, RetryEvent* retry = nullptr) {
     int buttons = 0;
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
         pad.event(event);
-        if (retry && pad.accepts(event) && pusu::Interface::retry_released(event)) *retry = true;
+        if (retry && pusu::Interface::retry_released(event)) {
+            check(event.type == SDL_CONTROLLERBUTTONUP, "retry before controller release");
+            retry->source = event.cbutton.which;
+            retry->accepted |= pad.accepts(event);
+        }
         if (event.type == SDL_CONTROLLERBUTTONDOWN && pad.accepts(event)) ++buttons;
     }
     return buttons;
@@ -181,21 +190,28 @@ int main(int argc,char** argv) try {
 
         VirtualPad second;
         pump(pad);
+        // SDL emits mapped button events only for open controllers.
+        auto* other = SDL_GameControllerOpen(second.index);
+        check(other != nullptr, "open secondary virtual controller");
         second.button(SDL_CONTROLLER_BUTTON_DPAD_DOWN, true);
         second.button(SDL_CONTROLLER_BUTTON_DPAD_LEFT, true);
         check(pump(pad) == 0, "secondary controller leaked button events");
-        bool retry = false;
+        RetryEvent retry;
         second.button(SDL_CONTROLLER_BUTTON_BACK,true);
         pump(pad,&retry);
         second.button(SDL_CONTROLLER_BUTTON_BACK,false);
         pump(pad,&retry);
-        check(!retry,"secondary controller requested retry");
+        check(retry.source==SDL_JoystickInstanceID(second.device),"secondary Back release never arrived");
+        check(!retry.accepted,"secondary controller requested retry");
+        retry = {};
         first.button(SDL_CONTROLLER_BUTTON_BACK,true);
         pump(pad,&retry);
-        check(!retry,"checkpoint retry on button down");
+        check(retry.source==-1 && !retry.accepted,"checkpoint retry on button down");
         first.button(SDL_CONTROLLER_BUTTON_BACK,false);
         pump(pad,&retry);
-        check(retry,"missing checkpoint retry on Back release");
+        check(retry.source==SDL_JoystickInstanceID(first.device) && retry.accepted,
+              "missing checkpoint retry on Back release");
+        SDL_GameControllerClose(other);
         first.detach();
         pump(pad);
         input = {};
