@@ -213,6 +213,8 @@ The check restores one snapshot for each schedule. It holds forward at 30, 60, 1
 
 This feeds real presentation intervals into the simulation without rendering. It cannot establish original Windows timing, physical display refresh or behavior in later encounters.
 
+For live opening runs, compare `simulation_ms`, `first_update_ms` and `presentation_ms` in the verifier output. Simulation starts at the game tick of the checkpoint frame and ends at the tick of the capture frame. The first update can include time spent saving and presenting the checkpoint. Presentation samples begin after that presentation and omit the synchronous capture. The verifier uses the first contact tick and step number to reconstruct the first 33 ms deadline and checks the number of steps against the simulation window.
+
 ## Chapter 14 replay
 
 Allow about seven minutes with the window focused. Start from the repository root with imported data. Only chapter 14 supports combining `--chapter` with `--self-test`. Omit `--chapter` for the opening replay.

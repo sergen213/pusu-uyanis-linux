@@ -379,6 +379,8 @@ struct SelfTest {
     std::size_t sounds{}, animated{};
     std::optional<std::uint32_t> door02, door04;
     pusu::Game::MovementTrace movement;
+    std::uint32_t walk_start_tick{},walk_end_tick{};
+    std::optional<std::uint32_t> first_update_tick;
     int width{}, height{}, internal_width{}, internal_height{}, msaa{};
     bool rays{}, ray_ao{}, ray_gi{}, ray_gi_second_bounce{}, ray_gi_filter{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, temporal_upscale{}, menu{}, intro{}, walking{}, paused{}, resumed{};
     enum class Restore { idle, pause, select, load, done } restore{};
@@ -486,6 +488,7 @@ struct SelfTest {
             animated=std::count_if(scene.objects.begin(),scene.objects.end(),
                 [](const auto& object) { return object.visible && !object.bones.empty(); });
             game.begin_movement_trace();
+            walk_start_tick=scene.tick_milliseconds;
             walking=true;
             moving=last=Clock::now();
         } else if (capture.empty()) {
@@ -590,11 +593,13 @@ struct SelfTest {
                 json << (i?",":"") << R"({"level":)" << json_string(route[i]) << R"(,"tick":)" << entries[i] << "}";
             json << "]";
         } else {
-            json << R"(,"expected":"New Game, surlar_1 intro, player and camera movement, door collision, paused doors 02 and 04, pause and resume, reload opening checkpoint, advancing demo, Fatih and music audio")"
+            json << R"(,"expected":"New Game, surlar_1 intro, player and camera movement, movement clock, door collision, paused doors 02 and 04, pause and resume, reload opening checkpoint, advancing demo, Fatih and music audio")"
              << R"(,"observed":{"menu":)" << menu << R"(,"level":)" << json_string(level)
              << R"(,"intro":)" << intro << R"(,"controlled":)" << walking << R"(,"paused":)" << paused
              << R"(,"resumed":)" << resumed << R"(,"distance":)" << (std::isfinite(distance)?std::to_string(distance):"null")
              << R"(,"movement":{"steps":)" << movement.steps << R"(,"first_contact":)" << movement.first_contact
+             << R"(,"start_tick":)" << walk_start_tick << R"(,"first_update_tick":)" << first_update_tick.value_or(0)
+             << R"(,"end_tick":)" << walk_end_tick
              << R"(,"tick":)" << movement.contact_tick << R"(,"obstacle":)" << json_string(movement.obstacle)
              << R"(,"requested":)" << movement.requested << R"(,"travelled":)" << movement.travelled << "}"
              << R"(,"checkpoint_ms":)" << checkpoint_ms
@@ -837,6 +842,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if (drawable_width <= 0 || drawable_height <= 0) continue;
         renderer.resize(drawable_width, drawable_height);
         const auto scene = game.frame();
+        // Simulation includes the update following the checkpoint and the capture update.
+        if(test && test->walking && test->capture.empty()) {
+            if(!test->first_update_tick)test->first_update_tick=scene.tick_milliseconds;
+            test->walk_end_tick=scene.tick_milliseconds;
+        }
         const bool scene_changed = game.scene_changed();
         const auto revision = interface.resource_revision();
         if (!prepared || scene_changed || graphics_changed || revision != interface_revision) {

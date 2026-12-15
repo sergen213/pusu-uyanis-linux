@@ -96,6 +96,7 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
     if state["level"] != "surlar_1" or not all(state[k] is True for k in
             ("menu", "intro", "controlled", "paused", "resumed")) or not (state["distance"] > 0 and state["camera_distance"] > 0):
         raise RuntimeError(f"incomplete New Game replay {state}")
+    metrics = {}
     if require_collision or "movement" in state or "door collision" in result.get("expected", ""):
         trace = state.get("movement")
         if (not isinstance(trace, dict) or trace.get("obstacle") != "int_door_04" or
@@ -104,6 +105,17 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
                 any(type(trace.get(k)) not in (float, int) for k in ("travelled", "requested")) or
                 not 0 <= trace["travelled"] < trace["requested"] < math.inf):
             raise RuntimeError(f"missing or invalid opening door collision {trace}")
+        clocks = ("start_tick", "first_update_tick", "end_tick")
+        if any(k in trace for k in clocks) or "movement clock" in result.get("expected", ""):
+            if any(type(trace.get(k)) is not int or not 0 <= trace[k] <= 0xffffffff for k in clocks):
+                raise RuntimeError("invalid opening movement clock")
+            start, updated, end = (trace[k] for k in clocks)
+            # The 33 ms scheduler consumes deadlines strictly before each update tick.
+            first = trace["tick"] - (trace["first_contact"] - 1) * 33
+            following = first + trace["steps"] * 33
+            if not (start <= updated <= end and start <= first < start + 33 and end <= following < end + 33):
+                raise RuntimeError(f"opening movement steps disagree with simulation clock {trace}")
+            metrics.update(simulation_ms=end-start, first_update_ms=updated-start, movement_steps=trace["steps"])
     if require_restore or "checkpoint_restored" in state or "reload opening checkpoint" in result.get("expected", ""):
         distance = state.get("restore_distance")
         error = state.get("checkpoint_error")
@@ -128,8 +140,11 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
     frames = sorted(result["frame_ms"])
     if sum(frames) < 2999.99 or not all(math.isfinite(t) and t > 0 for t in frames):
         raise RuntimeError("invalid presentation intervals")
+    # The first update precedes the first timed presentation. Allow tick and JSON rounding.
+    if "simulation_ms" in metrics and metrics["simulation_ms"] - metrics["first_update_ms"] + 2 < sum(result["frame_ms"][1:]):
+        raise RuntimeError("simulation clock does not cover the timed presentations, check for focus loss")
     slow = frames[-math.ceil(.01 * len(frames)):]
-    metrics = dict(samples=len(frames), avg_fps=1000/statistics.mean(frames),
+    metrics.update(samples=len(frames), presentation_ms=sum(frames), avg_fps=1000/statistics.mean(frames),
                    low_1pct=1000/statistics.mean(slow),
                    ms={p: frames[math.ceil(len(frames)*p/100)-1] for p in (50, 95, 99)})
     gpu = result.get("gpu_frame_ms", [])
