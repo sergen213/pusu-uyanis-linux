@@ -56,6 +56,18 @@ the native dependencies, a runtime and a matching provenance file. Set
 to reproduce the image using the same tools, paths and inputs. The source
 archive alone does not supply these dependencies.
 
+For independent build directories, add `--portable-manifest` to
+`packaging/build_appimage.py`. The generated manifest identifies local
+inputs by filename and SHA-256. The builder still checks each original path,
+owner and supplied hash before writing metadata. An unattributed private
+ELF keeps its unresolved obligations and uses a digest-based notice directory.
+Keep the producer's provenance file for the original path mapping.
+
+Compare both images with `sha256sum` after rebuilding in separate roots.
+The option leaves supplied notices, artwork records and binaries intact.
+Check those separately for embedded paths. The default retains absolute
+input paths for local audits. Neither mode grants permission to distribute.
+
 ## Configure, build and check
 
 The CMake default for `PUSU_MSI_ROOT` points into the unpublished `.work/disc/tools/usr` tree. **Override it with your actual libmsi/libgcab development prefix.** For dependencies installed under `/usr`:

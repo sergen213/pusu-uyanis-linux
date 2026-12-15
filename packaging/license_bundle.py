@@ -566,7 +566,7 @@ def _resolve_project(entry: dict, members: list[dict], base: Path, strict: bool)
     return record, assets, notice + "\nLicense grant scope: newly authored native implementation only; original assets and third-party material retain their own terms.\n" + body
 
 
-def _copy_package(record: dict, assets: list[tuple[str, Path]], notice: str, target: Path) -> None:
+def _copy_package(record: dict, assets: list[tuple[str, Path]], notice: str, target: Path, *, portable: bool = False) -> None:
     directory = target / record.get("storage_directory", record["package"])
     directory.mkdir()
     copied = []
@@ -575,7 +575,7 @@ def _copy_package(record: dict, assets: list[tuple[str, Path]], notice: str, tar
         destination = directory / category / f"{index:03d}-{path.name}"
         destination.parent.mkdir(exist_ok=True)
         shutil.copyfile(path, destination)
-        item = {"kind": kind, "file": destination.relative_to(target).as_posix(), "sha256": _sha256(destination), "original": str(path)}
+        item = {"kind": kind, "file": destination.relative_to(target).as_posix(), "sha256": _sha256(destination), "original": path.name if portable else str(path)}
         copied.append(item)
         if kind in {"source", "recipe", "build-material"}:
             notice += f"{kind}: {item['file']}  SHA256 {item['sha256']}\n"
@@ -596,7 +596,7 @@ def _check_elf_identity(source: Path, digest: str, pins: dict[Path, str]) -> Non
         raise ValueError("expected_elf_sha256 original binary identity mismatch: " + str(source))
 
 
-def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir: Path, *, strict: bool = True) -> list[dict]:
+def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir: Path, *, strict: bool = True, portable: bool = False) -> list[dict]:
     """Bundle genuine available materials and aggregate unresolved obligations.
 
     strict=True rejects missing license-scoped delivery duties, not optional
@@ -681,7 +681,8 @@ def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir
             if not entry:
                 if strict:
                     raise ValueError("no installed pacman owner or explicit private provenance")
-                storage = "unattributed-" + hashlib.sha256(str(source).encode("utf-8")).hexdigest()[:24]
+                identity = elf["sha256"] if portable else hashlib.sha256(str(source).encode("utf-8")).hexdigest()
+                storage = "unattributed-" + identity[:24]
                 entry = {"unattributed": True, "storage_directory": storage}
                 name, version = storage, ""
             else:
@@ -693,7 +694,7 @@ def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir
                 groups[key] = (entry, [])
             elif groups[key][0] != entry:
                 raise ValueError("conflicting provenance for one package/version")
-            groups[key][1].append({"source": str(source), "packaged": str(packaged), "sha256": elf["sha256"]})
+            groups[key][1].append({"source": source.name if portable else str(source), "packaged": str(packaged), "sha256": elf["sha256"]})
         except (KeyError, TypeError, ValueError, OSError) as error:
             failures.append(label + ": " + str(error))
     resolved = []
@@ -726,7 +727,7 @@ def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir
         staging = Path(temporary) / "licenses"
         staging.mkdir()
         for record, assets, notice in resolved:
-            _copy_package(record, assets, notice, staging)
+            _copy_package(record, assets, notice, staging, portable=portable)
         if licenses_dir.exists():
             licenses_dir.rmdir()
         staging.rename(licenses_dir)

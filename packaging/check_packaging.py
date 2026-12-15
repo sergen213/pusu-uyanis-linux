@@ -174,6 +174,34 @@ def check_source_companions():
             assert digest(root / item["file"]) == item["sha256"]
 
 
+def check_portable_inputs():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        outputs = []
+        for name in ("one", "other build"):
+            base = root / name
+            base.mkdir()
+            elf = base / "runtime"
+            elf.write_bytes(b"same original")
+            provenance = base / "inputs.json"
+            provenance.write_text(json.dumps({"version": 1, "expected_elf_sha256": {"runtime": digest(elf)}}))
+            record = {"source": str(elf), "packaged": "AppImage/runtime", "sha256": digest(elf)}
+            records = bundle_licenses([record], provenance, base / "licenses", strict=False, portable=True)
+            notice = (base / "licenses" / records[0]["notice"]["file"]).read_text()
+            assert records[0]["redistribution_obligations"] and digest(elf) in notice
+            assert str(base) not in notice and str(base) not in json.dumps(records)
+            outputs.append((records, notice))
+            elf.write_bytes(b"changed")
+            record["sha256"] = digest(elf)
+            try:
+                bundle_licenses([record], provenance, base / "invalid", strict=False, portable=True)
+            except ValueError as error:
+                assert "identity mismatch" in str(error)
+            else:
+                raise AssertionError("portable display names bypassed original file pins")
+        assert outputs[0] == outputs[1]
+
+
 def main():
     for name in ("libc.so.6", "libmvec.so.1", "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1", "libwayland-server.so.0", "libexpat.so.1", "libffi.so.8", "libxcb-dri3.so.0", "libthread_db.so.1", "libpthread.so.0", "ld-linux-x86-64.so.2", "libGLX_mesa.so.0", "libdrm_amdgpu.so.1", "libvulkan_radeon.so", "libnvidia-glcore.so.590.1"):
         assert host_library(name), name
@@ -222,6 +250,7 @@ def main():
             pass
         else:
             raise AssertionError(f"Unsafe ELF dependency accepted: {name!r}")
+    check_portable_inputs()
     check_source_companions()
     check_ownership()
 

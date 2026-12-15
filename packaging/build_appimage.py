@@ -390,7 +390,7 @@ def package(args):
             (share / "activity-lock-version").write_text(
                 f"PUSU-NATIVE-ACTIVITY-LOCK-1\n{digest(packaged_game)}\n", encoding="ascii")
         notices = bundle_licenses([*records, runtime_record], args.provenance.resolve(strict=True),
-                                 appdir / "usr/share/licenses", strict=args.redistributable)
+                                 appdir / "usr/share/licenses", strict=args.redistributable, portable=args.portable_manifest)
         # The optional FidelityFX code links statically and escapes ELF dependency discovery.
         amd = appdir / "usr/share/licenses/FidelityFX"
         amd.mkdir()
@@ -444,6 +444,13 @@ def package(args):
             }
         for record in records:
             record["packaged_sha256"] = digest(appdir / record["packaged"])
+        if args.portable_manifest:
+            # Keep original paths through dependency resolution, hashing and ownership checks.
+            manifest["input_paths"] = "basename-and-sha256"
+            for item in [*records, runtime_record, *schemas, *manifest["runtime_data"]]:
+                item["source"] = Path(item["source"]).name
+            for item in manifest["build_tools"].values():
+                item["path"] = Path(item["path"]).name
         (share / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         image = Path(directory) / "Pusu-x86_64.AppImage"
         # This appimagetool leaves C locale uninitialized; GLib STRING options
@@ -474,6 +481,8 @@ def main():
     parser.add_argument("--module", action="append", default=[], type=Path,
                         help="Additional runtime-dlopen ELF plugin; package its actual closure too")
     parser.add_argument("--provenance", type=Path, default=HERE / "provenance.json")
+    parser.add_argument("--portable-manifest", action="store_true",
+                        help="Record input basenames and hashes instead of absolute build paths in generated metadata")
     parser.add_argument("--redistributable", action="store_true",
                         help="Require complete dependency copyright/source evidence; does not grant project or artwork redistribution rights")
     parser.add_argument("--art", type=Path, default=HERE / "art/installer.png")
