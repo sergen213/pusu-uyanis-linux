@@ -58,6 +58,7 @@ public:
     bool wants_relative_mouse() const noexcept { return !captures_input(); }
     void show_hud(bool value) noexcept { hud_visible_=value; }
     SDL_Scancode binding(std::string_view action) const;
+    bool action_pressed(std::string_view action, const SDL_Event& event) const;
     bool action_down(std::string_view action, std::span<const Uint8> keyboard, Uint32 mouse_buttons) const;
     bool invert_mouse() const noexcept { return invert_mouse_; }
     void set_game_active(bool value) noexcept { game_active_ = value; }

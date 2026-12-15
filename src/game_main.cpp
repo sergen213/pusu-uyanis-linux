@@ -728,7 +728,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     SDL_ShowCursor(SDL_DISABLE);
     std::optional<pusu::Gamepad> gamepad;
     if (!test && settings.gamepad) gamepad.emplace();
-    bool screenshot_held{};
+    bool capture_screen{};
     bool relative{}, closing{}, focused{true}, minimized{};
     std::uint64_t interface_revision{};
     pusu::OriginalGraphicsOptions graphics_options;
@@ -744,7 +744,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (event.type == SDL_QUIT) closing = true;
             if (event.type == SDL_WINDOWEVENT) {
                 if (event.window.event == SDL_WINDOWEVENT_CLOSE) closing = true;
-                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) focused = false;
+                if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { focused = false; capture_screen = false; }
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focused = true;
                 if (event.window.event == SDL_WINDOWEVENT_MINIMIZED) minimized = true;
                 if (event.window.event == SDL_WINDOWEVENT_RESTORED) minimized = false;
@@ -767,6 +767,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             const auto mouse = menu_mouse(window, x, y);
             const bool consumed = interface.input(event, mouse.point, mouse.outside);
             if (focused && !minimized && !consumed) {
+                // A short press and release can arrive in the same event pump.
+                if (!test && interface.action_pressed("screenshot", event)) capture_screen = true;
                 if (event.type == SDL_MOUSEMOTION && relative) {
                     input.mouse_x += float(event.motion.xrel);
                     input.mouse_y += float(event.motion.yrel);
@@ -790,15 +792,13 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 throw std::runtime_error(std::string("Relative mouse input: ") + SDL_GetError());
             relative = wants_relative;
             input.mouse_x = input.mouse_y = 0;
-            screenshot_held = false;
         }
         if (!active) {
-            screenshot_held = false;
+            capture_screen = false;
             media.update(float(elapsed));
             SDL_Delay(10);
             continue;
         }
-        bool capture_screen{};
         if (!interface.captures_input()) {
             int count{};
             const Uint8* keys = SDL_GetKeyboardState(&count);
@@ -827,10 +827,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             input.drop_weapon = down("drop_weapon"); input.aim = down("aim");
             input.pistol = down("weapon_1"); input.rifle = down("weapon_2");
             if (gamepad) gamepad->poll(input, elapsed);
-            const bool screenshot_down = down("screenshot");
-            capture_screen = screenshot_down && !screenshot_held;
-            screenshot_held = screenshot_down;
-        } else screenshot_held = false;
+        } else capture_screen = false;
         input.pause = pause;
         refresh_game_size();
         // Completion callbacks may replace scene/UI storage; finish them before borrowing draw data.
@@ -859,7 +856,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         renderer.render(scene, interface.draw_data());
-        if (capture_screen&&(!renderer.vulkan()||renderer.vulkan()->frame_ready())) screenshot(window,renderer.vulkan());
+        if (capture_screen && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
+            screenshot(window, renderer.vulkan());
+            capture_screen = false;
+        }
         std::filesystem::path evidence;
         if ((end_walk || (test && test->finale && test->scroll_delta>=60)) && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
             evidence=screenshot(window,renderer.vulkan());

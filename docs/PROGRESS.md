@@ -52,6 +52,10 @@ A local test image of `2af3eee` installed from the original ISO. The [installati
 
 **Public release remains blocked.** The strict build reported 58 findings, including 21 input hash mismatches. The historical project entry also targets an older source revision and license text. A separate private build used the current project notice. The historical manifest and its source companions do not cover these new binaries.
 
+## Screenshot input
+
+The Vulkan build missed F11 when both key events arrived between frames. With event-based capture, OpenGL and Vulkan each saved exactly three gameplay PNGs for a hold, a short tap and another hold. Independent QA checked OpenGL. See the [reproduction steps](DEVELOPMENT.md#gameplay-screenshot-regression).
+
 ## Open findings
 
 - The first hallway stop depends on the saved phase of door 04. Swapping only its 1005 and 1021 ms phases exchanged the two measured stopping distances, 72.172729 and 72.377563 game units. This identifies the native cause. Retail timing still needs a matching trace.

@@ -142,6 +142,12 @@ python3 checks/load_cancel.py build/bin/pusu-game "$ASSET_ROOT" opengl
 python3 checks/load_cancel.py build/bin/pusu-game "$ASSET_ROOT" vulkan
 ```
 
+## Gameplay screenshot regression
+
+Use a fresh profile on an isolated display with imported data. Start a new game with N and wait for the first playable checkpoint. Hold F11 for 250 ms and release it. Expect one PNG under `$XDG_DATA_HOME/pusu/screenshots`. Queue a complete F11 tap between two event pumps, then hold F11 for 450 ms and release it. Expect three PNGs in total. To force the short tap into one pump, the test harness suspends only its own focused game child, queues the press and release on the private display, and always resumes the child in a cleanup block.
+
+The screenshot action uses the current keyboard or mouse binding. Multiple presses before a drawable frame share a single capture. Auto-repeat, menu input and live shortcuts during an automated replay must not request screenshots. The imported-data `check_interface` test exercises binding lookup, release and repeat handling.
+
 ## Opening replay
 
 With imported assets and a working display, run the opening replay from the repository root. Use a new report path each time. The test creates a private profile beside it and leaves the screenshot, checkpoint, cache and JSON on disk. After walking and resuming, the replay pauses again, opens Oyun Yükle with L and presses Enter. It requires a new scene generation, a changed player position and a return to gameplay with the HUD visible. The verifier checks the private checkpoint length and SHA-256 digest. Keep the test window focused. The opening plays in real time and the test times out after 300 seconds at a loop boundary.

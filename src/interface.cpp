@@ -277,6 +277,13 @@ void Interface::update_hover() {
     if(focus_!=old&&focus_>=0&&media_){const auto& c=controls[focus_];if(!c.target.empty()||c.list||c.name=="yeni_oyun"||c.name=="oyuna_devam"||c.name.ends_with("_evet")||c.name=="default"||c.name=="oyun_yukle_yukle")media_->environment_sound("effect","mouse_over","menu",1,{},false,false);}
 }
 SDL_Scancode Interface::binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.key;return SDL_SCANCODE_UNKNOWN;}
+bool Interface::action_pressed(std::string_view action, const SDL_Event& event) const {
+    if (event.type == SDL_KEYDOWN)
+        return !event.key.repeat && event.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&
+               event.key.keysym.scancode == binding(action);
+    if (event.type != SDL_MOUSEBUTTONDOWN || !event.button.button || event.button.button > 32) return false;
+    return action_down(action, {}, Uint32{1} << (event.button.button - 1));
+}
 bool Interface::action_down(std::string_view action,std::span<const Uint8> keyboard,Uint32 buttons)const{for(const auto& [name,b]:bindings_)if(name==action)return b.mouse?(buttons&b.mouse)!=0:b.key!=SDL_SCANCODE_UNKNOWN&&static_cast<std::size_t>(b.key)<keyboard.size()&&keyboard[b.key];return false;}
 void Interface::persist_controls(){const auto directory=user_data_directory();std::filesystem::create_directories(directory);const auto path=directory/"controls.cfg",temporary=directory/"controls.cfg.tmp";std::ofstream out(temporary,std::ios::trunc);if(!out)throw std::runtime_error("Cannot persist original menu settings");for(const auto page:{"ayarlar_kontroller","ayarlar_goruntu"})for(const auto& c:pages_.at(page).controls)if(!c.items.empty()&&c.name!="list_ekran_boyutu"&&c.name!="list_parlaklik")out<<c.name<<' '<<c.selected<<'\n';out.close();if(!out)throw std::runtime_error("Cannot persist original menu settings");std::filesystem::rename(temporary,path);}
 void Interface::activate(Control& c) {

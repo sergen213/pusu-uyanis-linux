@@ -296,6 +296,17 @@ int main(int argc,char** argv) {
     keyboard[SDL_SCANCODE_Q]=1;assert(!ui.action_down("next_weapon",keyboard,0));keyboard[SDL_SCANCODE_Q]=0;
     assert(ui.action_down("fire",keyboard,SDL_BUTTON_LMASK));assert(ui.action_down("aim",keyboard,SDL_BUTTON_RMASK));
     keyboard[SDL_SCANCODE_F11]=1;assert(ui.action_down("screenshot",keyboard,0));keyboard[SDL_SCANCODE_F11]=0;
+    SDL_Event shortcut{};
+    shortcut.type=SDL_KEYDOWN;
+    shortcut.key.keysym.scancode=SDL_SCANCODE_F11;
+    assert(ui.action_pressed("screenshot",shortcut));
+    shortcut.key.repeat=1;
+    assert(!ui.action_pressed("screenshot",shortcut));
+    shortcut.type=SDL_KEYUP;
+    assert(!ui.action_pressed("screenshot",shortcut));
+    shortcut.type=SDL_MOUSEBUTTONDOWN;
+    shortcut.button.button=SDL_BUTTON_LEFT;
+    assert(ui.action_pressed("fire",shortcut) && !ui.action_pressed("screenshot",shortcut));
     std::string action;ui.set_action_handler([&](const pusu::MenuAction& value){action=value.name;});
     const auto press=[&](SDL_Scancode key) {
         SDL_Event e{};
