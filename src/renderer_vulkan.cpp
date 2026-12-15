@@ -638,11 +638,15 @@ void VulkanRenderer::State::readback(std::span<std::uint8_t> rgba,std::size_t ro
 bool VulkanRenderer::State::camera_continuous() const {
     const auto& old=ao_history.camera;
     const auto delta=camera.position-old.position;
-    const float facing=camera.view[2]*old.view[2]+camera.view[6]*old.view[6]+camera.view[10]*old.view[10];
+    // A roll changes screen orientation without changing the forward axis.
+    auto aligned_axis=[&](int row) {
+        auto axis=[row](const Matrix& m) { return normalized(Vec3{m[row],m[row+4],m[row+8]}); };
+        return dot(axis(camera.view),axis(old.view))>0.8660254f;
+    };
     // Reject cuts beyond two hull widths, 30 degrees, projection changes or long time gaps.
     return tick_milliseconds-ao_history.tick<=500&&
         camera.reference_fov_degrees==old.reference_fov_degrees&&camera.near_plane==old.near_plane&&
-        delta.x*delta.x+delta.y*delta.y+delta.z*delta.z<44.0f*44.0f&&facing>0.8660254f;
+        delta.x*delta.x+delta.y*delta.y+delta.z*delta.z<44.0f*44.0f&&aligned_axis(2)&&aligned_axis(1);
 }
 void VulkanRenderer::State::render(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     if(acquired||immediate_recording)throw std::runtime_error("Vulkan render called across an unfinished frame/upload");

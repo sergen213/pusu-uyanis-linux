@@ -69,7 +69,9 @@ PROBE = r"""
                 const auto written=std::fwrite(pixels.data(),1,pixels.size(),f);
                 if(std::fclose(f)||written!=pixels.size())throw std::runtime_error("Short image write");
             };
-            auto shot=[&](float shift,bool pair,std::string name={},bool hud=false) {
+            auto last_start=std::chrono::steady_clock::now();
+            unsigned sequence{};
+            auto shot=[&](float shift,bool pair,std::string name={},bool hud=false,bool roll=false) {
                 auto view=scene;
                 auto& c=view.camera;
                 c.position.x+=shift*c.view[0];
@@ -77,6 +79,17 @@ PROBE = r"""
                 c.position.z+=shift*c.view[8];
                 for(int i=0;i<3;++i)c.frame0[12+i]+=shift*c.view[i*4];
                 c.view[12]-=shift;
+                if(roll) {
+                    // Half-turn around the optical axis, keeping position and facing fixed.
+                    for(int col=0;col<4;++col)for(int row=0;row<2;++row)
+                        c.view[4*col+row]*=-1;
+                    for(int col=0;col<2;++col)for(int row=0;row<3;++row)
+                        c.frame0[4*col+row]*=-1;
+                }
+                const auto start=std::chrono::steady_clock::now();
+                const auto interval=std::chrono::duration<double,std::milli>(start-last_start).count();
+                last_start=start;
+                ++sequence;
                 auto before=vk->frame_counts();
                 renderer.render(view,hud?std::span<const pusu::InterfaceQuad>(bar):std::span<const pusu::InterfaceQuad>{});
                 if(!name.empty()){
@@ -86,7 +99,10 @@ PROBE = r"""
                 if(!renderer.present())throw std::runtime_error("Presentation failed");
                 auto after=vk->frame_counts();
                 if(after.native!=before.native+1||after.generated!=before.generated+pair||
-                    after.upscaled!=before.upscaled+1)throw std::runtime_error("Unexpected presentation counts at "+name);
+                    after.upscaled!=before.upscaled+1)
+                    throw std::runtime_error("Unexpected presentation counts at shot "+std::to_string(sequence)+
+                        " "+name+" (render start interval "+std::to_string(interval)+" ms, generated "+
+                        std::to_string(after.generated-before.generated)+", expected "+std::to_string(pair)+")");
             };
             shot(0,false,"first");
             for(int i=1;i<=8;++i)shot(i*2,true,i==8?"previous":"");
@@ -99,6 +115,9 @@ PROBE = r"""
             shot(0,false);
             for(int i=1;i<=8;++i)shot(i*2,true);
             shot(17,true,"midpoint");
+            shot(17,false,"roll",false,true);
+            shot(17,true,"",false,true);
+            shot(17,false,"unroll");
             break;
         }
 """
@@ -126,6 +145,10 @@ def compare(out, width, height):
 
     def distance(a, b, box):
         return sum(ImageStat.Stat(ImageChops.difference(a, b).crop(box)).mean) / 3
+
+    rolled, restored = read("roll"), read("unroll")
+    if distance(rolled.transpose(Image.Transpose.ROTATE_180), restored, world) >= distance(rolled, restored, world):
+        raise RuntimeError("Roll probe did not reverse screen orientation")
 
     a, b, full = (distance(previous, generated, world), distance(current, generated, world),
                   distance(previous, current, world))

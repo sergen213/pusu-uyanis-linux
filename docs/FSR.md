@@ -63,3 +63,7 @@ All four runs checked first-frame, camera-cut and loading resets with no reporte
 Add `--rt` to either UHD probe command above to enable ray tracing, AO, contact shadows, area lights and filtered two-bounce diffuse lighting. The test reads the packed AO and GI data from the rendered midpoint. It requires valid surface IDs, finite nonzero depth, accumulated history and nonzero indirect lighting. Negative depth identifies animated materials excluded from temporal color reuse.
 
 At 3840×2160 the generated frame scored 0.426 against a blend error of 3.969 in HDR and 0.511 against 4.212 in SDR with VSync. Both had zero opaque overlay error. In both probes, 3,477,458 of 3,557,203 receiver pixels retained history. This verifies the combined path in one Harabe pan. It does not establish each lighting effect's individual contribution.
+
+### Camera roll regression
+
+The pan probe also flips the camera upside down at a fixed position and viewing direction, holds it there for one frame, then returns it upright. It checks the rendered orientations and requires zero generated presentations across each cut and one during the hold. The shared Vulkan continuity check now compares the camera's up and forward directions using the same 30-degree limit, including for temporal lighting history.
