@@ -307,7 +307,11 @@ Owned inventory(const fs::path& root) {
     }
     return files;
 }
-using Preserved = std::map<std::string, decltype(identity(fs::path{}))>;
+struct PreservedEntry {
+    decltype(identity(fs::path{})) original;
+    fs::path destination;
+};
+using Preserved = std::map<std::string, PreservedEntry>;
 bool owns_directory(const Owned& owned, const std::string& name) {
     // The manifest lists files only. User entries below an owned directory are still visited.
     const auto prefix = name + '/';
@@ -328,20 +332,35 @@ Preserved preserve_unowned(const fs::path& old, const fs::path& stage, const Own
             fail("Unsafe or case-colliding existing user data");
         if (original.st_dev != device) fail("Existing user data crosses a filesystem boundary");
         if (name == manifest_name || owned.contains(name)) continue;
-        auto target = stage / relative;
+        // A package can rename an owned parent by case (sdl3 -> SDL3). Follow
+        // its staged spelling without changing the names of unowned children.
+        auto destination = relative.filename();
+        if (relative.has_parent_path())
+            destination = preserved.at(relative.parent_path().generic_string()).destination / destination;
+        const bool package_dir = S_ISDIR(original.st_mode) && owns_directory(owned, name);
+        if (package_dir && !fs::exists(stage / destination) && fs::is_directory(stage / destination.parent_path())) {
+            for (const auto& sibling : fs::directory_iterator(stage / destination.parent_path())) {
+                if (sibling.is_directory() && lower(sibling.path().filename().string()) == lower(destination.filename().string())) {
+                    destination = sibling.path().lexically_relative(stage);
+                    break;
+                }
+            }
+        }
+        const auto target = stage / destination;
         if (S_ISREG(original.st_mode)) {
             regular(entry.path());
-            if (fs::exists(fs::symlink_status(target))) fail("Unowned user file collides with installed data");
+            if (fs::exists(fs::symlink_status(target))) fail("Unowned user file collides with installed data: " + name);
             fs::create_directories(target.parent_path());
             fs::create_hard_link(entry.path(), target);
         } else if (fs::exists(target) && !fs::is_directory(target)) fail("User directory collides with installed file");
-        else if (!owns_directory(owned, name)) fs::create_directories(target);
-        preserved.emplace(name, original);
+        else if (!package_dir) fs::create_directories(target);
+        preserved.emplace(name, PreservedEntry{original, destination});
     }
     names.clear();
     for (const auto& entry : fs::recursive_directory_iterator(stage))
         if (!names.insert(lower(entry.path().lexically_relative(stage).generic_string())).second)
-            fail("Case collision between installed assets and preserved user data");
+            fail("Case collision between installed assets and preserved user data: " +
+                 entry.path().lexically_relative(stage).generic_string());
     return preserved;
 }
 void validate_unowned(const fs::path& old, const fs::path& stage, const Owned& old_owned, const Preserved& preserved) {
@@ -352,15 +371,16 @@ void validate_unowned(const fs::path& old, const fs::path& stage, const Owned& o
         const auto name = relative.generic_string();
         if (name == manifest_name || old_owned.contains(name)) continue;
         auto it = preserved.find(name);
-        if (it == preserved.end() || !same_identity(entry.path(), it->second))
+        if (it == preserved.end() || !same_identity(entry.path(), it->second.original))
             fail("Unowned user entry changed during publication: " + name);
+        const auto target = stage / it->second.destination;
         const auto original = identity(entry.path());
         if (original.st_dev != device || (!S_ISDIR(original.st_mode) && !S_ISREG(original.st_mode)))
             fail("Unsafe or cross-volume user data during publication");
         if (S_ISREG(original.st_mode)) {
-            if (!same_identity(stage / relative, original) || original.st_nlink != 2)
+            if (!same_identity(target, original) || original.st_nlink != 2)
                 fail("Unowned user file changed during publication; reinstall refused: " + name);
-        } else if (!owns_directory(old_owned, name) && !fs::is_directory(fs::symlink_status(stage / relative)))
+        } else if (!owns_directory(old_owned, name) && !fs::is_directory(fs::symlink_status(target)))
             fail("Preserved user directory changed during publication: " + name);
         ++count;
     }

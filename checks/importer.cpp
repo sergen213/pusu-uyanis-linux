@@ -217,6 +217,30 @@ static void runtime_updates(const fs::path& root) {
     }
     activity_fixture_marker(runtime);
     const auto before_bin = snapshot(installed / "bin");
+    // An older bundle left an empty source directory below its owned SDL3 notices.
+    const auto legacy = root / "legacy-case";
+    fs::copy(runtime, legacy, fs::copy_options::recursive);
+    put(legacy / "data/font/console.fnt", "original retained asset");
+    fs::create_directories(legacy / "share/licenses/sdl3/source");
+    put(legacy / "share/licenses/sdl3/NOTICE.txt", "previous notice");
+    own_fixture(legacy);
+    put(legacy / "share/licenses/sdl3/local.txt", "user notes");
+    const auto notes = file_identity(legacy / "share/licenses/sdl3/local.txt");
+    fs::create_directories(runtime / "share/licenses/SDL3");
+    put(runtime / "share/licenses/SDL3/NOTICE.txt", "current notice");
+    put(runtime / "share/licenses/SDL3/LOCAL.txt", "conflicting release bytes");
+    const auto before_case = snapshot(legacy);
+    bool case_refused = false;
+    try { pusu::update_runtime(legacy, runtime); }
+    catch (const std::exception&) { case_refused = true; }
+    assert(case_refused && snapshot(legacy) == before_case);
+    fs::remove(runtime / "share/licenses/SDL3/LOCAL.txt");
+    pusu::update_runtime(legacy, runtime);
+    assert(!fs::exists(legacy / "share/licenses/sdl3"));
+    assert(fs::is_empty(legacy / "share/licenses/SDL3/source"));
+    assert(file_identity(legacy / "share/licenses/SDL3/local.txt") == notes);
+    fs::remove_all(legacy);
+    fs::remove_all(runtime / "share/licenses");
     pusu::update_runtime(installed, runtime);
     assert(snapshot(installed / "bin") == snapshot(runtime / "bin"));
     assert(snapshot(installed / "bin") != before_bin);

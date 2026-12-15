@@ -18,23 +18,22 @@ No game data is included: no disc images, Windows executables, the unofficial Wi
 
 ## Download
 
-Get the AppImage from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Each release has:
-
-- `Pusu-Uyanis-Linux-x86_64.AppImage` — the installer, launcher and game.
-- `Pusu-sources-001.tar`, `Pusu-sources-002.tar`, … — the corresponding sources, notices and rebuild/relink materials of the bundled components. Keep all of them with the AppImage if you pass it on.
-- `public-provenance.json` and `SHA256SUMS`.
+Download the Linux x86-64 archive and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Versions 0.1.2 and 0.1.3 use system libraries. Read `INSTALL.md` in the archive before running the installer. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Pusu-Uyanis-Linux-x86_64.AppImage
-./Pusu-Uyanis-Linux-x86_64.AppImage
+tar -xzf Pusu-Linux-0.1.3-x86_64.tar.gz
+cd Pusu-Linux-0.1.3
+./bin/pusu-installer
 ```
 
-The AppImage opens the installer. Select your own CUE, BIN or ISO image and an installation folder. To keep an existing installation untouched, install a new version into a fresh folder.
+**Reinstalling after a case collision** — use the 0.1.3 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
+
+The built-in updater expects an AppImage. Install these versions manually into a fresh directory if your existing installation uses bundled libraries. Keep the earlier installation until you have verified that the new one runs.
 
 ## Requirements
 
-- x86-64 Linux with an **x86-64-v3** CPU and **glibc 2.44 or newer** for the released AppImage. Older distributions need a source build against their own libraries.
+- x86-64 Linux with an **x86-64-v3** CPU and **glibc 2.44 or newer** for the older 0.1.1 AppImage. Older distributions need a source build against their own libraries.
 - A graphical desktop session.
 - **OpenGL:** a driver with OpenGL 3.3 core.
 - **Vulkan:** a Vulkan 1.2 device with descriptor indexing and buffer device addresses.
