@@ -24,7 +24,17 @@ The [chapter 14 replay](DEVELOPMENT.md#chapter-14-replay) on `c9aa2bf` reached s
 
 The ray-query run used filtered two-bounce diffuse lighting, AO, contact shadows, FSR at 686×515 and frame generation. It recorded 4,891 upscales, 5,053 native and 4,839 generated presentation requests. Synchronization validation reported no errors. The scene clock advanced 382.310 seconds between the first observed sound and credits, compared with 381.052 on OpenGL and 381.062 on Vulkan raster without validation. Rendering load and validation settings differed. Exact timing parity remains open.
 
-The Vulkan raster repeat with synchronization validation reached credits without a validation error, but the final sound was first observed **23.636 seconds** after scene entry. The other runs measured 5.013–5.038 seconds. The mixer cursor reached only 80.922 seconds in the repeat. A concurrent build overlapped the scene entry. Its effect is unknown. The verifier reports the offset and furthest cursor separately because the replay checks progression and cannot certify synchronization.
+One Vulkan raster repeat on that build reached credits but first observed the final sound **23.636 seconds** after scene entry. An idle repeat measured 5.014 seconds. The original stall was not traced. A [controlled loading delay](DEVELOPMENT.md#loading-clock-regression) reproduced a clock error. The next simulation update charged the new scene for time spent loading it. The loop now resamples the counter after the final loading presentation.
+
+On `2af3eee`, the game and verifier both check for the cue between its scripted start and the next steam deadline. All three runs reached scrolling credits. Both Vulkan runs passed synchronization validation. The RT run recorded 5,799 native and 5,583 generated presentation requests. These counts cover the whole replay.
+
+| Renderer | First observation after scene entry | Furthest mixer cursor |
+|---|---:|---:|
+| OpenGL | 5.000 s | 99.707 s |
+| Vulkan raster | 5.006 s | 99.683 s |
+| Vulkan ray queries, FSR and frame generation | 5.027 s | 99.753 s |
+
+The opening replay also restored the first checkpoint with zero position error on OpenGL and Vulkan with FSR frame generation. These checks use dummy audio output. Audible sync and original Windows timing remain unverified.
 
 ### Checkpoint audio
 
