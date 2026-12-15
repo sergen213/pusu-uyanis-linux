@@ -210,6 +210,7 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
 void VulkanRenderer::State::destroy_targets() noexcept {
     // Caller has drained submissions before any render-pass/pipeline lifetime cutover.
     active_target=nullptr;
+    ray_pipelines_ready=false;
     for(auto& pipeline:pipelines)if(pipeline.pipeline)vkDestroyPipeline(device,pipeline.pipeline,nullptr);pipelines.clear();
     for(auto* pipeline:{&post_pipeline,&blur_pipeline,&swap_pipeline,&history_pipeline}){if(*pipeline)vkDestroyPipeline(device,*pipeline,nullptr);*pipeline={};}
     for(auto& image:swap_images){if(image.framebuffer)vkDestroyFramebuffer(device,image.framebuffer,nullptr);image.framebuffer={};}

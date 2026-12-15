@@ -279,6 +279,7 @@ struct VulkanRenderer::State {
     VkDescriptorSetLayout material_descriptors{},post_descriptors{};
     vk_detail::ShaderModules shaders;
     std::vector<vk_detail::PipelineRecord> pipelines;
+    bool ray_pipelines_ready{};
     VkPipeline post_pipeline{},history_pipeline{},blur_pipeline{},swap_pipeline{};
     std::array<VkSampler,18> samplers{};VkSampler font_sampler{};
     std::uint32_t image_descriptor_capacity{},raster_frame_ordinal{};
@@ -378,6 +379,8 @@ struct VulkanRenderer::State {
     std::uint32_t admit_texture(std::string_view,bool picmip,bool compression,bool font=false);
     void upload_image(vk_detail::ImageResource&,std::span<const std::uint8_t>,std::uint32_t components,std::uint32_t layer=0);
     void update_video(std::uint32_t image_id);
+    void warm_ray_pipelines();
+    VkPipeline create_material_pipeline(const vk_detail::PipelineKey&) const;
     VkPipeline material_pipeline(const vk_detail::PipelineKey&);
     void draw_instance(VkCommandBuffer,std::uint32_t instance_id,bool interface=false);
 

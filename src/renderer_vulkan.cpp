@@ -672,6 +672,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     if(!begin_frame()){ao_history.valid=fsr_valid=false;return;}
     fsr_active=false;
     prepare_frame_geometry(scene);
+    if(rt_enabled && scene.level && !ray_pipelines_ready)warm_ray_pipelines();
     prepare_fsr(scene);
     if(rt_enabled) {
         prepare_acceleration(scene);

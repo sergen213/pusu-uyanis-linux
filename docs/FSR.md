@@ -77,3 +77,9 @@ The self-test counts one reason per reset, in renderer decision order. `fsr_star
 Changes to ray lighting affect the world before upscaling. They invalidate the lighting and reconstruction histories together. With FSR active, this appears as a new `fsr_starts` event. The pan test changes brightness and checks the result with native readback. The `--rt` variant also toggles reflections. Both require interpolation to resume on the following unchanged view. A volume adjustment on the recovery frame must leave generation active.
 
 The ray-query check also turns off temporal AO and then changes the saved diffuse filter setting. The latter has no effect without an AO guide. It must preserve the current frame history and generation cadence.
+
+### Cold ray-query startup
+
+Before starting FSR history, Vulkan collects distinct ray material pipelines for the prepared scene and its receiver targets. This includes geometry outside the initial camera view. Harabe exposed another variant on the next frame when the collection used only the first view. Up to four compiler tasks share the device pipeline cache. New materials still compile on demand.
+
+Run the pan probe above with `--rt` and a fresh output directory. The first FSR shot after target recreation must compile ray pipelines during preparation and create none during drawing. The deliberate 550 ms pause must still cause a timeout. This check covers pipeline placement. A slow GPU or validation layer can still exceed the 500 ms history limit.

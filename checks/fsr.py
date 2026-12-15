@@ -99,6 +99,10 @@ PROBE = r"""
                 }
                 if(!renderer.present())throw std::runtime_error("Presentation failed");
                 auto after=vk->frame_counts();
+                if(name=="first" && config.ray_tracing &&
+                   (after.warmed_ray_pipelines<=before.warmed_ray_pipelines ||
+                    after.lazy_ray_pipelines!=before.lazy_ray_pipelines))
+                    throw std::runtime_error("First FSR view did not precompile all visible ray pipelines");
                 std::cout<<"FSR shot "<<sequence<<" "<<name<<" interval_ms="<<interval
                     <<" starts="<<after.fsr_starts-before.fsr_starts
                     <<" discontinuities="<<after.fsr_discontinuities-before.fsr_discontinuities

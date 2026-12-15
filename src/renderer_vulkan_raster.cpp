@@ -7,6 +7,8 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <future>
+#include <thread>
 #include <stdexcept>
 #include <utility>
 
@@ -255,6 +257,7 @@ void VulkanRenderer::State::update_video(std::uint32_t id) {
 void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* next_level) {
     if(generation==next&&level==next_level&&!resources_dirty)return;
     ao_history.valid=false;
+    ray_pipelines_ready=false;
     // A dirty-resource rebuild retains this scene's remembered BSP; a real transition (including null) cannot.
     wait_idle();destroy_ray_tracing();if(generation!=next||level!=next_level)reflection_path.clear();
     for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();dynamic_geometry_ids.clear();destroy_buffer(world_vertex_buffer);world_vertices.clear();
@@ -519,6 +522,13 @@ void VulkanRenderer::State::bind_material_tables(VkImageView ao) {
 VkPipeline VulkanRenderer::State::material_pipeline(const PipelineKey& key) {
     for(auto& cached:pipelines)if(cached.key==key)return cached.pipeline;
     service_window();
+    if(pipelines.size()==pipelines.capacity())pipelines.reserve(pipelines.size()*2+1);
+    const auto result=create_material_pipeline(key);
+    pipelines.push_back({key,result});
+    if(key.rays)++frame_counts.lazy_ray_pipelines;
+    return result;
+}
+VkPipeline VulkanRenderer::State::create_material_pipeline(const PipelineKey& key) const {
     if(key.rays&&(!rt_enabled||!shaders.material_ray_fragment))throw std::runtime_error("Requested ray-query material pipeline is unavailable");
     std::array<VkPipelineShaderStageCreateInfo,2> stages{};for(auto& s:stages){s.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;s.pName="main";}stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=shaders.material_vertex;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=key.rays?shaders.material_ray_fragment:shaders.material_fragment;
     if(key.fsr_input){stages[0].module=shaders.fsr_inputs_vertex;stages[1].module=shaders.fsr_inputs_fragment;}
@@ -548,17 +558,88 @@ VkPipeline VulkanRenderer::State::material_pipeline(const PipelineKey& key) {
     }
     constexpr VkDynamicState dynamic[]{VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};VkPipelineDynamicStateCreateInfo dynamics{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};dynamics.dynamicStateCount=2;dynamics.pDynamicStates=dynamic;
     VkGraphicsPipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pipeline.stageCount=2;pipeline.pStages=stages.data();pipeline.pVertexInputState=&input;pipeline.pInputAssemblyState=&assembly;pipeline.pViewportState=&viewport;pipeline.pRasterizationState=&raster;pipeline.pMultisampleState=&msaa;pipeline.pDepthStencilState=&depth;pipeline.pColorBlendState=&blend;pipeline.pDynamicState=&dynamics;pipeline.layout=material_layout;pipeline.renderPass=key.render_pass;
-    VkPipeline result{};checked(vkCreateGraphicsPipelines(device,pipeline_cache.handle,1,&pipeline,nullptr,&result),"Create original material pipeline");pipelines.push_back({key,result});return result;
+    VkPipeline result{};checked(vkCreateGraphicsPipelines(device,pipeline_cache.handle,1,&pipeline,nullptr,&result),"Create original material pipeline");return result;
+}
+namespace {
+PipelineKey material_key(const Target& target,const DrawGeometry& g,const GpuPass& p,
+                         bool interface,bool hdr,bool rays) {
+    PipelineKey key;
+    key.render_pass=target.render_pass;
+    key.samples=target.samples;
+    key.primitive=g.primitive;
+    key.cull=MaterialCull(p.blend[3]);
+    key.source=MaterialBlendFactor(p.blend[0]);
+    key.destination=MaterialBlendFactor(p.blend[1]);
+    key.blend=p.modes[2]&32;
+    key.depth_test=p.blend[2]&1;
+    key.depth_write=p.blend[2]&2;
+    key.equal=p.blend[2]&4;
+    key.interface=interface;
+    key.hdr=hdr;
+    key.rays=rays;
+    key.polygon_offset=(p.modes[2]&64u)?0:p.parameters[0];
+    return key;
+}
+bool receiver_key(PipelineKey& key) {
+    if(!key.depth_test||!key.depth_write||key.equal)return false;
+    key.blend=false; // Unsupported depth writers mask history on moving/disoccluded samples.
+    return true;
+}
+}
+void VulkanRenderer::State::warm_ray_pipelines() {
+    // Include off-camera RT geometry so the first camera step can reuse its pipelines.
+    const auto first=pipelines.size();
+    try {
+        const auto queue=[&](const PipelineKey& key) {
+            for(const auto& item:pipelines)if(item.key==key)return;
+            pipelines.push_back({key,{}});
+        };
+        for(const auto& instance:prepared_instances) {
+            if(!instance.visible||instance.interface)continue;
+            const auto& g=geometry[instance.geometry];
+            if(!g.index_count)continue;
+            for(unsigned n=0;n<instance.pass_count;++n) {
+                const auto& pass=gpu_passes[instance.first_pass+n];
+                auto key=material_key(scene_target,g,pass,false,gpu_frame.flags[0],true);
+                queue(key);
+                if(!receiver_key(key))continue;
+                for(const auto& target:ao_history.targets)if(target.render_pass) {
+                    key.render_pass=target.render_pass;
+                    key.samples=target.samples;
+                    queue(key);
+                }
+            }
+        }
+        // The cache is internally synchronized. Workers own disjoint slots and never pump SDL.
+        const auto count=std::min<std::size_t>(pipelines.size()-first,
+            std::clamp(std::thread::hardware_concurrency(),1u,4u));
+        std::array<std::future<void>,4> jobs;
+        for(std::size_t worker=0;worker<count;++worker)
+            jobs[worker]=std::async([this,first,worker,count] {
+                for(auto i=first+worker;i<pipelines.size();i+=count)
+                    pipelines[i].pipeline=create_material_pipeline(pipelines[i].key);
+            });
+        for(std::size_t worker=0;worker<count;++worker) {
+            while(jobs[worker].wait_for(std::chrono::milliseconds(25))==std::future_status::timeout)
+                service_window();
+            jobs[worker].get();
+        }
+        frame_counts.warmed_ray_pipelines+=pipelines.size()-first;
+        ray_pipelines_ready=true;
+    } catch(...) {
+        // Future destruction joins outstanding compilers before the cache is changed.
+        std::erase_if(pipelines,[](const auto& item){return !item.pipeline;});
+        throw;
+    }
 }
 void VulkanRenderer::State::draw_instance(VkCommandBuffer command,std::uint32_t instance_id,bool interface) {
     if(!active_target)throw std::runtime_error("Material draw requires active target");auto& i=prepared_instances.at(instance_id);auto& g=geometry.at(i.geometry);if(!g.index_count||!i.pass_count)return;
     auto offset=g.final_vertices.offset;vkCmdBindVertexBuffers(command,0,1,&g.final_vertices.buffer,&offset);vkCmdBindIndexBuffer(command,g.index_range.buffer,g.index_range.offset,g.index_type);vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_layout,0,1,&active_material_set,0,nullptr);
-    for(std::uint32_t ordinal=0;ordinal<i.pass_count;++ordinal){auto id=i.first_pass+ordinal;auto& p=gpu_passes[id];PipelineKey key;key.render_pass=active_target->render_pass;key.samples=active_target->samples;key.primitive=g.primitive;key.cull=MaterialCull(p.blend[3]);key.source=MaterialBlendFactor(p.blend[0]);key.destination=MaterialBlendFactor(p.blend[1]);key.blend=p.modes[2]&32;key.depth_test=p.blend[2]&1;key.depth_write=p.blend[2]&2;key.equal=p.blend[2]&4;key.interface=interface;key.hdr=gpu_frame.flags[0];key.rays=rt_enabled&&!interface&&capture_mode==CaptureMode::ordinary;key.polygon_offset=(p.modes[2]&64u)?0:p.parameters[0];
+    for(std::uint32_t ordinal=0;ordinal<i.pass_count;++ordinal){auto id=i.first_pass+ordinal;auto& p=gpu_passes[id];
         const bool receiver=active_target==&ao_history.targets[ao_history.write];
-        if(receiver) {
-            if(!key.depth_test||!key.depth_write||key.equal)continue;
-            key.blend=false; // Unsupported depth writers mask history on moving/disoccluded samples.
-        }
+        auto key=material_key(*active_target,g,p,interface,gpu_frame.flags[0],
+                              rt_enabled&&!interface&&capture_mode==CaptureMode::ordinary);
+        if(receiver&&!receiver_key(key))continue;
         if(active_target==&fsr_inputs_target) {
             if(!key.depth_test&&!key.blend)continue;
             key.fsr_input=true;
