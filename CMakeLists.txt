@@ -131,6 +131,22 @@ add_executable(pusu-game src/game_main.cpp)
 target_link_libraries(pusu-game PRIVATE pusu_runtime)
 execute_process(COMMAND git rev-parse --verify HEAD WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     OUTPUT_VARIABLE PUSU_REVISION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(PUSU_REVISION)
+    # HEAD changes on checkout, but normal commits update the branch ref instead.
+    execute_process(COMMAND git symbolic-ref -q HEAD WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        OUTPUT_VARIABLE current_ref OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    foreach(ref IN ITEMS HEAD packed-refs ${current_ref})
+        execute_process(COMMAND git rev-parse --git-path "${ref}" WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+            OUTPUT_VARIABLE ref_path OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(ref_path)
+            # A packed branch gets a new loose ref on the next commit.
+            file(GLOB ref_file CONFIGURE_DEPENDS "${ref_path}")
+            if(ref_file)
+                set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ref_file}")
+            endif()
+        endif()
+    endforeach()
+endif()
 if(NOT PUSU_REVISION AND DEFINED PUSU_SOURCE_COMMIT)
     string(LENGTH "${PUSU_SOURCE_COMMIT}" commit_length)
     if(NOT commit_length EQUAL 40 OR NOT PUSU_SOURCE_COMMIT MATCHES "^[0-9a-f]+$")

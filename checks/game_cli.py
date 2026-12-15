@@ -56,6 +56,10 @@ def check(binary: Path) -> None:
         original = report.read_bytes()
         observed = json.loads(original)
         assert observed["passed"] is False and observed["failure"]
+        source = Path(__file__).resolve().parents[1]
+        if (source / ".git").exists():
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=source, text=True).strip()
+            assert observed["engine_commit"] == head, (observed["engine_commit"], head)
         assert observed["renderer"] == "opengl" and not observed["observed"]["menu"]
         assert not observed["frame_ms"] and not observed["evidence"]
         assert run("--self-test", str(report)).returncode != 0
