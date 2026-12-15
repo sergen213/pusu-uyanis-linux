@@ -843,6 +843,7 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
     }
     if (!(flags&6u)) return leaf_hit;
     const auto& members=leaf_entities_.at(leaf);
+    std::vector<std::uint32_t> collected;
     std::size_t candidate=0;
     while (candidate<members.size()) {
         const auto handle=members[candidate];
@@ -911,7 +912,8 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
                             result=ActorHit{};result.position=end;result.distance=extent;
                             return false;
                         }
-                        if (handle<=entities_.size() && entities_[handle-1].alive) host_delete_entity(handle);
+                        // 00423ed2 queues after _on_taken. Later callbacks in this leaf still see the object.
+                        collected.push_back(handle);
                         // Resolve the captured next handle after immediate VM
                         // callbacks prepend/delete members or recursively trace.
                         const auto resume=std::find(members.begin(),members.end(),next);
@@ -964,6 +966,9 @@ ActorHit Game::trace_query(Vec3 start,Vec3 end,Vec3 direction,float extent,Bound
         };
         visit(visit,e.model,world,true);
     }
+    // 00423e63–72 drains in traversal order. A callback may already have removed an object.
+    for(const auto handle:collected)
+        if(handle<=entities_.size() && entities_[handle-1].alive)host_delete_entity(handle);
     return leaf_hit;
     };
     if (!level_ || level_->leaves.empty()) return result;

@@ -1210,8 +1210,15 @@ void game_save_check(Game& game) {
     game.interface_.update(0,{});
     require(game.entities_[pickup_handle-1].alive && game.actor_events_.empty());
     require(std::ranges::none_of(game.interface_.draw_data(),[](const auto& q){return q.drawable_pixel_coordinates;}));
+    // Membership prepends. The second object's callback must still see the first.
+    const auto first_pickup=game.host_create_entity("__pickup_before_save",0,game.entity(pickup_handle).object_name);
+    auto& overlapping=game.entity(first_pickup);
+    overlapping.orientation=game.entity(pickup_handle).orientation;
+    overlapping.position=game.entity(pickup_handle).position;
+    game.refresh_membership(overlapping);
+    require(overlapping.membership_leaves==game.entity(pickup_handle).membership_leaves);
     game.actors_.set_health(game.player_,.25f);
-    const auto checkpoint_health=std::min(1.f,.25f+pickup->pickup_health);
+    const auto checkpoint_health=std::min(1.f,.25f+game.entity(pickup_handle).pickup_health);
     const auto checkpoint_actor=*game.actors_.find(game.player_);
     // Healing changes the owned blood pass before _on_taken saves the checkpoint.
     // Witness that boundary, then restore the genuine damaged pickup precondition.
@@ -1258,6 +1265,7 @@ void game_save_check(Game& game) {
     require(game.runtime_.contains(pickup_callback) && game.actor_events_.empty());
     // Real pickup queues medikit_taken BEFORE _on_taken and deletes itself AFTER.
     game.trace_scene(pickup_start,pickup_center,game.player_,0,2,true);
+    require(!game.entities_[first_pickup-1].alive);
     require(!game.entities_[pickup_handle-1].alive && std::filesystem::is_regular_file(checkpoint_pathname));
     const auto save_glyphs=[&] {
         HudState hud;hud.game_tick=game.game_tick_;
@@ -1317,6 +1325,8 @@ void game_save_check(Game& game) {
         require(restored_game.pending_level_.empty() && !restored_game.pending_image_ &&
                 !restored_game.pending_checkpoint_ && restored_game.actor_events_.empty());
         require(restored_game.entity(pickup_handle).alive); // Earlier callback boundary, not later deletion.
+        if(!restored_game.entities_.at(first_pickup-1).alive)
+            throw std::runtime_error("Earlier pickup was deleted before the same leaf's checkpoint callback");
         require(restored_game.clock_==checkpoint_clock && restored_game.time_==checkpoint_time &&
                 restored_game.game_tick_==checkpoint_tick);
         require(restored_game.next_event_serial_==checkpoint_serial &&
