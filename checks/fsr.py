@@ -82,6 +82,8 @@ PROBE = r"""
 def compare(out, width, height):
     def read(name):
         data = (out / f"{name}.rgba").read_bytes()
+        if len(data) != width * height * 4:
+            raise RuntimeError(f"Unexpected {name} RGBA byte count {len(data)}")
         image = Image.frombytes("RGBA", (width, height), data).convert("RGB")
         if ImageStat.Stat(image).stddev[0] < 1:
             raise RuntimeError(f"Empty {name} frame")
@@ -107,10 +109,13 @@ def compare(out, width, height):
     if distance(previous, current, hud) <= 1 or distance(current, generated, hud) != 0:
         raise RuntimeError("Missing or interpolated progress bar")
     errors = [distance(image, midpoint, world) for image in (previous, generated, current)]
-    if not errors[1] < min(errors[0], errors[2]):
-        raise RuntimeError(f"Generated frame failed to improve midpoint error {errors}")
+    # A cross-fade can beat both endpoints without reconstructing motion.
+    blend_error = distance(Image.blend(previous, current, 0.5), midpoint, world)
+    if not errors[1] < min(errors[0], errors[2], blend_error):
+        raise RuntimeError(f"Generated frame failed to improve midpoint error {errors} vs blend {blend_error}")
     return dict(output=[width, height], internal=[(n * 67 + 50) // 100 for n in (width, height)],
-                midpoint_errors=errors, previous_to_generated=a, generated_to_current=b, previous_to_current=full,
+                midpoint_errors=errors, blend_error=blend_error, previous_to_generated=a,
+                generated_to_current=b, previous_to_current=full,
                 hud_difference=distance(current, generated, hud))
 
 

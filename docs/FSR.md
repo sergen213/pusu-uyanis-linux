@@ -47,13 +47,13 @@ python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pu
 python3 -B checks/render_matrix.py build-fsr/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-fsr-rt --modes rt-gi-filter --render-scale 67 --fsr --frame-generation
 ```
 
-The retail Harabe probe replays the same pan twice, rendering an actual halfway camera on the second pass. The probe verifies the drawable and internal scene sizes after Vulkan applies the settings. It compares mean absolute RGB errors against that reference on an RX 7900 XTX with RADV. The UI comparison uses only fully covered pixels of an opaque progress bar sample.
+The retail Harabe probe replays the same pan twice, rendering an actual halfway camera on the second pass. The probe verifies the drawable and internal scene sizes after Vulkan applies the settings. It compares mean absolute RGB errors against that reference on an RX 7900 XTX with RADV. The generated frame must beat both neighboring frames and a 50/50 byte-space blend of their RGB values. The UI comparison uses only fully covered pixels of an opaque progress bar sample.
 
-| Output | Internal | Path | Previous | Generated | Current | Opaque UI difference |
-|---|---|---|---:|---:|---:|---:|
-| 1024×768 | 686×515 | HDR, unsynchronized | 3.928 | 0.743 | 3.976 | 0 |
-| 1024×768 | 686×515 | SDR, VSync | 4.203 | 0.842 | 4.279 | 0 |
-| 3840×2160 | 2573×1447 | HDR, unsynchronized | 5.007 | 0.386 | 5.027 | 0 |
-| 3840×2160 | 2573×1447 | SDR, VSync | 5.353 | 0.440 | 5.371 | 0 |
+| Output | Internal | Path | Previous | Generated | Current | Blend | Opaque UI difference |
+|---|---|---|---:|---:|---:|---:|---:|
+| 1024×768 | 686×515 | HDR, unsynchronized | 3.928 | 0.743 | 3.976 | 2.768 | 0 |
+| 1024×768 | 686×515 | SDR, VSync | 4.203 | 0.842 | 4.279 | 2.923 | 0 |
+| 3840×2160 | 2573×1447 | HDR, unsynchronized | 5.007 | 0.386 | 5.027 | 3.927 | 0 |
+| 3840×2160 | 2573×1447 | SDR, VSync | 5.353 | 0.440 | 5.371 | 4.184 | 0 |
 
-All four runs checked first-frame, camera-cut and loading resets with no reported Vulkan validation errors. An independent 4K HDR run produced a byte-identical interpolated frame. HDR refers to the internal lighting pipeline. The 4K tests used a headless compositor. Physical display cadence, input latency, fast disocclusions throughout the campaign and non-AMD GPU behavior remain unverified.
+All four runs checked first-frame, camera-cut and loading resets with no reported Vulkan validation errors. The first two 4K HDR runs matched byte for byte. A third differed by one blue-channel value at one pixel in the generated frame. Its neighboring rendered frames matched exactly. HDR refers to the internal lighting pipeline. The 4K tests used a headless compositor. Physical display cadence, input latency, fast disocclusions throughout the campaign and non-AMD GPU behavior remain unverified.
