@@ -170,3 +170,5 @@ done
 ```
 
 The supplied clips use 66 ms steps in the engine. This comparison samples inside each interval. At exactly 32,604 ms, the native elapsed-time calculation selects frame 493 instead of the mathematical quotient 494. The pixel test does not establish original Windows timing at boundaries. Both paths use FFmpeg. This check covers indexed decoding and looping before GPU upload. It excludes gallery playback, dialogue synchronization and rendered subtitle placement.
+
+The imported-data `check_interface` also starts chapter 14 and advances the game at 60 updates per simulated second. It checks that the helicopter scene emits a fullscreen TV overlay using `tv_surlar_1.avi` for the scripted 4,000 ms and hands off to `beyaz_odaya_gecis_2013`. This exercises the script, UI draw list and material lookup. It does not measure real-time audio sync or establish campaign completion.

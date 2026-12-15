@@ -250,6 +250,31 @@ int main(int argc,char** argv) {
             return 0;
         }
         pusu::game_save_check(game); // The guarded helper owns boot/new_game/first update.
+        // Follow the helicopter script through its fullscreen movie and scene handoff.
+        game.start_chapter("14");
+        constexpr auto movie="textures/3te_white_room/shd_dm_islemi_3";
+        std::uint32_t start=0,finish=0;
+        for(int i=0;i<180*60;++i){
+            media.update(1.f/60);
+            game.update(1.f/60,{});
+            if(game.level_name()=="beyaz_odaya_gecis_2013")break;
+            const auto tick=game.frame().tick_milliseconds;
+            const bool visible=std::ranges::any_of(runtime_ui.draw_data(),[](const auto& q){
+                return q.full_viewport && q.shader==movie;
+            });
+            if(visible && !start){
+                start=tick;
+                const auto* material=materials.find(movie);
+                assert(material && std::ranges::any_of(material->passes,[](const auto& pass){
+                    return pass.texture.kind==pusu::MaterialTextureKind::avi &&
+                           pass.texture.image=="textures/3te_missions/tv_surlar_1.avi";
+                }));
+            }
+            if(!visible && start && !finish)finish=tick;
+            assert(!finish || !visible);
+        }
+        assert(game.level_name()=="beyaz_odaya_gecis_2013");
+        assert(start && finish && finish-start==4000); // PCS delay at 0xf46.
     }
     pusu::VideoTexture subtitle(assets,"textures/3te_subtitle/Giris_demosu_bolum_1.avi",1000);assert(subtitle.frame().width>0&&subtitle.frame().height>0&&subtitle.frame().rgba.empty());
     subtitle.update_clock(1066);assert(subtitle.frame().rgba.empty());subtitle.update_clock(1067);assert(!subtitle.frame().rgba.empty());const auto first=subtitle.frame().seconds;assert(first>0);
