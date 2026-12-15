@@ -1,6 +1,7 @@
 #include "gamepad.hpp"
 #include "game.hpp"
 
+#include <array>
 #include <cstdlib>
 #include <iostream>
 #include <numeric>
@@ -86,7 +87,7 @@ void gameplay(const char* root) {
     auto step=[&]{
         pump(pad);
         pusu::GameInput input{};
-        pad.poll(input,dt);
+        pad.poll(input);
         media.update(dt);
         game.update(dt,input);
     };
@@ -115,6 +116,36 @@ void gameplay(const char* root) {
     check(magazine()==loaded && reserve()==spare-1,"reload did not transfer one round");
     std::cout<<"Harabe walk "<<x<<" -> "<<player->position.x<<", magazine "<<loaded<<" -> "<<loaded-1
              <<" -> "<<magazine()<<", reserve "<<spare<<" -> "<<reserve()<<'\n';
+    const auto snapshot=std::filesystem::path(path)/"stick.psv";
+    game.save(snapshot);
+    device.axis(SDL_CONTROLLER_AXIS_RIGHTX,20480);
+    device.axis(SDL_CONTROLLER_AXIS_RIGHTY,-12288);
+    std::array<pusu::Matrix,3> reference{};
+    bool matched=true;
+    for(int hz:{30,60,120,144,240,15}) {
+        game.load(snapshot);
+        game.update(0,{});
+        const auto before=game.view().view;
+        // Exact binary fractions sum to one second. 15 Hz needs multiple polls per frame.
+        for(int i=0;i<hz;++i) {
+            const float elapsed=((i+1)*65536/hz-i*65536/hz)/65536.f;
+            pump(pad);
+            pusu::GameInput look{};
+            pad.poll(look);
+            media.update(elapsed);
+            game.update(elapsed,look);
+            if((i+1)%(hz/3)==0) {
+                auto& expected=reference[(i+1)/(hz/3)-1];
+                if(hz==30)expected=game.view().view;
+                matched &= expected==game.view().view;
+            }
+        }
+        const auto view=game.view().view;
+        check(view!=before && game.controlled_player(),"right stick did not move the Harabe camera");
+        std::cout<<"Harabe stick "<<hz<<" Hz tick "<<game.frame().tick_milliseconds
+                 <<" view "<<view[0]<<" "<<view[4]<<" "<<view[8]<<std::endl;
+    }
+    check(matched,"right stick camera changed with presentation rate");
     ui.set_action_handler({});
     device.detach();
 }
@@ -136,9 +167,13 @@ int main(int argc,char** argv) try {
         first.axis(SDL_CONTROLLER_AXIS_RIGHTY, 8192);
         pump(pad);
         pusu::GameInput input{};
+        const auto poll_for = [&](double seconds) {
+            pad.poll(input);
+            input.apply_stick(seconds);
+        };
         input.mouse_x = 3;
         input.left_down = input.use = true;
-        pad.poll(input, .1);
+        poll_for(.1);
         check(!input.right_down && !input.forward_down && input.mouse_x == 3 && input.mouse_y == 0,
               "deadzone drift");
         check(input.left_down && input.use, "keyboard state lost");
@@ -153,14 +188,14 @@ int main(int argc,char** argv) try {
         check(pump(pad) == 3, "active controller button events");
         input = {};
         input.mouse_x = 2;
-        pad.poll(input, .05);
-        pad.poll(input, .05);
+        poll_for(.05);
+        poll_for(.05);
         check(input.forward_down && input.right_down && !input.left_down && !input.backward_down,
               "diagonal stick movement");
         check(input.jump && input.crouch && input.use && !input.pause && !input.fire, "action buttons");
         check(input.mouse_x == 62 && input.mouse_y == -60, "additive relative camera motion");
         input = {};
-        pad.poll(input, .1);
+        poll_for(.1);
         check(input.mouse_x == 60 && input.mouse_y == -60, "camera time scaling");
 
         first.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT, 32767);
@@ -170,7 +205,7 @@ int main(int argc,char** argv) try {
         first.button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,true);
         pump(pad);
         input = {};
-        pad.poll(input,.01);
+        poll_for(.01);
         check(input.aim && input.fire && input.reload && input.change_weapon && input.walk,
               "mapped gameplay actions");
         first.axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT, -32768);
@@ -180,11 +215,11 @@ int main(int argc,char** argv) try {
         first.button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,false);
         pump(pad);
         input = {};
-        pad.poll(input,.01);
+        poll_for(.01);
         check(!input.aim && !input.fire && !input.reload && !input.change_weapon && !input.walk,
               "gameplay action release");
         input.aim = input.fire = input.reload = input.change_weapon = input.walk = true;
-        pad.poll(input,.01);
+        poll_for(.01);
         check(input.aim && input.fire && input.reload && input.change_weapon && input.walk,
               "keyboard and mouse actions lost");
 
@@ -215,14 +250,14 @@ int main(int argc,char** argv) try {
         first.detach();
         pump(pad);
         input = {};
-        pad.poll(input, .1);
+        poll_for(.1);
         check(pad.connected() && input.backward_down && input.left_down, "D-pad after controller switch");
         check(!input.jump && !input.crouch && !input.use && input.mouse_x == 0 && input.mouse_y == 0,
               "stale state from previous controller");
         second.detach();
         pump(pad);
         input = {};
-        pad.poll(input, .1);
+        poll_for(.1);
         check(!pad.connected() && !input.backward_down && !input.left_down, "device removal");
     }
     check(!SDL_WasInit(SDL_INIT_GAMECONTROLLER) && SDL_WasInit(SDL_INIT_EVENTS), "SDL subsystem ownership");
@@ -235,13 +270,15 @@ int main(int argc,char** argv) try {
         startup.axis(SDL_CONTROLLER_AXIS_RIGHTX, -20480);
         pump(pad);
         pusu::GameInput input{};
-        pad.poll(input, .1);
+        pad.poll(input);
+        input.apply_stick(.1);
         check(input.use && !input.jump && !input.crouch && input.mouse_x == -30,
               "use button and half-scale stick motion");
         startup.button(SDL_CONTROLLER_BUTTON_X, false);
         pump(pad);
         input = {};
-        pad.poll(input, 0);
+        pad.poll(input);
+        input.apply_stick(0);
         check(!input.use && input.mouse_x == 0, "button release and zero elapsed time");
     }
     check(SDL_WasInit(SDL_INIT_GAMECONTROLLER), "external controller owner lost subsystem");

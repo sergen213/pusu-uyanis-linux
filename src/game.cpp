@@ -619,6 +619,12 @@ void Game::update_particles(float seconds) {
         host_set_position(id,settled.position);
     }
 }
+void GameInput::apply_stick(double seconds) {
+    if(!std::isfinite(seconds) || seconds<=0)return;
+    mouse_x+=float(stick_rate.x*seconds);
+    mouse_y+=float(stick_rate.y*seconds);
+}
+
 void Game::update(float seconds,const GameInput& supplied) {
     if(!std::isfinite(seconds)||seconds<0) throw std::invalid_argument("Invalid native frame elapsed time");
     ++frame_stamp_;
@@ -647,7 +653,11 @@ void Game::update(float seconds,const GameInput& supplied) {
         GameInput input=supplied;input.mouse_x=pending_mouse_.x;input.mouse_y=pending_mouse_.y;
         while(native_tick_due(next_tick_,now)) {
             game_tick_=next_tick_;time_=static_cast<double>(game_tick_)*.001;
-            if(processing_) update_player(.033f,input);
+            // Each due movement poll sees held stick motion. Device deltas are consumed once.
+            if(processing_) {
+                input.apply_stick(native_interval_ms/1000.0);
+                update_player(.033f,input);
+            }
             pending_mouse_={};input.mouse_x=input.mouse_y=0;
             next_tick_+=native_interval_ms;
             // During blocked input, a stalled presentation can merge several

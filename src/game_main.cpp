@@ -964,7 +964,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             input.reload = down("reload"); input.change_weapon = down("next_weapon");
             input.drop_weapon = down("drop_weapon"); input.aim = down("aim");
             input.pistol = down("weapon_1"); input.rifle = down("weapon_2");
-            if (gamepad) gamepad->poll(input, elapsed);
+            if (gamepad) gamepad->poll(input);
         } else capture_screen = false;
         input.pause = pause;
         refresh_game_size();

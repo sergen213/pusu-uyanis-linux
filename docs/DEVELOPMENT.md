@@ -228,6 +228,14 @@ In settings, `display_index=-1` selects automatic placement. Explicit indices st
 
 `gamepad=1` enables the first mapped controller. Move with the left stick or D-pad and look with the right stick. A jumps, B crouches and X interacts. Hold the left shoulder to walk. Release the right shoulder to switch slots. Use the left trigger for aim, the right trigger for fire and Y for reload. Start sends Escape on release. In menus, use D-pad Up and Down to move, Left and Right to change a selection, A to activate and B to go back. A pauses or resumes the credits. B cancels keyboard rebinding. Menu actions take effect on release. Set `gamepad=0` to disable this input. Automated replays ignore controllers.
 
+Run `build/bin/check_gamepad "$ASSET_ROOT"` for the virtual-controller
+Harabe replay. After walking and reloading, the test restores one checkpoint
+and holds the right stick for one simulated second. It compares the complete
+camera matrix at each third of a second at 15, 30, 60, 120, 144 and 240
+updates per second. Held stick motion is applied at each 33 ms movement
+poll. Relative mouse motion is consumed only once. These are simulated
+schedules and do not measure the display refresh rate.
+
 For a live loading cancellation check, run on an isolated graphical session with original assets. Set `TMPDIR` outside the asset root with enough room for a copy of the import (about 830 MiB for the tested data). The temporary copy excludes `textures/cubemaps` so the engine must capture the first face. The check expects the interrupted self-test to fail and verifies that pending capture files are removed.
 
 ```sh

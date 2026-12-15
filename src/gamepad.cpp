@@ -1,8 +1,6 @@
 #include "gamepad.hpp"
 #include "game.hpp"
 
-#include <cmath>
-
 namespace pusu {
 namespace {
 // Modern input defaults. Deltas feed the same sensitivity and filter as the mouse.
@@ -68,7 +66,8 @@ bool Gamepad::accepts(const SDL_Event& event) const {
     }
 }
 
-void Gamepad::poll(GameInput& input, double elapsed) {
+void Gamepad::poll(GameInput& input) {
+    input.stick_rate={};
     if (!connected()) return;
     const auto axis = [&](SDL_GameControllerAxis a) { return SDL_GameControllerGetAxis(controller_, a); };
     const auto held = [&](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(controller_, b) != 0; };
@@ -87,10 +86,7 @@ void Gamepad::poll(GameInput& input, double elapsed) {
     // Kabus 22 uses half travel. The actor handles held actions and release edges.
     input.aim |= axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT) >= 16384;
     input.fire |= axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT) >= 16384;
-    if (std::isfinite(elapsed) && elapsed > 0) {
-        const double scale = elapsed * look_units_per_second;
-        input.mouse_x += static_cast<float>(look(axis(SDL_CONTROLLER_AXIS_RIGHTX)) * scale);
-        input.mouse_y += static_cast<float>(look(axis(SDL_CONTROLLER_AXIS_RIGHTY)) * scale);
-    }
+    input.stick_rate = {float(look(axis(SDL_CONTROLLER_AXIS_RIGHTX)) * look_units_per_second),
+                        float(look(axis(SDL_CONTROLLER_AXIS_RIGHTY)) * look_units_per_second)};
 }
 } // namespace pusu

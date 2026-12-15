@@ -40,6 +40,8 @@ struct GameInput {
     bool fire{}, use{}, jump{}, crouch{}, walk{}, reload{};
     bool change_weapon{},drop_weapon{},aim{},pause{};
     bool pistol{}, rifle{}, retry{};
+    Vec2 stick_rate{}; // Relative mouse units per second, sampled from the live controller.
+    void apply_stick(double seconds);
 };
 
 class Game {

@@ -16,7 +16,7 @@ public:
     void event(const SDL_Event& event);
     bool accepts(const SDL_Event& event) const;
     bool connected() const;
-    void poll(GameInput& input, double elapsed);
+    void poll(GameInput& input);
 
 private:
     void refresh();
