@@ -70,7 +70,9 @@ EGL can supply a valid core OpenGL context on a display without GLX. The game ac
 env -u DISPLAY SDL_VIDEODRIVER=wayland python3 -B checks/render_matrix.py build/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-wayland-gl --modes opengl
 ```
 
-For a Mesa software capability check with Xvfb, run the following command. It forces X11 EGL for the child and checks that OpenGL 3.3 works while 3.1 is rejected. It requires no game data. On Xvfb the default GLX driver may lack swap control and Vulkan may lack DRI3.
+For a Mesa software capability check with Xvfb, run the following command. It tests automatic X11 selection and forced EGL. Both must accept OpenGL 3.3 and reject 3.1. It requires no game data.
+
+On X11, if SDL cannot reapply the initial swap interval, the game and capability probe retry once with EGL before allocating renderer resources. Setting `SDL_VIDEO_X11_FORCE_EGL=0` or `1` explicitly disables this retry. The new context must pass the same version and presentation checks. Vulkan still requires a presentable device, which Xvfb may lack.
 
 ```sh
 xvfb-run -a python3 -B checks/game_cli.py build/bin/pusu-game --mesa-egl

@@ -100,6 +100,20 @@ std::string json_string(std::string_view text) {
 class Window {
 public:
     Window(const pusu::Settings& settings, bool hidden):vulkan_(settings.renderer=="vulkan") {
+        initialize(settings,hidden);
+        // GLX on some X servers has no swap control. Retry before creating renderer resources.
+        if (!vulkan_ && !SDL_GetHint(SDL_HINT_VIDEO_X11_FORCE_EGL) &&
+            SDL_strcmp(SDL_GetCurrentVideoDriver(),"x11")==0 &&
+            SDL_GL_SetSwapInterval(SDL_GL_GetSwapInterval())!=0) {
+            release();
+            if (!SDL_SetHint(SDL_HINT_VIDEO_X11_FORCE_EGL,"1"))
+                throw std::runtime_error("Cannot select EGL after X11 swap control failure");
+            std::cerr << "X11 swap control unavailable, retrying OpenGL with EGL\n";
+            initialize(settings,hidden);
+        }
+    }
+private:
+    void initialize(const pusu::Settings& settings, bool hidden) {
         if (SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_TIMER) != 0)
             throw std::runtime_error(std::string("SDL initialization: ") + SDL_GetError());
         initialized_ = true;
@@ -141,6 +155,7 @@ public:
             }
         } catch (...) { release(); throw; }
     }
+public:
     ~Window() { release(); }
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;

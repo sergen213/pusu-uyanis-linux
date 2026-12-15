@@ -139,15 +139,19 @@ def check_mesa_egl(binary: Path) -> None:
     """Run under Xvfb with Mesa software rendering, without requiring game data."""
     with tempfile.TemporaryDirectory(prefix="pusu-egl-") as home:
         env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
-                   XDG_CACHE_HOME=home, SDL_VIDEODRIVER="x11", SDL_VIDEO_X11_FORCE_EGL="1",
+                   XDG_CACHE_HOME=home, SDL_VIDEODRIVER="x11",
                    LIBGL_ALWAYS_SOFTWARE="1")
-        for version in ("3.3", "3.1"):
+        for version, force in (("3.3", "1"), ("3.1", "1"), ("3.3", None), ("3.1", None)):
+            if force is None:
+                env.pop("SDL_VIDEO_X11_FORCE_EGL", None)
+            else:
+                env["SDL_VIDEO_X11_FORCE_EGL"] = force
             env["MESA_GL_VERSION_OVERRIDE"] = version
             raw = subprocess.check_output([binary, "--capabilities"], env=env, timeout=30)
             gl, = (b for b in json.loads(raw)["renderers"] if b["name"] == "opengl")
             if version == "3.3":
                 if not gl["available"] or not gl["hardware"]["present_modes"]:
-                    raise RuntimeError(f"EGL context unavailable: {gl}")
+                    raise RuntimeError(f"EGL context unavailable (force={force}): {gl}")
             elif gl["available"] or not gl.get("error"):
                 raise RuntimeError(f"Unsupported EGL context accepted: {gl}")
 
@@ -155,7 +159,7 @@ def check_mesa_egl(binary: Path) -> None:
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[2] == "--mesa-egl":
         check_mesa_egl(Path(sys.argv[1]).resolve(strict=True))
-        print("Mesa EGL OpenGL 3.3 accepted and 3.1 rejected")
+        print("X11 automatic and forced EGL accepted OpenGL 3.3 and rejected 3.1")
     elif len(sys.argv) == 2:
         check(Path(sys.argv[1]).resolve(strict=True))
         print("Native CLI consumer and unavailable-display boundaries passed")
