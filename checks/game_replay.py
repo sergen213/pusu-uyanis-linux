@@ -1,29 +1,65 @@
-"""Check a completed private New Game replay. Vulkan runs require sync validation."""
+"""Check a completed private New Game or chapter 14 replay. Vulkan runs require sync validation."""
 import argparse
 import hashlib
 import json
 import math
 from pathlib import Path
 import statistics
+import struct
 
 
 def verify_opening_audio(cues):
     paths = ["sound/demo/ilk_animasyon_nato.ogg", "sound/demo/ilk_animasyon_taksi.ogg",
              "sound/dialog/fatih/fatih-GAIN_01.ogg", "sound/music_1.ogg"]
+    verify_audio(cues, paths)
+
+
+def verify_audio(cues, paths):
     if [cue["path"] for cue in cues] != paths:
-        raise RuntimeError("missing or unexpected opening sound")
+        raise RuntimeError("missing or unexpected replay sound")
     if len({cue["id"] for cue in cues}) != len(paths):
-        raise RuntimeError("opening sounds reused a playback identity")
+        raise RuntimeError("replay sounds reused a playback identity")
     last = -1
     for cue in cues:
         if (cue["id"] <= 0 or not last < cue["first_tick"] <= 0xffffffff
                 or not 0 <= cue["first_seconds"] < cue["furthest_seconds"] < math.inf):
-            raise RuntimeError(f"invalid opening sound progression {cue}")
+            raise RuntimeError(f"invalid replay sound progression {cue}")
         last = cue["first_tick"]
 
 
+def verify_finale(result):
+    state = result["observed"]
+    route = ["bitis_demosu_helikopter", "beyaz_odaya_gecis_2013", "beyaz_oda_2013",
+             "bitis_demosu_2013", "end_game"]
+    if result["id"] != "chapter_14_credits" or state["level"] != route[-1]:
+        raise RuntimeError("expected chapter 14 through end_game")
+    if not all(state[k] is True for k in ("movie", "turned", "father_scene", "final_walk")):
+        raise RuntimeError("missing fullscreen movie or white room input")
+    if not 60 <= state["credits_scroll"] < math.inf:
+        raise RuntimeError("credits did not scroll")
+    scenes = state["transitions"]
+    if [s["level"] for s in scenes] != route:
+        raise RuntimeError("incorrect finale scene order")
+    ticks = [s["tick"] for s in scenes]
+    if any(type(t) is not int or not 0 <= t <= 0xffffffff for t in ticks) or ticks != sorted(set(ticks)):
+        raise RuntimeError("invalid finale scene times")
+    verify_audio(state["audio"], ["sound/demo/" + name + ".ogg" for name in
+                 ("fatihin_yakalanisi", "fatihin_sorgulanmasi", "beyaz_odaya_gecis", "bitis_demosu")])
+    for cue, i in zip(state["audio"], (0, 0, 1, 3)):
+        if not ticks[i] <= cue["first_tick"] < ticks[i+1]:
+            raise RuntimeError(f"audio started outside its scene: {cue}")
+    if len(result["evidence"]) != 1:
+        raise RuntimeError("missing credits capture")
+    image = Path(result["evidence"][0]).read_bytes()
+    if (not image.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+            or struct.unpack_from(">II", image, 16) != (result["width"], result["height"])):
+        raise RuntimeError("incomplete or incorrectly sized credits PNG")
+    print(json.dumps(dict(scene_ticks=ticks, credits_scroll=state["credits_scroll"])))
+
+
 def verify(directory, renderer, rays, require_audio=False, require_ao=False, require_gpu=False, require_gi=False, require_contacts=False,
-           require_restore=False, require_collision=False):
+           require_restore=False, require_collision=False, finale=False):
     log = (directory / "game.log").read_text(errors="replace")
     if renderer == "vulkan":
         if 'Inserted device layer "VK_LAYER_KHRONOS_validation"' not in log:
@@ -41,6 +77,10 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
     for required, name in ((require_gi, "ray_gi"), (require_contacts, "ray_contacts")):
         if required and (renderer != "vulkan" or not rays or result.get(name) is not True):
             raise RuntimeError(f"expected Vulkan {name}")
+    if finale:
+        if require_audio or require_gpu or require_restore or require_collision:
+            raise RuntimeError("opening-only assertions cannot be combined with the finale")
+        return verify_finale(result)
     state = result["observed"]
     if state["level"] != "surlar_1" or not all(state[k] is True for k in
             ("menu", "intro", "controlled", "paused", "resumed")) or not (state["distance"] > 0 and state["camera_distance"] > 0):
@@ -106,5 +146,6 @@ if __name__ == "__main__":
     parser.add_argument("--opening-audio", action="store_true", help="Require mixer cursor evidence in the report")
     parser.add_argument("--restore", action="store_true", help="Require actual opening checkpoint reload")
     parser.add_argument("--collision", action="store_true", help="Require a blocked player sweep against door 04")
+    parser.add_argument("--finale", action="store_true", help="Verify chapter 14 movement, audio and scrolling credits")
     args = parser.parse_args()
-    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision)
+    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision, args.finale)

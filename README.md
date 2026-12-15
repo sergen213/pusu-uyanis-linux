@@ -70,6 +70,8 @@ build/bin/pusu-game --data "$ASSET_ROOT" --chapter 2 --renderer opengl
 
 Choose 1 through 14 or a native level ID. Chapter starts read your settings and print the temporary profile directory used for saves, settings changes and caches. Launch without `--chapter` for normal progression. See [current test results and remaining gaps](docs/PROGRESS.md).
 
+For an automated check of the ending, [run the chapter 14 replay](docs/DEVELOPMENT.md#chapter-14-replay). It starts at the helicopter scene and checks that the credits scroll.
+
 ## Build from source
 
 Install the dependencies listed in [Development](docs/DEVELOPMENT.md#build-requirements) (CMake 3.20+, Ninja, a C++20 compiler, GTK 3, SDL2, FFmpeg, GLEW, Vulkan, libarchive, libcurl 7.85+, json-c, libsquish, libmsi and libgcab, among others). Then:

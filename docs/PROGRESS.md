@@ -18,6 +18,12 @@ The FSR-enabled and disabled configurations passed 12 CTests each. The separate 
 
 On [`5cfc392`](https://github.com/sergen213/pusu-uyanis-linux/commit/5cfc392afa40e9bd95b460b5a242a8d07d305b66), the Vulkan replay used 686×515 internal resolution and 1024×768 output with filtered two-bounce indirect lighting and FSR frame generation. It recorded 570 upscales, 574 native and 560 generated presentation requests across the run. Checkpoint restoration returned zero position error. No Vulkan synchronization validation errors were reported. Counts include the intro and do not measure FPS.
 
+### Chapter 14
+
+The [chapter 14 replay](DEVELOPMENT.md#chapter-14-replay) on `c9aa2bf` reached scrolling credits on OpenGL, Vulkan raster and Vulkan ray queries using imported data. The player walked through the white room, lost control for the father scene and regained control for the final walk. Four mixer cursors advanced under dummy audio output. The first credit was visible in each 1024×768 capture.
+
+The ray-query run used filtered two-bounce diffuse lighting, AO, contact shadows, FSR at 686×515 and frame generation. It recorded 4,891 upscales, 5,053 native and 4,839 generated presentation requests. Synchronization validation reported no errors. The scene clock advanced 382.310 seconds between the first observed sound and credits, compared with 381.052 on OpenGL and 381.062 on Vulkan raster without validation. Rendering load and validation settings differed. Exact timing parity remains open.
+
 ### Checkpoint audio
 
 A checkpoint could report the expected music position while playing samples from another Ogg page. The native decoder now discards the prefix before publishing a restored stream and prepares the existing audio buffer before playback. The save format is unchanged.

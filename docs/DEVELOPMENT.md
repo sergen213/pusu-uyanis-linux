@@ -148,6 +148,30 @@ VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 VK_LOADE
 
 The replay checks four audio cursors, camera and player movement, the first blocked door sweep, pause, resume and checkpoint reload. [Results and limits](PROGRESS.md) describe what the replay covers.
 
+## Chapter 14 replay
+
+Allow about seven minutes with the window focused. Start from the repository root with imported data. Only chapter 14 supports combining `--chapter` with `--self-test`. Omit `--chapter` for the opening replay.
+
+```sh
+out=$(mktemp -d)
+build/bin/pusu-game --data "$ASSET_ROOT" --renderer opengl --chapter 14 \
+    --self-test "$out/report.json" >"$out/game.log" 2>&1 &&
+    python3 checks/game_replay.py "$out" opengl --finale
+```
+
+For Vulkan raster with synchronization validation, run
+
+```sh
+out=$(mktemp -d)
+printf 'ray_tracing=0\n' >"$out/test.ini"
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation VK_LAYER_VALIDATE_SYNC=1 VK_LOADER_DEBUG=layer \
+    build/bin/pusu-game --data "$ASSET_ROOT" --renderer vulkan --settings "$out/test.ini" \
+    --chapter 14 --self-test "$out/report.json" >"$out/game.log" 2>&1 &&
+    python3 checks/game_replay.py "$out" vulkan --finale
+```
+
+The replay watches the fullscreen TV overlay and moves the player through the white room using the configured movement keys. The verifier checks five scene entries in order, four advancing mixer cursors in their respective scenes, the scripted loss and return of control, at least 60 units of credit scroll and a PNG capture. The timeout is 660 seconds. This isolated start leaves the transition from chapter 13 untested. Mixer progress alone cannot establish audible balance or lip sync.
+
 ## AVI texture regression with imported data
 
 Use Bash and FFmpeg with the imported asset root. The two native video textures alternate even and odd frames, forcing each decoder to skip samples. The checker compares every RGBA byte to a sequential decode on stdin and checks the first frame again after looping. The expected counts come from the nine imported material clips.
