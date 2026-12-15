@@ -69,6 +69,7 @@ PROBE = r"""
                 const auto written=std::fwrite(pixels.data(),1,pixels.size(),f);
                 if(std::fclose(f)||written!=pixels.size())throw std::runtime_error("Short image write");
             };
+            const auto baseline=vk->frame_counts();
             auto last_start=std::chrono::steady_clock::now();
             unsigned sequence{};
             auto shot=[&](float shift,bool pair,std::string name={},bool hud=false,bool roll=false) {
@@ -98,6 +99,11 @@ PROBE = r"""
                 }
                 if(!renderer.present())throw std::runtime_error("Presentation failed");
                 auto after=vk->frame_counts();
+                std::cout<<"FSR shot "<<sequence<<" "<<name<<" interval_ms="<<interval
+                    <<" starts="<<after.fsr_starts-before.fsr_starts
+                    <<" discontinuities="<<after.fsr_discontinuities-before.fsr_discontinuities
+                    <<" timeouts="<<after.fsr_timeouts-before.fsr_timeouts
+                    <<" generated="<<after.generated-before.generated<<"\n";
                 if(after.native!=before.native+1||after.generated!=before.generated+pair||
                     after.upscaled!=before.upscaled+1)
                     throw std::runtime_error("Unexpected presentation counts at shot "+std::to_string(sequence)+
@@ -118,6 +124,16 @@ PROBE = r"""
             shot(17,false,"roll",false,true);
             shot(17,true,"",false,true);
             shot(17,false,"unroll");
+            const auto steady=vk->frame_counts();
+            SDL_Delay(550);
+            shot(17,false,"timeout");
+            shot(17,true);
+            const auto end=vk->frame_counts();
+            if(end.fsr_timeouts!=steady.fsr_timeouts+1)
+                throw std::runtime_error("Missing wall-clock history reset");
+            std::cout<<"FSR resets "<<end.fsr_starts-baseline.fsr_starts<<" "
+                <<end.fsr_discontinuities-baseline.fsr_discontinuities<<" "
+                <<end.fsr_timeouts-baseline.fsr_timeouts<<"\n";
             break;
         }
 """
@@ -198,6 +214,12 @@ if __name__ == "__main__":
             or any(error in text for error in ("Validation Error", "SYNC-HAZARD", "VUID-"))):
         raise RuntimeError(f"Missing or failed Vulkan validation in {log}")
     result = compare(out, width, height)
+    resets, = (s for s in text.splitlines() if s.startswith("FSR resets "))
+    starts, discontinuities, timeouts = map(int, resets.split()[2:])
+    # First and loading resume, two translations and two rolls, one long wall interval.
+    if (starts, discontinuities, timeouts) != (2, 4, 1):
+        raise RuntimeError(f"Unexpected FSR history reset counts: {resets}")
+    result["history"] = dict(starts=starts, discontinuities=discontinuities, timeouts=timeouts)
     if args.rt:
         line, = (s for s in text.splitlines() if s.startswith("FSR ray guide "))
         receivers, accumulated, diffuse, animated = map(int, line.split()[3:])

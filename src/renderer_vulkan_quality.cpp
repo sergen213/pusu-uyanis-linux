@@ -268,7 +268,12 @@ void VulkanRenderer::State::prepare_fsr(const RenderScene& scene) {
     const auto now=std::chrono::steady_clock::now();
     const auto elapsed=std::chrono::duration<float,std::milli>(now-fsr_clock).count();
     fsr_clock=now;
-    fsr_reset=!fsr_valid||fsr_generation!=scene.generation||!camera_continuous()||elapsed>500;
+    // Attribute each history reset once, in the order the renderer rejects history.
+    fsr_reset=true;
+    if(!fsr_valid||fsr_generation!=scene.generation)++frame_counts.fsr_starts;
+    else if(!camera_continuous())++frame_counts.fsr_discontinuities;
+    else if(elapsed>500)++frame_counts.fsr_timeouts;
+    else fsr_reset=false;
     fsr_frame_ms=fsr_reset?0.f:elapsed;
     if(fsr_reset)fsr_period_ms=0;
     else if(elapsed<250.f) {

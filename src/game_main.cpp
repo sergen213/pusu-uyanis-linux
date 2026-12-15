@@ -583,6 +583,9 @@ struct SelfTest {
              << R"(,"fsr_upscale":)" << fsr_upscale
              << R"(,"fsr_frame_generation":)" << fsr_frame_generation
              << R"(,"fsr_dispatches":)" << counts.upscaled
+             << R"(,"fsr_starts":)" << counts.fsr_starts
+             << R"(,"fsr_discontinuities":)" << counts.fsr_discontinuities
+             << R"(,"fsr_timeouts":)" << counts.fsr_timeouts
              << R"(,"vulkan_native_presentations":)" << counts.native
              << R"(,"generated_presentations":)" << counts.generated
              << R"(,"passed":)" << error.empty();

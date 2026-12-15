@@ -67,3 +67,7 @@ At 3840×2160 the generated frame scored 0.426 against a blend error of 3.969 in
 ### Camera roll regression
 
 The pan probe also flips the camera upside down at a fixed position and viewing direction, holds it there for one frame, then returns it upright. It checks the rendered orientations and requires zero generated presentations across each cut and one during the hold. The shared Vulkan continuity check now compares the camera's up and forward directions using the same 30-degree limit, including for temporal lighting history.
+
+### History reset diagnostics
+
+The self-test counts one reason per reset, in renderer decision order. `fsr_starts` counts first use, invalid history and scene generation changes. `fsr_discontinuities` counts rejected camera or simulation continuity. `fsr_timeouts` counts wall-clock intervals over 500 ms when history was otherwise reusable. A cut during a long frame counts as a discontinuity. The pan probe keeps its camera and simulation fixed across a 550 ms delay and requires interpolation to stop for that frame and resume on the next frame. Run it without competing GPU workloads. Its log records shot numbers, render-start intervals and actual reset decisions.

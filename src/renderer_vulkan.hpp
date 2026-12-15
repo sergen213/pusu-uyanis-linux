@@ -38,7 +38,10 @@ public:
     void render_loading(std::span<const InterfaceQuad>);
     // An acquire skipped by resize/minimize has no screenshot/presentation to consume.
     bool frame_ready() const noexcept;
-    struct FrameCounts { std::uint64_t upscaled{}, native{}, generated{}; };
+    struct FrameCounts {
+        std::uint64_t upscaled{}, native{}, generated{};
+        std::uint64_t fsr_starts{}, fsr_discontinuities{}, fsr_timeouts{};
+    };
     FrameCounts frame_counts() const noexcept;
     // Read the interpolated presentation with current HUD before present.
     void readback_generated(std::span<std::uint8_t> rgba,std::size_t row_pitch);

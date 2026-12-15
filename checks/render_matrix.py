@@ -141,6 +141,9 @@ def replay(game, data, out, mode, width, height, scale=100, temporal=False, fsr=
     expected = tuple(max(1, (value * scale + 50) // 100) for value in (width, height))
     if (result["internal_width"], result["internal_height"]) != expected:
         raise RuntimeError(f"Expected {expected} scene resolution in {report}")
+    resets = sum(result[key] for key in ("fsr_starts", "fsr_discontinuities", "fsr_timeouts"))
+    if bool(result["fsr_starts"]) != fsr or resets + result["generated_presentations"] > result["fsr_dispatches"]:
+        raise RuntimeError(f"Inconsistent FSR history or generation counts in {report}")
     if (result["fsr_upscale"] is not fsr or result["fsr_frame_generation"] is not generation
             or bool(result["fsr_dispatches"]) != fsr or bool(result["generated_presentations"]) != generation
             or result["generated_presentations"] > result["fsr_dispatches"]
