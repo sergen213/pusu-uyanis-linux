@@ -39,7 +39,7 @@ def check(binary: Path) -> None:
                           ("--chapter", "2", "--chapter", "1"),
                           ("--chapter", "2", "--list-renderers"),
                           ("--chapter", "2", "--capabilities"),
-                          ("--chapter", "2", "--self-test", str(root / "unused.json")),
+                          ("--chapter", "3", "--self-test", str(root / "unused.json")),
                           ("--data",), ("--settings",), ("--unknown",),
                           ("--list-renderers", "--capabilities")):
             rejected = run(*arguments)
@@ -64,6 +64,14 @@ def check(binary: Path) -> None:
         assert not observed["frame_ms"] and not observed["evidence"]
         assert run("--self-test", str(report)).returncode != 0
         assert report.read_bytes() == original
+
+        for chapter in ("2", "surlar_2"):
+            harabe = root / (chapter + ".json")
+            failed = run("--chapter", chapter, "--self-test", str(harabe), "--data", str(root / "absent"))
+            assert failed.returncode != 0
+            result = json.loads(harabe.read_bytes())
+            assert result["id"] == "harabe_walk_reload" and not result["passed"] and result["failure"]
+            assert not result["evidence"] and not result["observed"]["walked"]
 
         finale = root / "finale.json"
         failed = run("--chapter", "14", "--self-test", str(finale), "--data", str(root / "absent"))

@@ -225,7 +225,7 @@ not rule out flicker during live simulation or physical presentation.
 
 ## Opening replay
 
-With imported assets and a working display, run the opening replay from the repository root. Use a new report path each time. The test creates a private profile beside it and leaves the screenshot, checkpoint, cache and JSON on disk. After walking and resuming, the replay pauses again, opens Oyun Yükle with L and presses Enter. It requires a new scene generation, a changed player position and a return to gameplay with the HUD visible. The verifier checks the private checkpoint length and SHA-256 digest. Keep the test window focused. The opening plays in real time and the test times out after 300 seconds at a loop boundary.
+The replay verifier uses Python with Pillow to check PNG integrity and decode the captured pixels. With imported assets and a working display, run the opening replay from the repository root. Use a new report path each time. The test creates a private profile beside it and leaves the screenshot, checkpoint, cache and JSON on disk. After walking and resuming, the replay pauses again, opens Oyun Yükle with L and presses Enter. It requires a new scene generation, a changed player position and a return to gameplay with the HUD visible. The verifier checks the private checkpoint length and SHA-256 digest. Keep the test window focused. The opening plays in real time and the test times out after 300 seconds at a loop boundary.
 
 ```sh
 out=$(mktemp -d)
@@ -264,9 +264,24 @@ This feeds real presentation intervals into the simulation without rendering. It
 
 For live opening runs, compare `simulation_ms`, `first_update_ms` and `presentation_ms` in the verifier output. Simulation starts at the game tick of the checkpoint frame and ends at the tick of the capture frame. The first update can include time spent saving and presenting the checkpoint. Presentation samples begin after that presentation and omit the synchronous capture. The verifier uses the first contact tick and step number to reconstruct the first 33 ms deadline and checks the number of steps against the simulation window.
 
+## Chapter 2 replay
+
+Use the installed game data to run the Harabe movement and reload scenario. The game creates a separate profile beside each new report. This diagnostic chapter start does not count as campaign progress.
+
+```sh
+out=$(mktemp -d)
+build/bin/pusu-game --data "$ASSET_ROOT" --renderer opengl --chapter 2 \
+    --self-test "$out/report.json" >"$out/game.log" 2>&1 &&
+    python3 checks/game_replay.py "$out" opengl --harabe
+```
+
+For Vulkan use the validation environment from the opening test above, replace both occurrences of `opengl` with `vulkan` and pass `--rt` to the checker when ray queries are enabled. Use `--chapter surlar_2` as an alias for `--chapter 2`.
+
+After clock initialization the replay supplies 1/30 second per game update, matching the imported gamepad fixture. It drives configured actions through the normal keyboard and mouse binding lookup. The scenario checks the player and camera displacement, finite bone poses, animation cursors, mixer progress and the actual HUD glyphs for 8/22, 7/22 and 8/21. Shot, reload and transfer occur at zero-based controlled updates 118, 152 and 212. These are native regression expectations. They do not establish the Windows simulation rate. Audio and presentation run on their own clocks. This replay is unsuitable for FPS measurements.
+
 ## Chapter 14 replay
 
-Allow about seven minutes with the window focused. Start from the repository root with imported data. Only chapter 14 supports combining `--chapter` with `--self-test`. Omit `--chapter` for the opening replay.
+Allow about seven minutes with the window focused. Start from the repository root with imported data. Omit `--chapter` for the opening replay.
 
 ```sh
 out=$(mktemp -d)

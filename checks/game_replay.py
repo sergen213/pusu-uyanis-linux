@@ -1,9 +1,11 @@
-"""Check a completed private New Game or chapter 14 replay. Vulkan runs require sync validation."""
+"""Check a private opening, Harabe or finale replay. Vulkan runs require sync validation."""
 import argparse
 import hashlib
+import io
 import json
 import math
 from pathlib import Path
+from PIL import Image
 import statistics
 import struct
 
@@ -37,6 +39,40 @@ def verify_capture(result):
             or not image.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
             or struct.unpack_from(">II", image, 16) != (result["width"], result["height"])):
         raise RuntimeError("incomplete or incorrectly sized replay PNG")
+    try:
+        with Image.open(io.BytesIO(image), formats=["PNG"]) as capture:
+            capture.verify()
+        with Image.open(io.BytesIO(image), formats=["PNG"]) as capture:
+            capture.load()
+    except (IndexError, OSError, SyntaxError, ValueError) as error:
+        raise RuntimeError("invalid or missing replay PNG pixels") from error
+
+
+def verify_harabe(result):
+    state = result["observed"]
+    if result["id"] != "harabe_walk_reload" or state["level"] != "surlar_2":
+        raise RuntimeError("expected Harabe gameplay")
+    if state["updates"] < 275 or state["walked"] is not True or state["hud_checks"] != 3:
+        raise RuntimeError("missing Harabe input or HUD")
+    for key in ("distance", "camera_distance", "pose_changes", "shot_clip_ms", "reload_clip_ms"):
+        if not 0 < state[key] < math.inf:
+            raise RuntimeError(f"no progress for {key}")
+    inventory = [(state[k+"magazine"], state[k+"reserve"]) for k in ("initial_", "shot_", "")]
+    if inventory != [(8, 22), (7, 22), (8, 21)] or state["reloading"] is not False:
+        raise RuntimeError(f"unexpected Harabe inventory {inventory}")
+    updates = [state[k+"_update"] for k in ("shot", "reload", "refill")]
+    if updates != [118, 152, 212]:
+        raise RuntimeError(f"incorrect Harabe action timing {updates}")
+    base = "sound/gun/outdoor/gun_pistol_desert/"
+    cues = state["audio"]
+    if not cues or cues[0]["path"] not in (base+"shoot.ogg", base+"shoot (1).ogg"):
+        raise RuntimeError("missing Harabe shot")
+    verify_audio(cues, [cues[0]["path"], base+"reload.ogg"])
+    ticks = [state["shot_tick"], state["reload_tick"]]
+    if [cue["first_tick"] for cue in cues] != ticks or ticks[1]-ticks[0] not in (1133, 1134):
+        raise RuntimeError("Harabe audio does not match the 34-update interval")
+    verify_capture(result)
+    print(json.dumps(state))
 
 
 def verify_finale(result):
@@ -72,7 +108,7 @@ def verify_finale(result):
 
 
 def verify(directory, renderer, rays, require_audio=False, require_ao=False, require_gpu=False, require_gi=False, require_contacts=False,
-           require_restore=False, require_collision=False, finale=False, restored_dialogue=False):
+           require_restore=False, require_collision=False, finale=False, restored_dialogue=False, harabe=False):
     log = (directory / "game.log").read_text(errors="replace")
     if renderer == "vulkan":
         if 'Inserted device layer "VK_LAYER_KHRONOS_validation"' not in log:
@@ -90,6 +126,10 @@ def verify(directory, renderer, rays, require_audio=False, require_ao=False, req
     for required, name in ((require_gi, "ray_gi"), (require_contacts, "ray_contacts")):
         if required and (renderer != "vulkan" or not rays or result.get(name) is not True):
             raise RuntimeError(f"expected Vulkan {name}")
+    if harabe:
+        if finale or require_audio or restored_dialogue or require_gpu or require_restore or require_collision:
+            raise RuntimeError("other replay assertions cannot be combined with Harabe")
+        return verify_harabe(result)
     if finale:
         if require_audio or restored_dialogue or require_gpu or require_restore or require_collision:
             raise RuntimeError("opening-only assertions cannot be combined with the finale")
@@ -174,6 +214,7 @@ if __name__ == "__main__":
     parser.add_argument("--opening-audio", action="store_true", help="Require mixer cursor evidence in the report")
     parser.add_argument("--restore", action="store_true", help="Require actual opening checkpoint reload")
     parser.add_argument("--collision", action="store_true", help="Require a blocked player sweep against door 04")
+    parser.add_argument("--harabe", action="store_true", help="Verify chapter 2 actions, HUD, animation and mixer progress")
     parser.add_argument("--finale", action="store_true", help="Verify chapter 14 movement, audio and scrolling credits")
     args = parser.parse_args()
-    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision, args.finale, args.restored_dialogue)
+    verify(args.directory, args.renderer, args.rt, args.opening_audio, args.ao, args.gpu_time, args.gi, args.contacts, args.restore, args.collision, args.finale, args.restored_dialogue, args.harabe)

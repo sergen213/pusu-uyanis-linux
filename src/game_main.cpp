@@ -70,8 +70,9 @@ Options options(int argc, char** argv) {
     }
     if (int(result.list) + int(result.capabilities) + int(result.help) +
         int(!result.report.empty() || !result.chapter.empty()) > 1 ||
-        (!result.report.empty() && !result.chapter.empty() && result.chapter!=pusu::Game::chapter_level("14")))
-        throw std::runtime_error("Only --chapter 14 supports --self-test. Other launch modes are exclusive.");
+        (!result.report.empty() && !result.chapter.empty() && result.chapter!=pusu::Game::chapter_level("2") &&
+         result.chapter!=pusu::Game::chapter_level("14")))
+        throw std::runtime_error("Only chapters 2 and 14 support --self-test. Other launch modes are exclusive.");
     return result;
 }
 void isolate_chapter(const std::string& chapter) {
@@ -355,7 +356,7 @@ std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulk
     std::cerr << "Screenshot: " << path << '\n';
     return path;
 }
-// Observe the normal New Game path. A report is complete only after window teardown.
+// Observe live gameplay. A report is complete only after window teardown.
 struct SelfTest {
     using Clock = std::chrono::steady_clock;
     Clock::time_point start{Clock::now()}, last{}, moving{};
@@ -379,6 +380,9 @@ struct SelfTest {
     };
     void observe_audio(const pusu::Media& media, std::uint32_t tick) {
         for (const auto& sound : media.snapshot().sounds) {
+            // Both authored outdoor shot variants can be selected by the game.
+            constexpr auto alternate="sound/gun/outdoor/gun_pistol_desert/shoot (1).ogg";
+            if(harabe && !cues.front().id && sound.path==alternate)cues.front().path=alternate;
             for (auto& cue : cues) {
                 if (sound.path != cue.path) continue;
                 if (!cue.id) {
@@ -424,6 +428,91 @@ struct SelfTest {
         event.type=SDL_KEYUP;
         event.key.state=SDL_RELEASED;
         push(event);
+    }
+    // Repeat the imported Harabe controller test at its original simulation cadence.
+    bool harabe{}, walked{}, reloading{};
+    int hud_checks{};
+    int sample{-1}, magazine{}, reserve{}, spent{-1}, reload_start{-1}, refilled{-1}, changed_poses{};
+    int initial_magazine{}, initial_reserve{}, shot_magazine{}, shot_reserve{};
+    std::uint32_t shot_motion{}, reload_motion{}, shot_tick{}, reload_tick{};
+    std::vector<pusu::Matrix> previous_pose;
+    static constexpr int last_sample=274;
+    void harabe_input(const pusu::Interface& ui, std::span<Uint8> keys, Uint32& buttons) const {
+        const auto hold=[&](std::string_view action) {
+            const auto key=ui.binding(action);
+            if(key!=SDL_SCANCODE_UNKNOWN) { keys[key]=1; return; }
+            for(Uint32 mask=1;mask;mask<<=1)
+                if(ui.action_down(action,{},mask)) { buttons|=mask; return; }
+            throw std::runtime_error("Unbound Harabe action: "+std::string(action));
+        };
+        if(sample>=33 && sample<52)hold("walk");
+        if(sample>=36 && sample<49)hold("forward");
+        if(sample>=118 && sample<124)hold("fire");
+        if(sample>=152 && sample<159)hold("reload");
+    }
+    void observe_harabe(const pusu::Game& game,const pusu::Interface& ui,const pusu::Media& media) {
+        level=game.level_name();
+        if(level!="surlar_2")throw std::runtime_error("Harabe replay left surlar_2");
+        if(!load_ms)load_ms=elapsed();
+        const auto* actor=game.controlled_player();
+        if(!actor) {
+            if(sample>=0)throw std::runtime_error("Lost control during Harabe replay");
+            return;
+        }
+        if(actor->weapon!=pusu::WeaponKind::magnum)throw std::runtime_error("Unexpected Harabe starting slot");
+        const auto& weapon=actor->weapons.at(static_cast<std::size_t>(actor->weapon));
+        magazine=weapon.magazine;
+        reserve=actor->ammunition.at(3);
+        if(sample<0) {
+            control_ms=elapsed();
+            before=actor->position;
+            camera_before=game.view().position;
+            initial_magazine=magazine;
+            initial_reserve=reserve;
+            if(magazine!=8 || reserve!=22)throw std::runtime_error("Unexpected Harabe starting inventory");
+        }
+        after=actor->position;
+        camera_after=game.view().position;
+        const auto tick=game.frame().tick_milliseconds;
+        if(sample>=118) {
+            observe_audio(media,tick);
+            const auto shot=game.controlled_animation(4);
+            const auto reload=game.controlled_animation(2);
+            if(shot.clip=="object/anim/pa/fatih/pistol/shoot_forward.pa")
+                shot_motion=std::max(shot_motion,shot.sample_tick);
+            if(reload.clip=="object/anim/pa/fatih/pistol/reload.pa")
+                reload_motion=std::max(reload_motion,reload.sample_tick);
+        }
+        if(sample==45)walked=actor->movement_walk && after.x<before.x;
+        if(magazine==7 && spent<0) { spent=sample; shot_tick=tick; }
+        if(weapon.reload_remaining>0 && reload_start<0) { reload_start=sample; reload_tick=tick; }
+        if(spent>=0 && magazine==8 && refilled<0)refilled=sample;
+        reloading=weapon.reload_remaining>0;
+        const auto pose=game.controlled_pose();
+        if(!pose.empty()) {
+            for(const auto& matrix:pose)
+                for(float v:matrix)if(!std::isfinite(v))throw std::runtime_error("Nonfinite Harabe pose");
+            if(previous_pose.size()==pose.size() && !std::equal(pose.begin(),pose.end(),previous_pose.begin()))
+                ++changed_poses;
+            previous_pose.assign(pose.begin(),pose.end());
+        }
+        if(sample==144) {
+            shot_magazine=magazine;
+            shot_reserve=reserve;
+            if(magazine!=7 || reserve!=22)throw std::runtime_error("Harabe shot did not spend exactly one round");
+        }
+        if(sample==117 || sample==144 || sample==last_sample) {
+            const std::string_view digits=sample==117 ? "8/22" : sample==144 ? "7/22" : "8/21";
+            auto quads=ui.draw_data();
+            while(!quads.empty() && quads.front().shader!="weapon_panel_gun_pistol_desert")
+                quads=quads.subspan(1);
+            if(quads.size()<=digits.size())throw std::runtime_error("Missing Harabe ammunition panel");
+            for(std::size_t i=0;i<digits.size();++i)
+                if(!ui.matches_glyph(quads[i+1],digits[i]))
+                    throw std::runtime_error("Wrong Harabe HUD glyph at update "+std::to_string(sample));
+            ++hud_checks;
+        }
+        ++sample;
     }
     bool finale{}, movie{}, turned{}, father_scene{}, final_walk{}, credits_done{};
     std::optional<float> first_scroll;
@@ -471,6 +560,7 @@ struct SelfTest {
     }
     void presented(pusu::Game& game, const pusu::RenderScene& scene,
                    const pusu::Interface& ui, const pusu::Media& media) {
+        if(harabe)return;
         if(finale)return present_finale(game,scene,ui,media);
         const auto now=Clock::now();
         if (!menu) {
@@ -553,7 +643,17 @@ struct SelfTest {
             return std::hypot(a.x-b.x,a.y-b.y,a.z-b.z);
         };
         const auto distance=displacement(before,after), camera=displacement(camera_before,camera_after);
-        if(finale){
+        if(harabe) {
+            if(error.empty() && (capture.empty() || sample<=last_sample || !walked || !(distance>0) ||
+                !std::isfinite(distance) || !(camera>0) || !std::isfinite(camera)))
+                error="Incomplete Harabe movement or capture";
+            if(error.empty() && (!changed_poses || !shot_motion || !reload_motion || hud_checks!=3))
+                error="Missing Harabe player animation or HUD";
+            if(error.empty() && (spent!=118 || reload_start!=152 || refilled!=212 ||
+                magazine!=8 || reserve!=21 || reloading))error="Harabe shot or reload sequence failed";
+            if(error.empty() && (cues[0].tick!=shot_tick || cues[1].tick!=reload_tick))
+                error="Harabe audio started outside its gameplay update";
+        } else if(finale){
             if(error.empty() && (!credits_done || !movie || !final_walk || entries.size()!=route.size()))
                 error="Incomplete chapter 14 replay or missing fullscreen movie";
         } else {
@@ -577,7 +677,7 @@ struct SelfTest {
                 error="Final sound outside scripted window at "+std::to_string(offset)+" ms";
         }
         std::ostringstream json;
-        json << R"({"id":)" << json_string(finale?"chapter_14_credits":"new_game_walk_pause") << R"(,"engine_commit":)" << json_string(PUSU_REVISION)
+        json << R"({"id":)" << json_string(harabe?"harabe_walk_reload":finale?"chapter_14_credits":"new_game_walk_pause") << R"(,"engine_commit":)" << json_string(PUSU_REVISION)
              << R"(,"renderer":)" << json_string(renderer) << R"(,"hardware":{"gpu":)" << json_string(device)
              << R"(,"driver":)" << json_string(driver) << R"(,"cpu_count":)" << SDL_GetCPUCount()
              << R"(},"width":)" << width << R"(,"height":)" << height << R"(,"msaa":)" << msaa
@@ -599,7 +699,20 @@ struct SelfTest {
              << R"(,"vulkan_native_presentations":)" << counts.native
              << R"(,"generated_presentations":)" << counts.generated
              << R"(,"passed":)" << error.empty();
-        if(finale){
+        if(harabe){
+            json << R"(,"expected":"Harabe walk, camera, animated player, HUD, magazine 8 to 7 to 8 and reserve 22 to 21")"
+                 << R"(,"observed":{"level":)" << json_string(level) << R"(,"updates":)" << sample
+                 << R"(,"walked":)" << walked << R"(,"distance":)" << (std::isfinite(distance)?std::to_string(distance):"null")
+                 << R"(,"camera_distance":)" << (std::isfinite(camera)?std::to_string(camera):"null")
+                 << R"(,"pose_changes":)" << changed_poses << R"(,"hud_checks":)" << hud_checks
+                 << R"(,"shot_clip_ms":)" << shot_motion << R"(,"reload_clip_ms":)" << reload_motion
+                 << R"(,"initial_magazine":)" << initial_magazine << R"(,"initial_reserve":)" << initial_reserve
+                 << R"(,"shot_magazine":)" << shot_magazine << R"(,"shot_reserve":)" << shot_reserve
+                 << R"(,"shot_tick":)" << shot_tick << R"(,"reload_tick":)" << reload_tick
+                 << R"(,"shot_update":)" << spent << R"(,"reload_update":)" << reload_start
+                 << R"(,"refill_update":)" << refilled << R"(,"magazine":)" << magazine
+                 << R"(,"reserve":)" << reserve << R"(,"reloading":)" << reloading;
+        } else if(finale){
             json << R"(,"expected":"Chapter 14 movie, four advancing sounds, white room input, final scene and scrolling credits")"
                  << R"(,"observed":{"level":)" << json_string(level) << R"(,"movie":)" << movie
                  << R"(,"turned":)" << turned << R"(,"father_scene":)" << father_scene
@@ -816,7 +929,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             int count{};
             const Uint8* keys = SDL_GetKeyboardState(&count);
             std::array<Uint8,SDL_NUM_SCANCODES> replay{};
-            if(test && test->finale){
+            Uint32 buttons = test ? 0 : SDL_GetMouseState(nullptr, nullptr);
+            if(test && test->harabe)test->harabe_input(interface,replay,buttons);
+            else if(test && test->finale){
                 const auto action=test->finale_action(game);
                 if(!action.empty()){
                     const auto key=interface.binding(action);
@@ -829,7 +944,6 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 replay.at(forward)=1;
             }
             const auto keyboard=test ? std::span<const Uint8>(replay) : std::span<const Uint8>(keys, std::size_t(count));
-            const Uint32 buttons = test ? 0 : SDL_GetMouseState(nullptr, nullptr);
             const auto down = [&](std::string_view action) { return interface.action_down(action, keyboard, buttons); };
             input.forward_down = down("forward"); input.backward_down = down("back");
             input.right_down = down("right"); input.left_down = down("left");
@@ -845,7 +959,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         refresh_game_size();
         // Completion callbacks may replace scene/UI storage; finish them before borrowing draw data.
         media.update(float(elapsed));
-        game.update(float(elapsed), input);
+        const bool harabe=test && test->harabe;
+        // Match check_gamepad from the first chapter update, including clock initialization.
+        const float simulation_step=harabe ? (test->level.empty() ? 0.f : 1.f/30) : float(elapsed);
+        game.update(simulation_step, input);
+        if(harabe)test->observe_harabe(game,interface,media);
         window.apply(settings);
         media.apply_settings();
         renderer.apply_settings(settings);
@@ -879,7 +997,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             capture_screen = false;
         }
         std::filesystem::path evidence;
-        if ((end_walk || (test && test->finale && test->scroll_delta>=60)) && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
+        if ((end_walk || (harabe && test->sample>SelfTest::last_sample) || (test && test->finale && test->scroll_delta>=60)) && (!renderer.vulkan() || renderer.vulkan()->frame_ready()))
             evidence=screenshot(window,renderer.vulkan());
         // Keep the dimensions of the evidence frame across pause and checkpoint reload.
         if(test && test->capture.empty()) {
@@ -894,9 +1012,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             renderer.after_present(scene, interface.draw_data());
             if (test) {
                 test->presented(game,scene,interface,media);
-                if(test->finale && !evidence.empty()){
+                if((test->finale || harabe) && !evidence.empty()){
                     test->capture=std::move(evidence);
-                    test->credits_done=true;
+                    test->credits_done=test->finale;
                     break;
                 }
                 if (!evidence.empty()) {
@@ -1004,7 +1122,7 @@ int main(int argc, char** argv) {
             std::cout <<
                 "Usage: pusu-game [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --chapter ID [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
-                "       pusu-game --self-test NEW.json [--chapter 14] [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
+                "       pusu-game --self-test NEW.json [--chapter 2|14] [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --list-renderers\n"
                 "       pusu-game --capabilities\n\n"
                 "--data DIR        Original game data extracted by the native installer.\n"
@@ -1028,7 +1146,11 @@ int main(int argc, char** argv) {
         if (request.capabilities) { capabilities(); return 0; }
         if (!request.report.empty()) {
             test.open(request.report);
-            if(!request.chapter.empty())test.start_finale();
+            if(request.chapter==pusu::Game::chapter_level("2")) {
+                test.harabe=true;
+                test.cues={{"sound/gun/outdoor/gun_pistol_desert/shoot.ogg"},
+                           {"sound/gun/outdoor/gun_pistol_desert/reload.ogg"}};
+            } else if(!request.chapter.empty())test.start_finale();
         }
         auto settings = pusu::read_settings(request.settings);
         if (!request.renderer.empty()) settings.renderer = request.renderer;
@@ -1051,7 +1173,7 @@ int main(int argc, char** argv) {
         test.msaa=settings.msaa;
         {
             pusu::AssetStore assets(request.data);
-            if (test.file && !test.finale && settings.restore_opening_dialogue) {
+            if (test.file && !test.finale && !test.harabe && settings.restore_opening_dialogue) {
                 constexpr auto authored = "sound/dialog/indoor_small/mafya-GAIN_04.ogg";
                 constexpr auto corrected = "sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg";
                 test.cues.insert(test.cues.begin()+2, SelfTest::Cue{assets.contains(authored) ? authored : corrected});

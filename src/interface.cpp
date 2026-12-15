@@ -117,6 +117,15 @@ void Interface::load_fonts() {
         if(!metrics.eof())throw std::runtime_error("Truncated original font metric record");fonts_.insert_or_assign(t[0],std::move(f));
     }
 }
+bool Interface::matches_glyph(const InterfaceQuad& quad,unsigned char code) const {
+    if(!quad.font_atlas || quad.color[3]<=0 || quad.rect.width<=0 || quad.rect.height<=0)return false;
+    for(const auto& [name,font]:fonts_)if(font.shader==quad.shader) {
+        const auto& glyph=font.glyphs[code];
+        if(quad.uv.x==glyph.u && quad.uv.y==glyph.v && quad.uv.width==glyph.source_width &&
+           quad.uv.height==glyph.source_height)return true;
+    }
+    return false;
+}
 float Interface::text_width(std::string_view name,std::string_view value,Vec2 scale)const {
     const Font* font=nullptr;for(const auto& [key,f]:fonts_)if(key==name){font=&f;break;}if(!font)throw std::runtime_error("Unknown original UI font "+std::string(name));
     float width=0,maximum=0;for(unsigned char c:value){if(c=='\n'){maximum=std::max(maximum,width-font->spacing);width=0;}else width=std::trunc(width+font->glyphs[c].width*scale.x+font->spacing);}return value.empty()?0:std::trunc(std::max(maximum,width-font->spacing));

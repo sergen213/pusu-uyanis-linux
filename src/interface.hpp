@@ -48,6 +48,7 @@ public:
     // Mouse coordinates already mapped by the window owner into authored 1024x768.
     bool input(const SDL_Event&, Vec2 mouse, bool outside_bars);
     void update(float seconds, const HudState&);
+    bool matches_glyph(const InterfaceQuad&, unsigned char code) const;
     std::span<const InterfaceQuad> draw_data() const noexcept { return quads_; }
     // Identity set of the last completed build, including removals; read after update().
     std::uint64_t resource_revision() const noexcept { return resource_revision_; }

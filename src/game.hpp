@@ -79,6 +79,15 @@ public:
     const ActorState* controlled_player() const noexcept {
         return processing_ && input_processing_ && !cinematic_ && !menu_ ? actors_.player() : nullptr;
     }
+    ActorAnimationController controlled_animation(int channel) const noexcept {
+        return animation_controller(player_,channel);
+    }
+    std::span<const Matrix> controlled_pose() const {
+        if(const auto* player=controlled_player())
+            for(const auto& part:entity(player->entity).model.parts)
+                if(!part.pose.empty())return part.pose;
+        return {};
+    }
     std::optional<std::uint32_t> paused_keyframe_ms(std::string_view target) const;
     struct MovementTrace {
         std::uint32_t steps{}, first_contact{}, contact_tick{};
