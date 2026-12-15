@@ -132,7 +132,8 @@ public:
             if (!context_) throw std::runtime_error(std::string("OpenGL 3.3 context: ") + SDL_GetError());
             glewExperimental = GL_TRUE;
             const GLenum result = glewInit();
-            if (result != GLEW_OK)
+            // EGL has a current OpenGL context but no GLX display. Keep the core version check below.
+            if (result != GLEW_OK && result != GLEW_ERROR_NO_GLX_DISPLAY)
                 throw std::runtime_error(std::string("GLEW: ") + reinterpret_cast<const char*>(glewGetErrorString(result)));
             // GLEW may probe legacy extension enumeration in a core context.
             while (glGetError() != GL_NO_ERROR) {}

@@ -41,6 +41,20 @@ build/bin/check_interface "$ASSET_ROOT"
 
 The interface check saves a paused music stream and tests two loads. A checksum-valid save with a position beyond the end of the track must leave the scene generation, sound ID and cursor unchanged. The valid save must prepare the stream exactly once and restore playback. Only the check build counts stream preparations.
 
+### OpenGL on Wayland and X11
+
+EGL can supply a valid core OpenGL context on a display without GLX. The game accepts GLEW's missing-GLX result after SDL creates the context and still checks for OpenGL 3.3 and supported presentation intervals. In a Wayland session with imported data, exercise the opening, collision and checkpoint restore without an X11 connection. Use a fresh output directory.
+
+```sh
+env -u DISPLAY SDL_VIDEODRIVER=wayland python3 -B checks/render_matrix.py build/bin/pusu-game "$ASSET_ROOT" /tmp/pusu-wayland-gl --modes opengl
+```
+
+For a Mesa software capability check with Xvfb, run the following command. It forces X11 EGL for the child and checks that OpenGL 3.3 works while 3.1 is rejected. It requires no game data. On Xvfb the default GLX driver may lack swap control and Vulkan may lack DRI3.
+
+```sh
+xvfb-run -a python3 -B checks/game_cli.py build/bin/pusu-game --mesa-egl
+```
+
 An optional native install is:
 
 ```sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run against a built pusu-game; these checks never require game data or a display."""
+"""Run against a built pusu-game; only the optional Mesa EGL probe requires a display."""
 import json
 import os
 from pathlib import Path
@@ -131,8 +131,29 @@ def check(binary: Path) -> None:
             assert hardware["present_modes"] == []
 
 
+def check_mesa_egl(binary: Path) -> None:
+    """Run under Xvfb with Mesa software rendering, without requiring game data."""
+    with tempfile.TemporaryDirectory(prefix="pusu-egl-") as home:
+        env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=home, XDG_DATA_HOME=home,
+                   XDG_CACHE_HOME=home, SDL_VIDEODRIVER="x11", SDL_VIDEO_X11_FORCE_EGL="1",
+                   LIBGL_ALWAYS_SOFTWARE="1")
+        for version in ("3.3", "3.1"):
+            env["MESA_GL_VERSION_OVERRIDE"] = version
+            raw = subprocess.check_output([binary, "--capabilities"], env=env, timeout=30)
+            gl, = (b for b in json.loads(raw)["renderers"] if b["name"] == "opengl")
+            if version == "3.3":
+                if not gl["available"] or not gl["hardware"]["present_modes"]:
+                    raise RuntimeError(f"EGL context unavailable: {gl}")
+            elif gl["available"] or not gl.get("error"):
+                raise RuntimeError(f"Unsupported EGL context accepted: {gl}")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: checks/game_cli.py /path/to/pusu-game")
-    check(Path(sys.argv[1]).resolve(strict=True))
-    print("Native CLI consumer and unavailable-display boundaries passed")
+    if len(sys.argv) == 3 and sys.argv[2] == "--mesa-egl":
+        check_mesa_egl(Path(sys.argv[1]).resolve(strict=True))
+        print("Mesa EGL OpenGL 3.3 accepted and 3.1 rejected")
+    elif len(sys.argv) == 2:
+        check(Path(sys.argv[1]).resolve(strict=True))
+        print("Native CLI consumer and unavailable-display boundaries passed")
+    else:
+        raise SystemExit("Usage: checks/game_cli.py /path/to/pusu-game [--mesa-egl]")
