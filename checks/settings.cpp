@@ -29,8 +29,10 @@ int main() {
     assert(missing.render_scale == 100);
     assert(!missing.fsr_upscale && !missing.fsr_frame_generation);
     assert(!missing.restore_opening_dialogue);
+    assert(!missing.buffer_use);
     auto expected = missing;
     expected.restore_opening_dialogue = true;
+    expected.buffer_use = true;
     expected.renderer = "vulkan";
     expected.width = 1920; expected.height = 1080;
     expected.render_scale = 67;
@@ -57,6 +59,7 @@ int main() {
     pusu::write_settings(file, expected);
     const auto actual = pusu::read_settings(file);
     assert(actual.restore_opening_dialogue);
+    assert(actual.buffer_use);
     assert(actual.renderer == expected.renderer && actual.width == expected.width && actual.height == expected.height);
     assert(actual.display_index == 1 && actual.refresh_hz == 144 && !actual.gamepad);
     assert(actual.fullscreen == expected.fullscreen && actual.vsync == expected.vsync);
@@ -112,7 +115,7 @@ int main() {
     pusu::write_settings(file, expected);
     struct stat status{};
     assert(::stat(file.c_str(), &status) == 0 && (status.st_mode & 0777) == 0600);
-    for (const auto& bad : {"display_index=-2\n", "refresh_hz=-1\n", "gamepad=2\n", "width=319\n", "height=not-a-number\n", "fullscreen=true\n", "gamma=nan\n",
+    for (const auto& bad : {"display_index=-2\n", "refresh_hz=-1\n", "gamepad=2\n", "buffer_use=2\n", "width=319\n", "height=not-a-number\n", "fullscreen=true\n", "gamma=nan\n",
                             "msaa=3\n", "anisotropy=0\n", "master_volume=1.1\n", "renderer=pretend\n",
                             "mouse_sensitivity=-100.01\n", "mouse_sensitivity=100.01\n",
                             "gamma=1\ngamma=2\n", "unknown=0\n", "width\n", "music_volume=0.1 trailing\n"}) {

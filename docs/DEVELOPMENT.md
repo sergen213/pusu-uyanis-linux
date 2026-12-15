@@ -243,6 +243,8 @@ In settings, `display_index=-1` selects automatic placement. Explicit indices st
 
 `gamepad=1` enables the first mapped controller. Move with the left stick or D-pad and look with the right stick. A jumps, B crouches and X interacts. Hold the left shoulder to walk. Release the right shoulder to switch slots. Use the left trigger for aim, the right trigger for fire and Y for reload. Start sends Escape on release. In menus, use D-pad Up and Down to move, Left and Right to change a selection, A to activate and B to go back. A pauses or resumes the credits. B cancels keyboard rebinding. Menu actions take effect on release. Set `gamepad=0` to disable this input. Automated replays ignore controllers.
 
+Enable **Buffer short Use taps** in the launcher or set `buffer_use=1` to remember a sampled Use press until the next movement update. The interaction still fires on release. This option defaults to off. It cannot recover a press and release that both occur between input samples. The chapter 9 interface check exercises a fresh checkpoint at 20 and 240 Hz with buffering enabled and checks the default at 20 Hz.
+
 Run `build/bin/check_gamepad "$ASSET_ROOT"` for the virtual-controller
 Harabe replay. After walking and reloading, the test restores one checkpoint
 for each one-second right-stick hold (partial diagonal, full horizontal and

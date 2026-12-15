@@ -166,6 +166,8 @@ def check(args):
         assert profile.read_text() == config
         restored = save("restored")
         assert restored["restore_opening_dialogue"] == "0"
+        assert restored["buffer_use"] == "0"
+        click("Buffer short Use taps")
         click("Restore missing opening dialogue")
         for line in config.splitlines():
             k, value = line.split("=")
@@ -173,6 +175,7 @@ def check(args):
         click("1 Original")
         original = save("original")
         assert original["restore_opening_dialogue"] == "1"
+        assert original["buffer_use"] == "1"
         click("Restore missing opening dialogue")
         assert original["temporal_upscale"] == "0" and not sensitive(temporal)
         assert original["renderer"] == "opengl" and original["anisotropy"] == "1"
@@ -181,6 +184,7 @@ def check(args):
         click("2 Enhanced")
         enhanced = save("enhanced")
         assert enhanced["restore_opening_dialogue"] == "0"
+        assert enhanced["buffer_use"] == "1"
         assert enhanced["temporal_upscale"] == "0" and not sensitive(temporal)
         best = backends.get("vulkan", backends["opengl"])
         assert enhanced["renderer"] == best["name"] and enhanced["ray_tracing"] == "0"
@@ -193,6 +197,8 @@ def check(args):
         click("1 Original")
         click("0 Restore saved")
         assert save("restored-enhanced") == enhanced
+        click("Buffer short Use taps")
+        assert save("use-off") == dict(enhanced, buffer_use="0")
         rt = best["features"]["hardware_ray_tracing"]
         assert sensitive(buttons["3 Ray-Traced"]) == rt
         if rt:

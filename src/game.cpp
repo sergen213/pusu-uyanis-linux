@@ -531,7 +531,7 @@ void Game::load_level(std::string_view name,bool) {
     collision_.reset();level_.reset();meshes_.clear();objects_.clear();animations_.clear();keyframes_.clear();
     materials_.clear_runtime_masks(); // 0042f260 ->0040ea60 ends the old constructor epoch.
     player_=main_camera_=selected_camera_=0;next_entity_=1;bsp_path_.clear();
-    level_name_=level_name;pending_mouse_={};
+    level_name_=level_name;pending_mouse_={};pending_use_=false;
     next_tick_=0;scheduler_ready_=false;prerender_pending_=false;
     ++scene_generation_;scene_changed_=true;
     processing_=input_processing_=rendering_=true;use_only_=no_weapon_=false;
@@ -585,7 +585,7 @@ void Game::update_player(float seconds,const GameInput& input) {
     actors_.set_mouse_settings(settings_.mouse_sensitivity,interface_.invert_mouse());
     const bool blood=interface_.blood_enabled();
     for(auto& actor:actors_.actors()) if(!actor.retired) actor.blood_enabled=blood;
-    actors_.update(seconds,input,collision_.get());
+    actors_.update(seconds,input,collision_.get(),std::exchange(pending_use_,false));
     // Slot completion changes gameplay state. Select clips once per movement poll.
     if(controlled_player())actors_.advance_player_animation();
     dispatch_actor_events();
@@ -648,10 +648,15 @@ void Game::update(float seconds,const GameInput& supplied) {
             interface_.show_menu("ana_sayfa");
     }
     if(!menu_) clock_+=seconds;
+    else pending_use_=false;
     const auto now=static_cast<std::uint32_t>(static_cast<std::uint64_t>(clock_*1000));
     game_tick_=now;time_=static_cast<double>(now)*.001;
     if(!menu_&&level_) {
         pending_mouse_.x+=supplied.mouse_x;pending_mouse_.y+=supplied.mouse_y;
+        // A fresh checkpoint or a high draw rate can leave a down sample between polls.
+        if(!settings_.buffer_use || !processing_ || !(input_processing_ || use_only_) || !actors_.player())
+            pending_use_=false;
+        else pending_use_|=supplied.use;
         const auto live_camera=[&]{return !selected_camera_ && !camera_blocked_ && controlled_player();};
         const bool fixed_effects=controlled_player()!=nullptr;
         if(next_tick_==0) {next_tick_=now;scheduler_ready_=true;}

@@ -2534,7 +2534,8 @@ void ActorRuntime::move(ActorState& actor, float, CollisionWorld* collision) {
     }
 }
 
-void ActorRuntime::update(float seconds, const GameInput& input, CollisionWorld* collision) {
+void ActorRuntime::update(float seconds, const GameInput& input, CollisionWorld* collision, bool buffered_use) {
+    previous_input_->use |= buffered_use;
     // 00432ec0 consumes Game's synchronized integral clock. Physics advances
     // fixed1/30 below; seconds must never advance the shared clock a second time.
     if (auto* selected = player()) update_player(*selected, seconds, input, collision);

@@ -204,7 +204,7 @@ public:
     const ActorState* player() const noexcept { return find(player_entity_); }
     std::deque<ActorState>& actors() noexcept { return actors_; }
     const std::deque<ActorState>& actors() const noexcept { return actors_; }
-    void update(float seconds, const GameInput& input, CollisionWorld* collision);
+    void update(float seconds, const GameInput& input, CollisionWorld* collision, bool buffered_use);
     void set_cinematic(bool active) noexcept { cinematic_ = active; }
     // Game owns the original integral clock, separate from fixed1/30 physics.
     void synchronize_clock_tick(std::uint32_t absolute_tick) noexcept { time_ = absolute_tick; }

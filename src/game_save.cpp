@@ -2373,6 +2373,7 @@ void Game::swap_saved_state(Game& other) noexcept {
     ++player_effect_serial_; // Reset live GPU history identity; never restore a stale saved serial.
     swap(camera_blocked_,other.camera_blocked_);swap(camera_transition_tick_,other.camera_transition_tick_);
     pending_mouse_={}; // Native device deltas do not survive a checkpoint restore.
+    pending_use_=false;
     scene_changed_=true;++scene_generation_;
 }
 

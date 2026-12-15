@@ -328,6 +328,36 @@ void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
     const auto before_card=temporary/"before-card.psv";
     game.save(before_card);
     game.host_set_position(game.player_,switch_center);
+    game.save_checkpoint("_switch");
+    assert(!game.settings_.buffer_use);
+    game.load_checkpoint(Game::checkpoint_path("_switch"));
+    GameInput tap{};
+    tap.use=true;
+    game.update(.05f,tap);
+    game.update(.05f,{});
+    assert(game.controlled_player() && !game.host_svar_value("kapiyi_denedi"));
+    game.settings_.buffer_use=true;
+    for(float dt:{.05f,1.f/240}) {
+        game.load_checkpoint(Game::checkpoint_path("_switch"));
+        GameInput press{};
+        press.use=true;
+        game.update(dt,press);
+        assert(game.controlled_player() && !game.host_svar_value("kapiyi_denedi"));
+        game.update(dt,{});
+        std::cout<<"Checkpoint Use "<<dt<<" cinematic "<<game.cinematic_<<std::endl;
+        if(!game.cinematic_ || game.input_processing_)
+            throw std::runtime_error("First Use release after checkpoint was lost");
+        wait_for("giris_reddedildi");
+    }
+    game.load_checkpoint(Game::checkpoint_path("_switch"));
+    game.update(1.f/240,tap);
+    game.load_checkpoint(Game::checkpoint_path("_switch"));
+    game.update(1.f/240,{});
+    game.update(.05f,{});
+    assert(game.controlled_player() && !game.host_svar_value("kapiyi_denedi"));
+    game.settings_.buffer_use=false;
+    game.load(before_card);
+    game.host_set_position(game.player_,switch_center);
     use_door();
     wait_for("giris_reddedildi");
     assert(game.host_svar_value("kapiyi_denedi")==1 && !game.host_svar_value("tunel_kapisi_acidi"));

@@ -84,6 +84,7 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "display_index") s.display_index = number<int>(value, key);
     else if (key == "refresh_hz") s.refresh_hz = number<int>(value, key);
     else if (key == "gamepad") s.gamepad = boolean();
+    else if (key == "buffer_use") s.buffer_use = boolean();
     else if (key == "fullscreen") s.fullscreen = boolean();
     else if (key == "vsync") s.vsync = boolean();
     else if (key == "reference_fov") s.reference_fov = number<float>(value, key);
@@ -229,6 +230,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("width", settings.width); field("height", settings.height);
     field("display_index", settings.display_index); field("refresh_hz", settings.refresh_hz);
     field("gamepad", settings.gamepad);
+    field("buffer_use", settings.buffer_use);
     field("fullscreen", settings.fullscreen); field("vsync", settings.vsync);
     field("reference_fov", settings.reference_fov); field("mouse_sensitivity", settings.mouse_sensitivity);
     field("msaa", settings.msaa); field("anisotropy", settings.anisotropy);

@@ -194,7 +194,7 @@ struct Launcher {
     std::mutex update_mutex;
     double update_fraction{};
     std::string update_message;
-    GtkWidget *window{}, *grid{}, *status{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{};
+    GtkWidget *window{}, *grid{}, *status{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
     std::vector<pusu::DisplayInfo> displays;
     std::vector<pusu::DisplayMode> exclusive;
     GtkWidget *fsr_upscale{}, *fsr_frame_generation{};
@@ -295,6 +295,7 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.fullscreen = mode != 0;
     settings.refresh_hz = mode >= 2 ? ui.exclusive.at(mode - 2).refresh_hz : 0;
     settings.gamepad = checked(ui.gamepad);
+    settings.buffer_use = checked(ui.buffer_use);
     settings.vsync = checked(ui.vsync);
     settings.reference_fov = static_cast<float>(value(ui.fov));
     settings.mouse_sensitivity = static_cast<float>(value(ui.sensitivity));
@@ -818,6 +819,9 @@ int graphical_launcher(Launcher& ui) {
     display_modes(ui, true);
     gtk_grid_insert_row(GTK_GRID(ui.grid), 8);
     ui.gamepad = toggle(ui, 8, "_Gamepad:", ui.settings.gamepad, "Enable the first mapped controller during gameplay.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 9);
+    ui.buffer_use = toggle(ui, 9, "Buffer short Use taps", ui.settings.buffer_use,
+        "Remember Use presses between movement updates. The action still occurs on release.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 0);
     auto* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     attach(ui, 0, "Graphics presets", presets, "Apply a starting point, adjust individual controls, then Save or Play.");

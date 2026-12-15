@@ -11,6 +11,7 @@ struct Settings {
     bool fullscreen{}, vsync{true};
     int display_index{-1}, refresh_hz{};
     bool gamepad{true};
+    bool buffer_use{};
     // Horizontal FOV at 4:3; preserve its vertical FOV as the viewport widens.
     float reference_fov{90.0f};
     // Original -100..100 slider; the controller applies its piecewise mapping.

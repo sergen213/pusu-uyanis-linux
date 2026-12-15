@@ -257,6 +257,7 @@ private:
     TriggerState triggers_;
     std::uint32_t next_entity_{1};
     Vec2 pending_mouse_{};
+    bool pending_use_{};
     std::uint64_t scene_generation_{};
     std::uint64_t next_event_serial_{},next_lighting_id_{},effects_resource_revision_{};
     std::uint64_t materials_resource_revision_{};
