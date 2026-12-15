@@ -406,6 +406,15 @@ void combat_state(ActorState& actor, int state, double time) {
     actor.combat_state = state;
     actor.combat_time = time;
 }
+void finish_reload_if_due(ActorState& actor, std::uint32_t tick) {
+    const auto elapsed = static_cast<std::uint32_t>(tick - static_cast<std::uint32_t>(actor.combat_time));
+    if (weapon_descriptor(active_weapon(actor)).reload_ms < static_cast<float>(elapsed)) {
+        magazine_transfer(actor, active_weapon(actor), 1000, true);
+        const bool aiming = actor.previous_combat_state == 3;
+        combat_state(actor, aiming ? 3 : 0, tick);
+        if (aiming) actor.shoot_flag = 0;
+    }
+}
 }
 
 WeaponKind ActorRuntime::weapon_kind(std::string_view name) {
@@ -910,13 +919,7 @@ void ActorRuntime::dispatch_animation(ActorState& actor, std::uint32_t tick) {
             }
         }
     } else if (actor.combat_state == 2) {
-        const auto elapsed = static_cast<std::uint32_t>(tick - static_cast<std::uint32_t>(actor.combat_time));
-        if (descriptor.reload_ms < static_cast<float>(elapsed)) {
-            magazine_transfer(actor, active_weapon(actor), 1000, true);
-            const bool aiming = actor.previous_combat_state == 3;
-            combat_state(actor, aiming ? 3 : 0, tick);
-            if (aiming) actor.shoot_flag = 0;
-        }
+        finish_reload_if_due(actor, tick);
     } else if (actor.combat_state == 3 && actor.shoot_flag == 0 &&
                tick - static_cast<std::uint32_t>(actor.combat_time) > 2000) {
         combat_state(actor, 0, tick);
@@ -2441,7 +2444,12 @@ void ActorRuntime::prepare_render(std::uint32_t render_tick, std::uint32_t inter
                 if (combat_.frame_changed) combat_.frame_changed(actor.entity, true);
             }
         }
-        if (!player_controlled || actor.entity != player_entity_) dispatch_animation(actor, render_tick);
+        if (!player_controlled || actor.entity != player_entity_) {
+            dispatch_animation(actor, render_tick);
+        } else if (actor.combat_state == 2) {
+            // The deadline can fall between polls. Keep clip selection on the movement clock.
+            finish_reload_if_due(actor, render_tick);
+        }
     }
 }
 
