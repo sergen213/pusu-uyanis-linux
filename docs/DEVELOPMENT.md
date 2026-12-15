@@ -89,6 +89,23 @@ Explicit custom optional-attribution grants retain their original author credits
 
 An explicitly evidence-backed Artistic-1.0 section 4(a) Standard Version election can use `delivery: "standard-version"` with actual source archives and hash-bound `source.availability_notice` recipient acquisition directions. This does not assert downstream corresponding-source identity or impose GNU whole-work build requirements; absent directions/source and invalid claimed evidence still fail.
 
+### Verify a fresh AppImage installation
+
+Use a trusted local image, an absolute path to the disc image and a fresh directory with room for two imports. Set `IMAGE` and `DISC` to the absolute paths. Run from the repository root.
+
+```sh
+set -eu
+trial=$(mktemp -d)
+(cd "$trial" && "$IMAGE" --appimage-extract)
+export APPIMAGE_EXTRACT_AND_RUN=1
+"$IMAGE" --extract-only "$DISC" --destination "$trial/reference"
+"$IMAGE" --install --cue "$DISC" --destination "$trial/installed" \
+    --applications-dir "$trial/applications" --desktop-dir "$trial/desktop"
+python3 packaging/check_installed.py "$trial/squashfs-root" "$trial/reference" "$trial/installed"
+```
+
+The checker hashes the two imports and verifies both ownership manifests. It compares every installed runtime file with the extracted image, excluding the installer itself. It rejects missing or extra files, symlinks and a stale activity marker. Run it before adding user files. It reports the image's distribution policy. A matching installation does not establish release eligibility.
+
 ### Audio regression with imported data
 
 On Linux with GCC or Clang and testing enabled, run the following from the repository root.

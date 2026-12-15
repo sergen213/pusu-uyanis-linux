@@ -59,6 +59,7 @@
 !/packaging/check_noble_closure.py
 !/packaging/license_bundle.py
 !/packaging/check_packaging.py
+!/packaging/check_installed.py
 !/packaging/pusu.desktop
 !/packaging/public-provenance.json
 !/packaging/licenses/

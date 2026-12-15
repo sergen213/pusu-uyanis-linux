@@ -46,6 +46,12 @@ The trade-off is load time proportional to the saved position. Preparing a strea
 
 Checkpoint loading used to decode the same stream twice. The mixer now takes ownership of the stream prepared during validation. An independent test observed one decoder open for a valid save and an exact match at the saved cursor. A checkpoint with a valid checksum and an out-of-range music position failed before the scene changed. The current music kept playing.
 
+### Private AppImage verification
+
+A local test image of `2af3eee` installed from the original ISO. The [installation check](DEVELOPMENT.md#verify-a-fresh-appimage-installation) matched 9,488 imported files and 530 runtime files. Independent testing of the installed GTK launcher covered presets, restoration of saved settings and FSR recovery. The installed game passed the opening replay on OpenGL and Vulkan with ray queries, FSR and frame generation. Both runs restored the checkpoint with zero position error.
+
+**Public release remains blocked.** The strict build reported 58 findings, including 21 input hash mismatches. The historical project entry also targets an older source revision and license text. A separate private build used the current project notice. The historical manifest and its source companions do not cover these new binaries.
+
 ## Open findings
 
 - The first hallway stop depends on the saved phase of door 04. Swapping only its 1005 and 1021 ms phases exchanged the two measured stopping distances, 72.172729 and 72.377563 game units. This identifies the native cause. Retail timing still needs a matching trace.

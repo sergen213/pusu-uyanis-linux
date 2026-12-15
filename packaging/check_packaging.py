@@ -8,6 +8,36 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from build_appimage import build_source_companions, digest, has_activity_marker, host_library, publish_outputs, validate_name
 from license_bundle import bundle_licenses
+from check_installed import owned_inventory, compare
+
+
+def check_ownership():
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        payload = root / "game data"
+        payload.write_bytes(b"original")
+        manifest = root / ".pusu-native-owned"
+        header = "PUSU-NATIVE-INSTALL-1\n"
+        entry = f"{digest(payload)}\tgame data\n"
+        manifest.write_text(header + entry)
+        original = owned_inventory(root)
+        for problem in ("duplicate", "changed", "rehashed", "symlink"):
+            if problem == "duplicate":
+                manifest.write_text(header + entry + entry)
+            elif problem == "changed":
+                manifest.write_text(header + entry)
+                payload.write_bytes(b"altered")
+            elif problem == "rehashed":
+                manifest.write_text(header + f"{digest(payload)}\tgame data\n")
+            else:
+                (root / "unexpected link").symlink_to(payload)
+            try:
+                actual = owned_inventory(root)
+                if problem == "rehashed":
+                    compare("Separate import", original, actual)
+            except ValueError:
+                continue
+            raise AssertionError(f"Accepted {problem} content")
 
 
 def check_source_companions():
@@ -193,6 +223,7 @@ def main():
         else:
             raise AssertionError(f"Unsafe ELF dependency accepted: {name!r}")
     check_source_companions()
+    check_ownership()
 
 
 if __name__ == "__main__":
