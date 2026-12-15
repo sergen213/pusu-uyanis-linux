@@ -204,8 +204,16 @@ void VulkanRenderer::State::upload_image(ImageResource& resource,std::span<const
     transition_image(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);vkCmdCopyBufferToImage(cmd,staging.buffer,image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,std::uint32_t(regions.size()),regions.data());transition_image(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);finish_commands(cmd,true);
 }
 std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool picmip,bool compression,bool font) {
-    bool white=name.empty()||RenderNameEqual{}(name,"$whiteimage")||RenderNameEqual{}(name,"whiteimage"),yellow=RenderNameEqual{}(name,"yellowimage");std::string key(white?"$whiteimage":name);key+=font?"|font":picmip?"|scaled":"|full";key+=compression?"|compressed":"|raw";
+    const bool white=name.empty()||RenderNameEqual{}(name,"$whiteimage")||RenderNameEqual{}(name,"whiteimage");
+    const bool yellow=RenderNameEqual{}(name,"yellowimage");
+    // Like OpenGL, keep the built-in colors independent of the requesting material.
+    if(white||yellow)picmip=compression=false;
+    std::string key;
+    if(font)key=std::string(name)+"|font";
+    else if(white||yellow)key=white?"$whiteimage":"yellowimage";
+    else key=material_image_key(name,original,picmip,compression);
     if(auto found=image_names.find(key);found!=image_names.end())return found->second;if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
+    assert(font||(!white&&!yellow)||images.size()==(yellow?1u:0u));
     ImageResource r;r.name=std::string(name);r.kind=MaterialTextureKind::image;r.picmip=picmip;r.compression=compression;r.font=font;r.mipmaps=!white&&!font;std::vector<std::uint8_t> data;VkExtent2D size{};
     if(white||yellow){size=yellow?VkExtent2D{4,4}:VkExtent2D{1,1};data.resize(std::size_t(size.width)*size.height*4);for(std::size_t k=0;k<data.size();k+=4){data[k]=255;data[k+1]=yellow?240:255;data[k+2]=yellow?150:255;data[k+3]=255;}r.mipmaps=yellow;}
     else {auto surface=reduce_image(image_surface(assets,name),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}

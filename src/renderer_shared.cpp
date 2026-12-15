@@ -137,8 +137,18 @@ Vec3 normalized_color(const std::uint8_t* rgb,float gain) {
 Vertex from_world(const WorldVertex& v) {
     auto color=original_world_color(v.color);return {v.position,v.texcoord,v.lightmap_texcoord,v.normal,{color[0]/255.0f,color[1]/255.0f,color[2]/255.0f,1}};
 }
+static std::string image_stem(std::string_view name) {
+    return std::string(name.substr(0,name.find('.')));
+}
+std::string material_image_key(std::string_view name,const OriginalGraphicsOptions& options,bool picmip,bool compression) {
+    // Both backends resolve the same stem in TGA, then JPG order.
+    auto key=image_stem(name);
+    key+=picmip && options.texture_divisor>1?"|scaled":"|full";
+    key+=compression && options.texture_compression?"|compressed":"|raw";
+    return key;
+}
 SurfacePtr image_surface(AssetStore& assets,std::string_view name,int diagnostic_size,DecodedLayout* layout) {
-    std::string stem(name);if(auto dot=stem.find('.');dot!=std::string::npos)stem.resize(dot);
+    const auto stem=image_stem(name);
     std::string selected;
     for(std::string_view suffix:{".tga",".jpg"}){std::string candidate=stem+std::string(suffix);if(assets.contains(candidate)){selected=std::move(candidate);break;}}
     SurfacePtr loaded(nullptr,SDL_FreeSurface);
@@ -346,6 +356,16 @@ std::array<std::array<int,4>,4> interface_margin_bands(int width,int height,Inte
 }
 #ifdef PUSU_RENDERER_MATH_CHECK
 void renderer_math_check() {
+    OriginalGraphicsOptions options;
+    const auto cardboard=material_image_key("textures/3te_objects/cardboard_03.JPG",options,true,true);
+    if(!RenderNameEqual{}(cardboard,material_image_key(R"(textures\3te_objects\cardboard_03.tga)",options,false,true)) ||
+       cardboard==material_image_key("textures/3te_objects/cardboard_03",options,true,false))
+        throw std::runtime_error("Texture aliases must share only identical upload formats");
+    options.texture_divisor=2;
+    options.texture_compression=false;
+    if(material_image_key("wall",options,true,true)!=material_image_key("wall.tga",options,true,false) ||
+       material_image_key("wall",options,true,true)==material_image_key("wall",options,false,true))
+        throw std::runtime_error("Texture cache ignored effective scaling or compression");
     RenderCamera camera;auto frustum=model_frustum(camera,90.0L*std::bit_cast<float>(std::uint32_t{0x3c0efa35}),0.75f);
     auto bound=cache_bounds({{-1,-1,-11},{1,1,-9}});if(!frustum.visible(bound,render_identity))throw std::runtime_error("Original model frustum interior invariant failed");
     auto outside=render_identity;outside[12]=10000;if(frustum.visible(bound,outside))throw std::runtime_error("Original model frustum exterior invariant failed");

@@ -56,6 +56,7 @@ std::array<std::array<int,4>,4> interface_margin_bands(int width,int height,Inte
 RenderVertex from_world(const WorldVertex&);
 using SurfacePtr=std::unique_ptr<SDL_Surface,decltype(&SDL_FreeSurface)>;
 struct DecodedLayout { int components{3};bool bgr{}; };
+std::string material_image_key(std::string_view name,const OriginalGraphicsOptions&,bool picmip,bool compression);
 SurfacePtr image_surface(AssetStore&,std::string_view name,int diagnostic_size=4,DecodedLayout* layout=nullptr);
 SurfacePtr reduce_image(SurfacePtr,int divisor);
 SurfacePtr combined_image(AssetStore&,const MaterialTexture&);

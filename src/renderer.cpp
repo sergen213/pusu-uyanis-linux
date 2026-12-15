@@ -236,7 +236,7 @@ struct Renderer::State {
     GLuint texture(std::string_view name,bool picmip=true,bool compression=true) {
         if(name.empty()||NameEqual{}(name,"$whiteimage")||NameEqual{}(name,"whiteimage"))return white;
         if(NameEqual{}(name,"yellowimage"))return yellow;
-        std::string key(name);key+=picmip?"|scaled":"|full";key+=compression?"|compressed":"|raw";
+        auto key=material_image_key(name,original,picmip,compression);
         if(auto it=textures.find(key);it!=textures.end())return it->second;
         auto image=reduce_image(image_surface(assets,name),picmip?original.texture_divisor:1);
         GLuint id;glGenTextures(1,&id);glBindTexture(GL_TEXTURE_2D,id);glPixelStorei(GL_UNPACK_ALIGNMENT,1);glPixelStorei(GL_UNPACK_ROW_LENGTH,image->pitch/4);
