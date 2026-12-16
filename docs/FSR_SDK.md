@@ -25,7 +25,7 @@ All 107 AMD source files under [third_party/fidelityfx](../third_party/fidelityf
 (cd third_party/fidelityfx && awk '{print $2 "  " $3}' SOURCE.txt | sha256sum -c -)
 ```
 
-The Linux [wrapper](../src/fsr_vk.cpp), [compatibility header](../third_party/fidelityfx/linux.hpp) and [compiler driver](../tools/fsr_shaders.py) are project code. IKV's `src/fsr_vk.cpp` and `include/ikv/fsr_vk.hpp` and the Toyota build were studied read-only. Their 3.1.4 integration informed the choice of interface, HUD-free interpolation, separate presentation and build-time shader generation. Their restricted sources and generated artifacts were excluded. The implementation uses AMD's 3.1.6 component APIs directly.
+The Linux [wrapper](../src/fsr_vk.cpp), [compatibility header](../third_party/fidelityfx/linux.hpp) and [compiler driver](../tools/fsr_shaders.py) are project code. The implementation uses AMD's 3.1.6 component APIs directly.
 
 ### Changes to AMD source
 

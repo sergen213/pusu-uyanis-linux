@@ -254,12 +254,13 @@ vec4 pusu_encode_receiver(vec4 guide,vec3 diffuse) {
     guide.xzw+=65536.0*round(sqrt(clamp(diffuse/guideRange,0.0,1.0))*255.0);
     return guide;
 }
-bool pusu_guide_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 codes) {
+bool pusu_ao_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 diffuse) {
     if(any(lessThan(pixel,ivec2(0)))||any(greaterThanEqual(pixel,size)))return false;
     guide=texelFetch(images[frame.ao.x],pixel,0);
-    codes=vec3(0);
+    diffuse=vec3(0);
     if(frame.ao.w!=0u) {
-        codes=floor(guide.xzw/65536.0);
+        vec3 rgb=floor(guide.xzw/65536.0)/255.0;
+        diffuse=rgb*rgb*guideRange;
         guide.xzw=mod(guide.xzw,65536.0);
 #ifdef PUSU_PHYSICAL
         // Use the same fractional precision at every age through 24.
@@ -272,13 +273,6 @@ bool pusu_guide_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guid
     return guide.w==float(instances[draw.instance].metadata.x+1u)&&
            abs(abs(guide.y)-depth)<=clamp(depth*0.003,0.03,1.0)&&
            dot(normal,pusu_ao_unpack(guide.z))>0.985;
-}
-bool pusu_ao_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 diffuse) {
-    vec3 codes;
-    if(!pusu_guide_tap(pixel,size,normal,depth,guide,codes))return false;
-    vec3 rgb=codes/255.0;
-    diffuse=rgb*rgb*guideRange;
-    return true;
 }
 vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     vec3 normal=pusu_ray_unit(face);
@@ -294,21 +288,16 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
         receiverSamples=max(1,int(frame.transport.z)/2);
 #endif
     float current=pusu_ray_ambient_visibility(position,face,diffuse);
-#ifdef PUSU_PHYSICAL
-    if((instances[draw.instance].metadata.w&16u)!=0u)
-        return pusu_encode_receiver(vec4(1.0+0.5*current,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
-            float(instances[draw.instance].metadata.x+1u)),diffuse);
-#endif
     vec4 result=vec4(1.0+0.5*current,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
                      float(instances[draw.instance].metadata.x+1u));
     if(frame.ao.y==0u)return pusu_encode_receiver(result,diffuse);
 #ifdef PUSU_PHYSICAL
+    if((instances[draw.instance].metadata.w&16u)!=0u)return pusu_encode_receiver(result,diffuse);
     if(!referenceMode()) {
-        // One validated texel is sufficient for the one-code history limit.
-        // Keep it in packed space: no bilinear mixing across surfaces and
-        // no second encode/decode cycle on the motion path.
+        // Only confidence and disocclusion need the previous receiver.
+        // Displayed AO and GI use the current spatial estimate in every view.
         vec4 packed=pusu_encode_receiver(result,diffuse);
-        if(frame.ao.w==0u)packed.x=round(packed.x*524288.0)/524288.0;
+        if(frame.transport.y!=16u&&frame.transport.y!=18u)return packed;
         ivec2 size=textureSize(images[frame.ao.x],0);
         ivec2 pixel=ivec2(gl_FragCoord.xy);
         float depth=result.y;
@@ -321,22 +310,13 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
             pixel=ivec2(uv*vec2(size));
             depth=clip.w;
         }
-        vec4 old;vec3 prior;
-        if(!pusu_guide_tap(pixel,size,normal,depth,old,prior)||old.y<=0.0)return packed;
+        vec4 old;vec3 unused;
+        if(!pusu_ao_tap(pixel,size,normal,depth,old,unused)||old.y<=0.0)return packed;
         float previous=fract(old.x)*2.0;
         float delta=abs(current-previous);
         if(delta>0.15)return packed;
         float age=min(floor(old.x),delta>0.075?3.0:23.0);
-        if(frame.ao.w==0u) {
-            packed.x=age+1.0+0.5*clamp(previous,current-0.0005,current+0.0005);
-        } else {
-            // Interval projection is idempotent on a repeated observation.
-            vec3 fresh=floor(packed.xzw/65536.0);
-            packed.xzw+=65536.0*clamp(prior-fresh,vec3(-1),vec3(1));
-            float visibility=mod(packed.x,2048.0);
-            float oldVisibility=round((previous-0.70)*(2047.0/0.30));
-            packed.x+=age*2048.0+clamp(oldVisibility-visibility,-3.0,3.0);
-        }
+        packed.x+=age*(frame.ao.w==0u?1.0:2048.0);
         return packed;
     }
 #endif

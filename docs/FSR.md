@@ -36,7 +36,7 @@ build-fsr/bin/pusu-launcher --data "$ASSET_ROOT"
 
 CMake detects DXC on first configuration. Set `-DPUSU_FSR3=OFF` for the build without AMD effects. No runtime shader compiler is required. The launcher queries both capabilities from the game. Invalid profiles produce an error and can be corrected in the launcher.
 
-The [AMD source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX) provides the upscaler, optical flow and frame interpolation. See [SDK provenance](FSR_SDK.md), the [license](../third_party/fidelityfx/LICENSE.txt) and [file hashes](../third_party/fidelityfx/SOURCE.txt). The sibling ports with FSR used 3.1.4. Pusu uses 3.1.6 sources and adapts the IKV approach to pacing and HUD-free interpolation to Pusu's own render targets and swapchain.
+The [AMD source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX) provides the upscaler, optical flow and frame interpolation. See [SDK provenance](FSR_SDK.md), the [license](../third_party/fidelityfx/LICENSE.txt) and [file hashes](../third_party/fidelityfx/SOURCE.txt). Pusu handles pacing and HUD-free interpolation with its own render targets and swapchain.
 
 ## Frame pipeline
 

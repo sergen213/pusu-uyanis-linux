@@ -1,19 +1,19 @@
 # Lighting validation
 
-Run from the source root on a private Vulkan display with an imported game, a Ninja build, the Khronos validation layer, Pillow and NumPy. Use fresh output directories. These opt-in probes compile temporary drivers against the game build, not a separate rendering model.
+Run from the source root on a private Vulkan display with a Ninja build, the Khronos validation layer, Pillow and NumPy. Set `ASSET_ROOT` to your imported game directory and use fresh output directories. These opt-in probes compile temporary drivers against the game build, not a separate rendering model.
 
 ```sh
-python3 checks/lighting_lab.py --build build-fsr --data .work/native-import --out /tmp/pusu-lab
-python3 checks/lighting_replay.py --build build-fsr --data .work/native-import --out /tmp/pusu-walk
-python3 checks/ray_areas.py build-fsr .work/native-import /tmp/pusu-panels --physical
-python3 checks/lighting_reference.py --build build-fsr --data .work/native-import --out /tmp/pusu-street --chapter 2 --samples 32
+python3 checks/lighting_lab.py --build build-fsr --data "$ASSET_ROOT" --out /tmp/pusu-lab
+python3 checks/lighting_replay.py --build build-fsr --data "$ASSET_ROOT" --out /tmp/pusu-walk
+python3 checks/ray_areas.py build-fsr "$ASSET_ROOT" /tmp/pusu-panels --physical
+python3 checks/lighting_reference.py --build build-fsr --data "$ASSET_ROOT" --out /tmp/pusu-street --chapter 2 --samples 32
 ```
 
 ## Controlled measurements
 
 RX 7900 XTX, RADV. All 17 checks passed at 640×480 on the final build both normally and with GPU-assisted validation confirmed in `finalGpuav/game.log`. Instrumentation adds cost; never use that run for timings. Measurements are decoded scene values unless marked otherwise.
 
-Local evidence (not bundled with the source): `.work/lighting.QShj2j/walk.webp` shows original, legacy RT and physical RT. `.work/lighting.QShj2j/rooms.webp` shows the five chapter comparisons. The `finalLab` and `finalGpuav` subdirectories contain the controlled captures and reports.
+Each check writes its captures and report to the requested output directory. For matched views, compare `original.png`, `legacy.png` and `physical.png` from the gameplay replay.
 
 - Doubling point distance gave 0.47353 → 0.11954 (3.96:1). Baked 0.05127 plus direct 0.47353 yielded 0.52638. This checks one contribution, not identification of every baked source. Moving the light left 0.08106 at the old site and 0.47353 at the new one.
 - Moving the occluder reversed the dark side (0 blocked, 0.06690 clear). Cutout and shadow bypass restored 0.06690. Penumbra grew from 6.5 to 19 pixels; repeated stationary shadow changed zero codes. Scattering with the source visible measured 0.05097 versus zero blocked.
@@ -29,7 +29,7 @@ Confidence and disocclusion views changed 214602 pixels each on warmup; variance
 
 ## Fixed-view regression after stabilization
 
-At the same chapter 2 pose, changes previously peaked at 51 codes. With a deterministic per-pixel guide, four pixels still changed by one code when history crossed age 8 or 16. Packing visibility independently of age removed those changes. `checks/lighting_replay.py` requires zero differing pixels over seven settled pairs with four requested samples and two additional comparisons each at one and two samples. All eleven matched exactly (`.work/lighting.EEdic3/walk/report.json`). These tests use native 640×480, fixed exposure and no FSR. They exercise the tiers' ray budgets, not their output scaling.
+At the same chapter 2 pose, changes previously peaked at 51 codes. With a deterministic per-pixel guide, four pixels still changed by one code when history crossed age 8 or 16. Packing visibility independently of age removed those changes. `checks/lighting_replay.py` requires zero differing pixels over seven settled pairs with four requested samples and two additional comparisons each at one and two samples. All eleven matched exactly. These tests use native 640×480, fixed exposure and no FSR. They exercise the tiers' ray budgets, not their output scaling.
 
 Comparing `stable` to `walk` in the same run, moving opaque face rejection into traversal preserved all pixels in the original, legacy, unfiltered physical, direct, visibility, AO, indirect and specular captures. Filtered results intentionally differ because spatial support changed. A stationary pattern can retain fine grain. Matching fixed-camera frames does not rule out noise on moving edges, FSR jitter or generated frames.
 

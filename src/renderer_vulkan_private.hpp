@@ -170,7 +170,9 @@ struct ImageResource {
 };
 struct Coverage {
     enum class Kind : std::uint32_t { excluded,opaque,cutout,stack };
-    Kind kind{Kind::excluded};std::vector<std::uint32_t> pass_ordinals;
+    Kind kind{Kind::excluded};
+    bool unconditional_depth{};
+    std::vector<std::uint32_t> pass_ordinals;
     MaterialCull cull{MaterialCull::back};std::string exclusion;
 };
 struct PipelineKey {

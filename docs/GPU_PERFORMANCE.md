@@ -2,6 +2,18 @@
 
 For 3840×2160 output on RX 7900 XTX (RADV NAVI31, driver 109064194), use `lighting_preset=performance`. Leave `rt_max_height=0`: capping at 720p now gains less than one FPS on the street at a noticeable cost in detail. Neither setting is native 4K shading. No measured physical configuration reached 120, 144 or 240 native FPS (8.33, 6.94 or 4.17 ms).
 
+## Performance preset: repeatability check
+
+Three serial runs per configuration on the same chapter 2 street, with no concurrent container build or other benchmark. Each run used 3840×2160 output, 1920×1080 internal, eight warmup frames and 32 measured frames, no sun, FSR or generated frames. Each timing column is the median of three run means in ms. The gap is `frame_ms − gpu_main_ms` per run, not a CPU timer: recording, queueing and presentation can overlap GPU execution.
+
+|Configuration|Average FPS by run|Frame|GPU|Gap|Guide|
+|---|---|---:|---:|---:|---:|
+|0.1.8 release|72.07, 72.61, 72.66|13.772|12.147|1.632|4.864|
+|Classify surviving depth writers while packing passes|71.54, 70.94, 72.93|13.978|12.160|1.818|4.875|
+|Also skip physical guide history outside diagnostics|72.18, 72.63, 72.81|13.769|11.915|1.867|4.677|
+
+The earlier 72.84 FPS run had a 1.283 ms gap; the single 71.26 FPS release run had a 1.813 ms gap. The release repeats do not show a consistent 2% FPS loss. Removing the separate writer scan did not shrink the gap. Skipping the previous receiver in normal physical shading saved about 0.2 ms of guide work without a clear throughput change. The temporal upscaler still uses depth and surface ID. These runs do not isolate CPU cost or display latency.
+
 ## 0.1.8: motion-to-rest filtering
 
 Chapter 2 street, 3840×2160 output, eight warmup frames and 32 measured frames per run, no generated frames or FSR. The 1% low represents the slowest sample. Compare with the previous filter below, not with a different game version.
@@ -16,7 +28,7 @@ With the sun enabled, Performance measured 63.30 / 57.67 FPS versus 61.19 / 55.4
 
 ## Earlier guide stabilization and hardware face rejection
 
-Same walk and feature settings as below. Local evidence: `.work/lighting.EEdic3/{perf,balanced,quality,low}`. All times in milliseconds; GPU stages are means.
+Same walk and feature settings as below. All times in milliseconds; GPU stages are means.
 
 |Preset|Internal|FPS avg / 1% low|Frame p50 / p95 / p99|GPU|AS / guide / world / post|Peak MiB|
 |---|---|---:|---:|---:|---:|---:|
@@ -65,9 +77,11 @@ Opaque early depth avoids shading hidden fragments; alpha coverage still needs i
 
 ## Reproduction
 
+Set `ASSET_ROOT` to your imported game directory. Use a fresh `--out` directory for each run and point the analyzer at its report.
+
 ```sh
-python3 checks/lighting_replay.py --build build-fsr --data .work/native-import --out /tmp/pusu-timing --bench --preset performance --width 3840 --height 2160
+python3 checks/lighting_replay.py --build build-fsr --data "$ASSET_ROOT" --out /tmp/pusu-timing --bench --preset performance --width 3840 --height 2160
 python3 tools/lighting_stats.py "$(jq -r .gpu_csv /tmp/pusu-timing/report.json)" --replay
 ```
 
-Use `--max-height 720` or `--fsr ultra_performance`, not both. Add `--sun` for directional light. For ordinary play set `PUSU_GPU_CSV` to a writable CSV path and omit `--replay` in the analyzer. Local evidence under `.work/lighting.QShj2j`: `perf0`, `p`, `finalP`, `final720`, `b`, `q`, `fsr`, `fast`, `cap540`, `capSun`, `cap360`.
+Use `--max-height 720` or `--fsr ultra_performance`, not both. Add `--sun` for directional light. For ordinary play set `PUSU_GPU_CSV` to a writable CSV path and omit `--replay` in the analyzer.

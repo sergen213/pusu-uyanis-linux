@@ -74,9 +74,26 @@ template<class S> void publish_geometry(S& s,DrawGeometry& g) {
 template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) {
     auto instance_id=std::uint32_t(s.prepared_instances.size());auto& g=s.geometry.at(i.geometry);auto& m=s.pass_materials.at(i.material);g.material=i.material;g.instance=instance_id;g.sky=m.sky!=MaterialSky::none;g.overlay=m.polygon_offset!=0;g.camera_dependent=std::any_of(m.deforms.begin(),m.deforms.end(),[](auto& d){return d.kind!=MaterialDeformKind::wave;});
     i.first_pass=std::uint32_t(s.gpu_passes.size());bool base=false,lit=false;
+    const auto& classified=s.material_coverage.at(i.material);
+    Coverage policy;
+    policy.cull=classified.cull;
+    if(!i.interface&&!i.particle&&!g.sky&&!g.overlay&&!g.camera_dependent)
+        policy.kind=classified.kind;
+    GpuCoverage gc;
+    gc.passes={std::uint32_t(s.coverage_passes.size()),0,unsigned(m.cull),unsigned(policy.kind)};
+    auto writer=classified.pass_ordinals.begin();
     for(std::size_t ordinal=0;ordinal<m.passes.size();++ordinal) {
         auto& p=m.passes[ordinal];bool cube=p.source_mode==MaterialSourceMode::cube;
+        // Classification is in original order; a suppressed cube still
+        // consumes its ordinal but never establishes depth or takes a GPU slot.
+        const bool writes=writer!=classified.pass_ordinals.end()&&*writer==ordinal;
+        if(writes)++writer;
         if(cube&&(!s.original.reflections||s.capture_mode==CaptureMode::cube))continue;
+        if(writes&&policy.kind!=Coverage::Kind::excluded) {
+            s.coverage_passes.push_back(std::uint32_t(s.gpu_passes.size()));
+            ++gc.passes[1];
+            policy.unconditional_depth|=!p.alpha_test&&p.depth_function==MaterialDepthFunc::lequal;
+        }
         GpuPass out;out.tc_matrix=texture_matrix(p,s.seconds,i.interface?render_identity:s.camera.view);
         for(unsigned c=0;c<4;++c)out.constant_color[c]=p.color[c]/255.0f;
         unsigned rgb=i.material==0?3:0;if(p.rgb_gen==MaterialRgbGen::vertex||(p.rgb_gen==MaterialRgbGen::lighting_diffuse&&grid))rgb=1;
@@ -114,11 +131,8 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
         s.gpu_passes.push_back(out);
     }
     i.pass_count=std::uint32_t(s.gpu_passes.size())-i.first_pass;
-    const auto& classified=s.material_coverage.at(i.material);Coverage c;c.kind=classified.kind;c.cull=classified.cull;if(i.interface||i.particle||g.sky||g.overlay||g.camera_dependent)c.kind=Coverage::Kind::excluded;
-    i.coverage=std::uint32_t(s.coverage.size());g.coverage=i.coverage;s.coverage.push_back(std::move(c));
-    GpuCoverage gc;gc.passes={std::uint32_t(s.coverage_passes.size()),0,unsigned(m.cull),unsigned(s.coverage.back().kind)};
-    // Match original ordinals after capture/cube exclusions, not raw pass offsets.
-    unsigned compact=0;for(unsigned original=0;original<m.passes.size();++original){auto& p=m.passes[original];if(p.source_mode==MaterialSourceMode::cube&&(!s.original.reflections||s.capture_mode==CaptureMode::cube))continue;if(s.coverage.back().kind!=Coverage::Kind::excluded&&std::find(classified.pass_ordinals.begin(),classified.pass_ordinals.end(),original)!=classified.pass_ordinals.end()){s.coverage_passes.push_back(i.first_pass+compact);++gc.passes[1];}++compact;}
+    i.coverage=std::uint32_t(s.coverage.size());g.coverage=i.coverage;
+    s.coverage.push_back(std::move(policy));
     s.gpu_coverage.push_back(gc);
     GpuInstance gi;gi.model=i.model;auto nm=material_normal_matrix(i.model);for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)gi.normal_matrix[col*4+row]=nm[col*3+row];gi.entity_color=i.color;gi.ranges={i.first_pass,i.pass_count,0,std::uint32_t(s.gpu_triangles.size())};gi.metadata={i.geometry,i.coverage,i.lightmap,i.interface?1u:(i.world?4u:0u)};
     auto emit=[&](std::uint32_t a,std::uint32_t b,std::uint32_t c,std::uint32_t original){GpuTriangle t;t.vertices={a,b,c,instance_id};t.source={original,i.geometry,i.coverage,0};s.gpu_triangles.push_back(t);};

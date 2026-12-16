@@ -369,19 +369,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         // material invert facing once more. Masked stacks keep the original
         // front-face bit for shader coverage and reject faces there instead.
         const auto& policy=coverage[instance.coverage];
-        // One unconditional surviving depth writer establishes coverage for
-        // the entire stack. EQUAL-only and alpha-tested writers cannot.
-        const auto& writers=gpu_coverage[instance.coverage].passes;
-        bool opaque=false;
-        if(!acceleration.unsupported_attributes) {
-            for(unsigned j=0;j<writers[1];++j) {
-                const auto& pass=gpu_passes[coverage_passes[writers[0]+j]];
-                if(!pass.modes[1]&&!(pass.modes[2]&32u)&&(pass.blend[2]&7u)==3u) {
-                    opaque=true;
-                    break;
-                }
-            }
-        }
+        const bool opaque=policy.unconditional_depth&&!acceleration.unsupported_attributes;
         build.flags=opaque?VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR:VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
         if(!opaque||policy.cull==MaterialCull::none)
             build.flags|=VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;

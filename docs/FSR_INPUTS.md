@@ -14,7 +14,7 @@ Unmatched moving objects, transient particles and unsupported sky or camera-depe
 
 ## Local GPU checks
 
-The comparison follows IKV's Vulkan upscaler and reactive particle handling and Toyota's separate previous and current projections. Pusu uses its own per-part pose history and BDA uploads. No sibling files were modified.
+Pusu uses separate previous and current projections, per-part pose history and BDA uploads.
 
 The private diagnostic uses the [probe builder](../checks/ray_ao.py) and redirects the diagnostic readback in a private copy of the renderer to each input attachment. It starts retail Harabe via chapter selection in a private Gamescope display, freezes the scene at frame 120 and renders six views. This checks guide generation and SDK dispatch, without establishing campaign progression, original visual parity or performance. The [output test](../checks/fsr.py) checks the reconstructed images separately.
 
