@@ -978,7 +978,6 @@ std::string desktop_value(const fs::path& path) {
     }
     return out;
 }
-struct DesktopChange {
 std::string desktop_entry(const fs::path& root, const fs::path& settings, const fs::path& icon) {
     return std::string(desktop_header) + "Type=Application\nVersion=1.0\nName=Pusu: Uyanış\nComment=Native Pusu game and graphics settings\nExec=" +
         desktop_quote(root / "bin/pusu-launcher") + " --data " + desktop_quote(root / "data") + " --settings " + desktop_quote(settings) +
@@ -1042,7 +1041,6 @@ struct IntegrationChange {
     std::string before, after;
     struct stat initial{}, committed{}, exchanged{};
     std::unique_ptr<Temporary> pending;
-    explicit DesktopChange(const fs::path& directory, const std::string& text) : after(text) {
     IntegrationChange(const fs::path& file, std::string text, std::string_view header, bool shortcut)
         : target(checked_absolute(file)), executable(shortcut), after(std::move(text)) {
         fs::create_directories(target.parent_path());
@@ -1103,7 +1101,7 @@ struct IntegrationChange {
         }
     }
 };
-void publish(Temporary& stage, const Destination& root, std::vector<DesktopChange>& desktop,
+void publish(Temporary& stage, const Destination& root, std::vector<IntegrationChange>& changes,
              const Owned* old_owned = nullptr, const Preserved* preserved = nullptr,
              const ImportProgress& progress = {}, bool require_complete = false) {
     root.validate();
@@ -1127,8 +1125,8 @@ void publish(Temporary& stage, const Destination& root, std::vector<DesktopChang
             if (require_complete) require_owned_files(stage.path, *old_owned);
             validate_unowned(stage.path, root.path, *old_owned, *preserved);
         }
-        for (auto& change : desktop) change.apply();
-        for (const auto& change : desktop) change.validate_commit();
+        for (auto& change : changes) change.apply();
+        for (const auto& change : changes) change.validate_commit();
         if (!same_identity(root.path, committed)) fail("Published installation changed before commit");
         if (root.existed) {
             if (!same_identity(stage.path, exchanged)) fail("Installation backup identity changed before commit");
@@ -1137,7 +1135,7 @@ void publish(Temporary& stage, const Destination& root, std::vector<DesktopChang
     } catch (...) {
         auto original = std::current_exception();
         std::string rollback_error;
-        for (auto it = desktop.rbegin(); it != desktop.rend(); ++it) {
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it) {
             try { it->rollback(); }
             catch (const std::exception& e) { rollback_error += std::string(e.what()) + "; "; }
         }
@@ -1208,7 +1206,7 @@ void extract_source(const fs::path& source, const fs::path& destination, const I
     Temporary stage(root.path.parent_path()), scratch(root.path.parent_path());
     extract_into(source, stage.path, scratch.path, progress);
     auto owned = inventory(stage.path); seal(stage.path, owned);
-    std::vector<DesktopChange> none; publish(stage, root, none, nullptr, nullptr, progress);
+    std::vector<IntegrationChange> none; publish(stage, root, none, nullptr, nullptr, progress);
     report(progress, 1.0, "Original assets extracted");
 }
 void install_source(const InstallRequest& request, const ImportProgress& progress) {
@@ -1237,7 +1235,7 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
         fail("Ownership manifest changed during extraction; existing installation was preserved");
     auto preserved = preserve_unowned(root.path, stage.path, old_owned); seal(stage.path, owned);
     const auto desktop = desktop_entry(root.path, settings, icon);
-    std::vector<DesktopChange> changes;
+    std::vector<IntegrationChange> changes;
     if (request.applications_directory.empty()) fail("An applications directory is required for installation");
     auto applications = checked_absolute(request.applications_directory);
     auto desktop_directory = request.desktop_directory.empty() ? fs::path{} : checked_absolute(request.desktop_directory);
