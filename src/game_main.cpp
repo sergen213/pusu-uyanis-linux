@@ -870,6 +870,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     SDL_ShowCursor(SDL_DISABLE);
     std::optional<pusu::Gamepad> gamepad;
     if (!test && settings.gamepad) gamepad.emplace();
+    // Opt-in developer controls never change the profile saved by the menus.
+    const char* keys_env=std::getenv("PUSU_LIGHTING_KEYS");
+    const bool light_keys=renderer.vulkan()&&settings.ray_tracing&&settings.rt_quality&&
+                          keys_env&&std::string_view(keys_env)=="1";
+    std::optional<pusu::Settings> lighting;
     bool capture_screen{};
     bool relative{}, closing{}, focused{true}, minimized{};
     std::uint64_t interface_revision{};
@@ -892,6 +897,42 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.window.event == SDL_WINDOWEVENT_RESTORED) minimized = false;
                 if (event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED ||
                     event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) display_changed = true;
+            }
+            if(light_keys&&focused&&!minimized&&(event.type==SDL_KEYDOWN||event.type==SDL_KEYUP)) {
+                const auto key=event.key.keysym.scancode;
+                if(key>=SDL_SCANCODE_F1&&key<=SDL_SCANCODE_F12) {
+                    if(event.type==SDL_KEYUP||event.key.repeat)continue;
+                    if(key==SDL_SCANCODE_F12) {
+                        lighting.reset();
+                        std::cerr<<"Lighting: profile restored\n";
+                        continue;
+                    }
+                    if(!lighting)lighting=settings;
+                    auto& cfg=*lighting;
+                    if(key==SDL_SCANCODE_F1) {
+                        cfg.rt_debug=(cfg.rt_debug+1)%22;
+                        std::cerr<<"Lighting: rt_debug="<<cfg.rt_debug<<'\n';
+                    } else {
+                        const auto toggle=[](bool& flag,const char* name) {
+                            flag=!flag;
+                            std::cerr<<"Lighting: "<<name<<'='<<flag<<'\n';
+                        };
+                        switch(key) {
+                        case SDL_SCANCODE_F2: toggle(cfg.virtual_light_enabled,"sun"); break;
+                        case SDL_SCANCODE_F3: toggle(cfg.ray_shadows,"shadows"); break;
+                        case SDL_SCANCODE_F4: toggle(cfg.ray_ao,"AO"); break;
+                        case SDL_SCANCODE_F5: toggle(cfg.ray_gi,"GI"); break;
+                        case SDL_SCANCODE_F6: toggle(cfg.ray_gi_second_bounce,"continuations"); break;
+                        case SDL_SCANCODE_F7: toggle(cfg.ray_reflections,"reflections"); break;
+                        case SDL_SCANCODE_F8: toggle(cfg.ray_area_lights,"local lights"); break;
+                        case SDL_SCANCODE_F9: toggle(cfg.ray_gi_filter,"GI filter"); break;
+                        case SDL_SCANCODE_F10: toggle(cfg.rt_volume,"volume"); break;
+                        case SDL_SCANCODE_F11: toggle(cfg.auto_exposure,"meter"); break;
+                        default: break;
+                        }
+                    }
+                    continue;
+                }
             }
             if (gamepad) gamepad->event(event);
             if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP) {
@@ -982,7 +1023,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(harabe)test->observe_harabe(game,interface,media);
         window.apply(settings);
         media.apply_settings();
-        renderer.apply_settings(settings);
+        renderer.apply_settings(lighting?*lighting:settings);
         const auto& original_options = interface.graphics_options();
         const bool graphics_changed = original_options != graphics_options;
         renderer.apply_original_options(original_options);

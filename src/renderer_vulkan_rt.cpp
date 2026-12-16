@@ -1,4 +1,5 @@
 #include "renderer_vulkan_private.hpp"
+#include "physical_lights.hpp"
 #include "scene_math.hpp"
 #include "resources.hpp"
 #include <algorithm>
@@ -60,7 +61,7 @@ constexpr VkDeviceSize scratch_budget=64ull<<20;
 VkAccelerationStructureGeometryKHR triangle_geometry(const Acceleration& acceleration) {
     VkAccelerationStructureGeometryKHR out{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
     out.geometryType=VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-    // Deliberately non-opaque: every candidate runs current original alpha/cull rules.
+    // Opacity belongs to the current instance, not to cached mesh geometry.
     auto& triangle=out.geometry.triangles;
     triangle.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
     triangle.vertexFormat=VK_FORMAT_R32G32B32_SFLOAT;
@@ -214,10 +215,17 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
     unsigned pending=0;
     auto allocate=[&](Acceleration& acceleration,VkAccelerationStructureTypeKHR type,
                       VkAccelerationStructureGeometryKHR& geometry,std::uint32_t count,bool update) {
-        auto info=build_info(type,acceleration,geometry);
+        // Refits preserve the build layout and counts, including maxVertex.
+        acceleration.update_pending=update;
+        VkDeviceSize required=acceleration.update_scratch;
         VkAccelerationStructureBuildSizesInfoKHR sizes{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
-        acceleration_build_sizes(device,VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,&info,&count,&sizes);
-        if(!acceleration.handle||acceleration.storage.size<sizes.accelerationStructureSize) {
+        if(!update) {
+            auto info=build_info(type,acceleration,geometry);
+            acceleration_build_sizes(device,VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,&info,&count,&sizes);
+            acceleration.update_scratch=sizes.updateScratchSize;
+            required=sizes.buildScratchSize;
+        }
+        if(!update&&(!acceleration.handle||acceleration.storage.size<sizes.accelerationStructureSize)) {
             if(acceleration.handle)destroy_acceleration(device,acceleration.handle,nullptr);
             acceleration.handle=VK_NULL_HANDLE;
             reserve(storage_arena,acceleration.storage,sizes.accelerationStructureSize,true);
@@ -228,9 +236,8 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
             VkAccelerationStructureDeviceAddressInfoKHR address{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
             address.accelerationStructure=acceleration.handle;acceleration.address=acceleration_address(device,&address);
             if(!acceleration.address)throw std::runtime_error("Vulkan AS returned zero device address");
-            update=false;
         }
-        const VkDeviceSize required=std::max<VkDeviceSize>(1,update?sizes.updateScratchSize:sizes.buildScratchSize);
+        required=std::max<VkDeviceSize>(1,required);
         if(required>std::numeric_limits<VkDeviceSize>::max()-(alignment-1))throw std::runtime_error("Vulkan AS scratch size overflow");
         const auto padded=(required+alignment-1)&~(alignment-1);
         if(type==VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR||pending==batch_limit||
@@ -243,7 +250,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         used+=padded;
         ++pending;
         peak=std::max(peak,used);
-        acceleration.update_pending=update;acceleration.needs_build=true;acceleration.updateable=true;
+        acceleration.needs_build=true;
     };
     for(std::uint32_t instance_id=0;instance_id<prepared_instances.size();++instance_id) {
         service_window();
@@ -254,10 +261,12 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         // Shared immutable PM geometry cannot carry per-instance material policy.
         // Current coverage already classifies this instance's sky/overlay/deforms.
         if(!instance.visible||instance.interface||
-           instance.coverage==invalid_id||instance.coverage>=coverage.size()||coverage[instance.coverage].kind==Coverage::Kind::excluded) {
+           instance.coverage==invalid_id||instance.coverage>=coverage.size()||coverage[instance.coverage].kind==Coverage::Kind::excluded||
+           gpu_coverage.at(instance.coverage).passes[1]==0) {
             ++ray_coverage.excluded_geometry;continue;
         }
-        if(!valid_transform(instance.model)) {++ray_coverage.invalid_instances;continue;}
+        const bool same_model=acceleration.admission_valid&&acceleration.admission_model==instance.model;
+        if(!same_model&&!valid_transform(instance.model)) {++ray_coverage.invalid_instances;continue;}
         const auto vertex_bytes=VkDeviceSize(draw.vertex_count)*sizeof(RenderVertex);
         if(draw.vertex_count!=draw.final_pose.size()||!draw.final_vertices.address||draw.vertex_count==0||
            draw.final_vertices.size<vertex_bytes||draw.final_vertices.address>std::numeric_limits<VkDeviceAddress>::max()-vertex_bytes)
@@ -265,18 +274,19 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         const auto triangle_base=gpu_instances[instance_id].ranges[3];
         const auto triangle_end=instance_id+1<gpu_instances.size()?gpu_instances[instance_id+1].ranges[3]:gpu_triangles.size();
         if(triangle_base>triangle_end||triangle_end>gpu_triangles.size())throw std::runtime_error("Vulkan RT original triangle range mismatch");
-        const auto source_signature=draw.payload_signature^std::rotl(draw.topology_signature,17);
-        const bool cached=acceleration.admission_valid&&acceleration.generation==scene.generation&&
+        const bool cached=same_model&&acceleration.generation==scene.generation&&
                           acceleration.geometry==instance.geometry&&acceleration.triangle_base==triangle_base&&
-                          acceleration.source_signature==source_signature&&acceleration.admission_model==instance.model;
+                          acceleration.vertex_count==draw.vertex_count&&acceleration.index_count==draw.index_count&&
+                          acceleration.primitive==draw.primitive&&acceleration.index_type==draw.index_type&&
+                          acceleration.source_payload==draw.payload_signature&&acceleration.source_topology==draw.topology_signature;
         std::uint64_t topology=acceleration.topology_signature,positions=acceleration.vertex_signature;
         if(!cached) {
-            acceleration.candidate_map.clear();acceleration.candidate_indices.clear();
+            acceleration.admission_valid=false;
+            acceleration.admitted_to_original.clear();
             acceleration.rejected_nonfinite=acceleration.rejected_degenerate=acceleration.unsupported_attributes=0;
             const float limit=std::numeric_limits<float>::max();
             acceleration.admitted_bounds={{limit,limit,limit},{-limit,-limit,-limit}};
             topology=positions=1469598103934665603ull;
-            hash_word(topology,draw.vertex_count);hash_word(topology,instance.geometry);
             for(std::size_t ordinal=triangle_base;ordinal<triangle_end;++ordinal) {
                 const auto& triangle=gpu_triangles[ordinal];
                 if(triangle.vertices[3]!=instance_id)throw std::runtime_error("Vulkan RT original triangle owner mismatch");
@@ -291,20 +301,21 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
                 if(!finite_attributes(draw.final_pose[a])||!finite_attributes(draw.final_pose[b])||!finite_attributes(draw.final_pose[c]))
                     ++acceleration.unsupported_attributes;
                 if(ordinal>std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("Vulkan RT original triangle map exceeds uint32");
-                acceleration.candidate_map.push_back(static_cast<std::uint32_t>(ordinal));
+                acceleration.admitted_to_original.push_back(static_cast<std::uint32_t>(ordinal));
                 for(const auto p:{wa,wb,wc}) {
                     auto& bounds=acceleration.admitted_bounds;
                     bounds.minimum.x=std::min(bounds.minimum.x,p.x);bounds.minimum.y=std::min(bounds.minimum.y,p.y);bounds.minimum.z=std::min(bounds.minimum.z,p.z);
                     bounds.maximum.x=std::max(bounds.maximum.x,p.x);bounds.maximum.y=std::max(bounds.maximum.y,p.y);bounds.maximum.z=std::max(bounds.maximum.z,p.z);
                 }
                 for(const auto vertex:{a,b,c}) {
-                    acceleration.candidate_indices.push_back(vertex);hash_word(topology,vertex);
+                    hash_word(topology,vertex);
                     const Vec3 p=draw.final_pose[vertex].position;
                     hash_word(positions,std::bit_cast<std::uint32_t>(p.x));hash_word(positions,std::bit_cast<std::uint32_t>(p.y));hash_word(positions,std::bit_cast<std::uint32_t>(p.z));
                 }
             }
-            acceleration.admitted_to_original.swap(acceleration.candidate_map);
-            acceleration.source_signature=source_signature;acceleration.generation=scene.generation;
+            acceleration.source_payload=draw.payload_signature;acceleration.source_topology=draw.topology_signature;
+            acceleration.index_count=draw.index_count;acceleration.primitive=draw.primitive;acceleration.index_type=draw.index_type;
+            acceleration.generation=scene.generation;
             acceleration.admission_model=instance.model;acceleration.triangle_base=triangle_base;acceleration.admission_valid=true;
         }
         ray_coverage.nonfinite_triangles+=acceleration.rejected_nonfinite;
@@ -312,7 +323,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         ray_coverage.unsupported_hit_attributes+=acceleration.unsupported_attributes;
         const auto count=acceleration.admitted_to_original.size();
         if(!count) {
-            acceleration.geometry=instance.geometry;acceleration.primitive_count=0;
+            acceleration.geometry=instance.geometry;acceleration.vertex_count=draw.vertex_count;acceleration.primitive_count=0;
             acceleration.topology_signature=topology;acceleration.vertex_signature=positions;
             continue;
         }
@@ -324,19 +335,24 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         acceleration.vertex_count=draw.vertex_count;acceleration.geometry=instance.geometry;
         if(!same_topology||acceleration.vertex_signature!=positions) {
             if(!same_topology) {
-                const auto bytes=std::as_bytes(std::span(acceleration.candidate_indices));
-                reserve(index_arena,acceleration.indices,bytes.size(),false);
+                constexpr auto triangle_bytes=3*sizeof(std::uint32_t);
+                reserve(index_arena,acceleration.indices,count*triangle_bytes,false);
                 const auto block=std::find_if(index_arena.blocks.begin(),index_arena.blocks.end(),[&](const UploadBlock& b) {
                     return b.buffer.handle==acceleration.indices.buffer;
                 });
                 if(block==index_arena.blocks.end())throw std::runtime_error("Vulkan AS index range has no slot-owned chunk");
-                std::memcpy(static_cast<std::byte*>(block->buffer.mapped)+acceleration.indices.offset,bytes.data(),bytes.size());
+                // Only rebuilds need indices. Refit and rigid motion reuse the slot's range.
+                auto* dst=static_cast<std::byte*>(block->buffer.mapped)+acceleration.indices.offset;
+                for(const auto original:acceleration.admitted_to_original) {
+                    std::memcpy(dst,gpu_triangles[original].vertices.data(),triangle_bytes);
+                    dst+=triangle_bytes;
+                }
             }
             auto triangles_geometry=triangle_geometry(acceleration);
-            allocate(acceleration,VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,triangles_geometry,static_cast<std::uint32_t>(count),same_topology&&acceleration.updateable);
+            allocate(acceleration,VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,triangles_geometry,static_cast<std::uint32_t>(count),same_topology);
         }
         acceleration.topology_signature=topology;acceleration.vertex_signature=positions;
-        acceleration.primitive_count=static_cast<std::uint32_t>(count);acceleration.pose_revision=draw.identity.pose_revision;
+        acceleration.primitive_count=static_cast<std::uint32_t>(count);
         if(gpu_ray_instances.size()>=0x1000000||gpu_ray_instances.size()>=acceleration_properties.maxInstanceCount)
             throw std::runtime_error("Vulkan TLAS instance count exceeds device or customIndex limits");
         if(primitive_map.size()>std::numeric_limits<std::uint32_t>::max()-count)
@@ -349,10 +365,29 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         const bool skinned=!instance.world&&!instance.particle&&instance.frame_ordinal<scene.objects.size()&&
             !scene.objects[instance.frame_ordinal].bones.empty();
         build.mask=skinned?2u:1u;
-        // Vulkan AS facing is object-space and ignores instance determinant. Original
-        // CW raster faces are world-space: flip positive determinants, not mirrored ones.
-        build.flags=VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
-        if(determinant(instance.model)>0)build.flags|=VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR;
+        // All traversal requests back-face culling. For an opaque front-cull
+        // material invert facing once more. Masked stacks keep the original
+        // front-face bit for shader coverage and reject faces there instead.
+        const auto& policy=coverage[instance.coverage];
+        // One unconditional surviving depth writer establishes coverage for
+        // the entire stack. EQUAL-only and alpha-tested writers cannot.
+        const auto& writers=gpu_coverage[instance.coverage].passes;
+        bool opaque=false;
+        if(!acceleration.unsupported_attributes) {
+            for(unsigned j=0;j<writers[1];++j) {
+                const auto& pass=gpu_passes[coverage_passes[writers[0]+j]];
+                if(!pass.modes[1]&&!(pass.modes[2]&32u)&&(pass.blend[2]&7u)==3u) {
+                    opaque=true;
+                    break;
+                }
+            }
+        }
+        build.flags=opaque?VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR:VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+        if(!opaque||policy.cull==MaterialCull::none)
+            build.flags|=VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        // AS facing is object-space; original CW raster faces are world-space.
+        if((determinant(instance.model)>0)!=(opaque&&policy.cull==MaterialCull::front))
+            build.flags|=VK_GEOMETRY_INSTANCE_TRIANGLE_FLIP_FACING_BIT_KHR;
         build.accelerationStructureReference=acceleration.address;
         const auto index=gpu_ray_instances.size();
         // An in-place BLAS refit can change bounds without changing its address.
@@ -374,7 +409,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
     instance_geometry.geometry.instances.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
     instance_geometry.geometry.instances.data.deviceAddress=tlas_instances[frame_index].address;
     const auto count=static_cast<std::uint32_t>(instances_to_build.size());
-    allocate(top,VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,instance_geometry,count,top.handle&&top.updateable&&top.primitive_count==count);
+    allocate(top,VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,instance_geometry,count,top.handle&&top.primitive_count==count);
     if(peak>std::numeric_limits<VkDeviceSize>::max()-(alignment-1))throw std::runtime_error("Vulkan batch scratch size overflow");
     grow(acceleration_scratch[frame_index],peak+alignment-1,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     top.primitive_count=count;
@@ -388,7 +423,8 @@ void VulkanRenderer::State::record_acceleration(VkCommandBuffer command) {
     VkMemoryBarrier inputs{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     inputs.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT|
                          VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-    inputs.dstAccessMask=VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    // Vertex/index/instance inputs use SHADER_READ; the structures use AS access.
+    inputs.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR|VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT|
                          VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR|VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                          VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,1,&inputs,0,nullptr,0,nullptr);
@@ -452,6 +488,16 @@ void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
         gpu_frame.flags[1]|=32u;
     }
     if(ordinary&&scene.level&&settings.ray_tracing&&settings.ray_area_lights)gpu_frame.area_lights=area_lights;
+    if(ordinary&&scene.level&&settings.ray_tracing&&settings.rt_quality) {
+        if(settings.ray_area_lights)append_physical_lights(gpu_frame.area_lights,scene);
+        gpu_frame.transport={unsigned(settings.rt_quality),unsigned(settings.rt_debug),
+                             unsigned(settings.rt_samples),std::uint32_t(submission_serial)};
+        gpu_frame.optics={settings.rt_radius,settings.sun_angle*std::numbers::pi_v<float>/180,
+                          (sky_radii[0]>0||sky_radii[1]>0)?settings.sky_strength:0.f,settings.rt_volume?1.f:0.f};
+        if(!(gpu_frame.flags[1]&32u))
+            gpu_frame.ao_previous_projection=submission_serial&&camera_continuous()?ao_history.projection:view_projection;
+        else if(!gpu_frame.ao[1])gpu_frame.ao_previous_projection=view_projection;
+    }
     gpu_frame.flags[2]=ordinary&&settings.ray_tracing&&settings.ray_reflections&&original.reflections;
     gpu_frame.flags[3]=ordinary&&scene.level&&settings.virtual_light_enabled&&settings.ray_tracing;
     const float azimuth=settings.virtual_light_azimuth*std::numbers::pi_v<float>/180;

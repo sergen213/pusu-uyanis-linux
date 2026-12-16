@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <limits>
-#include <set>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 #include <sys/stat.h>
@@ -42,12 +42,13 @@ template<class T> T number(std::string_view text, std::string_view key) {
         throw std::runtime_error("Invalid numeric setting '" + std::string(key) + "'");
     return result;
 }
+void range(auto value, auto low, auto high, const char* key) {
+    if (!std::isfinite(static_cast<double>(value)) || value < low || value > high)
+        throw std::runtime_error(std::string("Setting '") + key + "' is outside " +
+                                 std::to_string(low) + ".." + std::to_string(high));
+}
 void validate(const Settings& s) {
-    auto range = [](auto value, auto low, auto high, const char* key) {
-        if (!std::isfinite(static_cast<double>(value)) || value < low || value > high)
-            throw std::runtime_error(std::string("Setting '") + key + "' is outside " +
-                                     std::to_string(low) + ".." + std::to_string(high));
-    };
+    validate_lighting(s);
     if (s.renderer != "opengl" && s.renderer != "vulkan")
         throw std::runtime_error("Setting 'renderer' must be opengl or vulkan");
     range(s.display_index, -1, 65534, "display_index");
@@ -74,6 +75,29 @@ void validate(const Settings& s) {
     range(s.master_volume, 0.0f, 1.0f, "master_volume");
     range(s.sfx_volume, 0.0f, 1.0f, "sfx_volume");
     range(s.music_volume, 0.0f, 1.0f, "music_volume");
+}
+void apply_lighting_preset(Settings& s, std::string_view value) {
+    struct Tier { std::string_view name; int quality, scale, samples; };
+    static constexpr Tier tiers[]{
+        {"original", 0, 100, 2}, {"performance", 1, 50, 1}, {"balanced", 2, 67, 2},
+        {"quality", 3, 83, 4}, {"ultra", 4, 100, 8}, {"reference", 5, 100, 1}
+    };
+    const auto tier = std::ranges::find(tiers, value, &Tier::name);
+    if (tier == std::end(tiers))
+        throw std::runtime_error("Unknown lighting_preset '" + std::string(value) + "'");
+    s.rt_quality = tier->quality;
+    s.rt_samples = tier->samples;
+    s.render_scale = tier->scale;
+    s.msaa = 0;
+    s.temporal_upscale = tier->scale < 100;
+    const bool rt = tier->quality != 0;
+    if (rt) s.renderer = "vulkan";
+    s.ray_tracing = s.ray_shadows = s.ray_reflections = s.ray_ao = s.ray_gi = rt;
+    s.ray_contacts = s.ray_area_lights = rt;
+    s.ray_gi_second_bounce = s.rt_volume = tier->quality >= 3;
+    s.hdr_tonemapping = rt;
+    // Reference accumulates independent samples offline, without temporal feedback.
+    s.ray_ao_filter = s.ray_gi_filter = s.bloom = rt && tier->quality != 5;
 }
 void assign(Settings& s, std::string_view key, std::string_view value) {
     auto boolean = [&] {
@@ -108,6 +132,16 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "ray_contacts") s.ray_contacts = boolean();
     else if (key == "ray_area_lights") s.ray_area_lights = boolean();
     else if (key == "ray_ao_filter") s.ray_ao_filter = boolean();
+    else if (key == "rt_quality") s.rt_quality = number<int>(value, key);
+    else if (key == "rt_debug") s.rt_debug = number<int>(value, key);
+    else if (key == "rt_samples") s.rt_samples = number<int>(value, key);
+    else if (key == "rt_max_height") s.rt_max_height = number<int>(value, key);
+    else if (key == "rt_radius") s.rt_radius = number<float>(value, key);
+    else if (key == "sun_angle") s.sun_angle = number<float>(value, key);
+    else if (key == "sky_strength") s.sky_strength = number<float>(value, key);
+    else if (key == "rt_volume") s.rt_volume = boolean();
+    else if (key == "auto_exposure") s.auto_exposure = boolean();
+    else if (key == "adaptation_speed") s.adaptation_speed = number<float>(value, key);
     else if (key == "fsr_quality") s.fsr_quality = value;
     else if (key == "fsr_upscale") s.fsr_upscale = boolean();
     else if (key == "fsr_frame_generation") s.fsr_frame_generation = boolean();
@@ -173,7 +207,8 @@ Settings read_settings(const std::filesystem::path& path) {
     }
     if (text.find('\0') != text.npos) throw std::runtime_error("NUL byte in settings: " + path.string());
     Settings settings;
-    std::set<std::string_view> seen;
+    struct Entry { std::string_view value; std::size_t line; };
+    std::map<std::string_view, Entry> entries;
     std::size_t offset = 0, line_number = 0;
     while (offset < text.size()) {
         ++line_number;
@@ -186,14 +221,35 @@ Settings read_settings(const std::filesystem::path& path) {
             if (equal == line.npos) throw std::runtime_error("Expected key=value");
             const auto key = trim(line.substr(0, equal));
             const auto value = trim(line.substr(equal + 1));
-            if (!seen.insert(key).second) throw std::runtime_error("Duplicate setting '" + std::string(key) + "'");
-            assign(settings, key, value);
+            if (!entries.emplace(key, Entry{value, line_number}).second)
+                throw std::runtime_error("Duplicate setting '" + std::string(key) + "'");
+            if (key == "lighting_preset") apply_lighting_preset(settings, value);
         } catch (const std::exception& error) {
             throw std::runtime_error(path.string() + ":" + std::to_string(line_number) + ": " + error.what());
         }
     }
+    // A preset supplies defaults only. Explicit fields win even above it in the file.
+    for (const auto& [key, entry] : entries) {
+        if (key == "lighting_preset") continue;
+        try {
+            assign(settings, key, entry.value);
+        } catch (const std::exception& error) {
+            throw std::runtime_error(path.string() + ":" + std::to_string(entry.line) + ": " + error.what());
+        }
+    }
     validate(settings);
     return settings;
+}
+
+void validate_lighting(const Settings& s) {
+    range(s.rt_quality, 0, 5, "rt_quality");
+    range(s.rt_debug, 0, 21, "rt_debug");
+    range(s.rt_samples, 1, 16, "rt_samples");
+    if(s.rt_max_height)range(s.rt_max_height, 360, 16384, "rt_max_height");
+    range(s.rt_radius, 1.0f, 1024.0f, "rt_radius");
+    range(s.sun_angle, 0.0f, 20.0f, "sun_angle");
+    range(s.sky_strength, 0.0f, 16.0f, "sky_strength");
+    range(s.adaptation_speed, 0.01f, 20.0f, "adaptation_speed");
 }
 
 void validate_fsr(const Settings& settings) {
@@ -250,6 +306,16 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("ray_contacts", settings.ray_contacts);
     field("ray_area_lights", settings.ray_area_lights);
     field("ray_ao_filter", settings.ray_ao_filter);
+    field("rt_quality", settings.rt_quality);
+    field("rt_debug", settings.rt_debug);
+    field("rt_samples", settings.rt_samples);
+    field("rt_max_height", settings.rt_max_height);
+    field("rt_radius", settings.rt_radius);
+    field("sun_angle", settings.sun_angle);
+    field("sky_strength", settings.sky_strength);
+    field("rt_volume", settings.rt_volume);
+    field("auto_exposure", settings.auto_exposure);
+    field("adaptation_speed", settings.adaptation_speed);
     field("fsr_quality", settings.fsr_quality);
     field("fsr_upscale", settings.fsr_upscale);
     field("fsr_frame_generation", settings.fsr_frame_generation);

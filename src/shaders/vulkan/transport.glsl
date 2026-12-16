@@ -1,0 +1,154 @@
+// All signals are scene linear. The baked term is a boundary condition, not an
+// emitter at every vertex of a path: only the terminal hit returns that term.
+const float tau=6.28318530718;
+bool referenceMode() { return frame.transport.x==5u; }
+float pathRandom(inout uint state) {
+    state=state*747796405u+2891336453u;
+    uint x=((state>>((state>>28u)+4u))^state)*277803737u;
+    return float((x>>22u)^x)*(1.0/4294967296.0);
+}
+vec3 skyRadiance(vec3 dir) {
+    // No sky in the level means no incoming radiance at infinity. Sky is
+    // sampled only on a full-extent miss, never on a short AO miss.
+    float elevation=clamp(dir.z,0.0,1.0);
+    vec3 horizon=frame.fog_parameters.w!=0.0?pusu_decode(frame.fog_color.rgb):vec3(0.18);
+    return frame.optics.z*mix(horizon,vec3(0.16,0.20,0.26),elevation)*smoothstep(-0.05,0.15,dir.z);
+}
+vec3 hemisphere(vec3 n,float radius2,float angle) {
+    vec3 t=normalize(cross(abs(n.z)<0.95?vec3(0,0,1):vec3(1,0,0),n));
+    return n*sqrt(max(0.0,1.0-radius2))+sqrt(radius2)*(cos(angle)*t+sin(angle)*cross(n,t));
+}
+vec3 glossyDirection(vec3 n,vec3 view,float roughness,float u,float angle) {
+    float a=roughness*roughness;
+    vec3 h=hemisphere(n,a*a*u/max(1.0-u+a*a*u,1e-6),angle);
+    return reflect(-view,h);
+}
+// GGX NDF sampling: cancel D and convert the half-vector PDF to solid angle.
+vec3 glossyWeight(vec3 n,vec3 view,vec3 ray,vec3 paint,vec4 mat) {
+    float nv=dot(n,view),nl=dot(n,ray);
+    if(min(nv,nl)<=0.0)return vec3(0);
+    vec3 h=normalize(view+ray);
+    float a=max(mat.x*mat.x,0.0025),a2=a*a;
+    float sv=sqrt(nv*nv*(1.0-a2)+a2),sl=sqrt(nl*nl*(1.0-a2)+a2);
+    float vh=max(0.0,dot(view,h));
+    return physicalFresnel(paint,mat,vh)*(2.0*nl*vh/max(dot(n,h)*(nl*sv+nv*sl),1e-8));
+}
+vec3 tracedSky=vec3(0);
+vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint seed,out float occlusion) {
+    vec3 sum=vec3(0),throughput=vec3(1);
+    occlusion=0.0;
+    float cone=pusu_ray_receiver_footprint;
+    for(int bounce=0;bounce<limit;++bounce) {
+        float eps=pusu_ray_epsilon(pos);
+        vec3 origin=pos+normal*eps;
+        rayQueryEXT q;
+        ++traceCount;
+        rayQueryInitializeEXT(q,pusu_tlas,gl_RayFlagsCullBackFacingTrianglesEXT,0xff,origin,eps*0.25,ray,frame.light_direction.w);
+        while(rayQueryProceedEXT(q))if(pusu_ray_candidate(q,origin,ray,cone))rayQueryConfirmIntersectionEXT(q);
+        if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) {
+            vec3 sky=throughput*skyRadiance(ray);
+            tracedSky+=sky;
+            sum+=sky;
+            break;
+        }
+        float distance=rayQueryGetIntersectionTEXT(q,true);
+        if(bounce==0)occlusion=1.0-smoothstep(0.0,frame.optics.x,distance);
+        uint id,tri;
+        if(!pusu_ray_triangle(q,true,id,tri))break;
+        PusuSurface hit=pusu_triangle_surface(tri,rayQueryGetIntersectionBarycentricsEXT(q,true));
+        if(!pusu_ray_surface_valid(hit))break;
+        cone+=distance*(specular?0.004:0.15);
+        vec3 paint;
+        vec3 baked=pusu_evaluate_hit(id,hit,origin,ray,-2.0-cone,true,paint).rgb;
+        if(!pusu_finite(baked))break;
+        if(frame.flags.x==0u)baked=pusu_decode(baked);
+        vec4 material=passes[instances[id].ranges.x].pbr;
+        bool last=bounce+1==limit||!any(greaterThan(paint,vec3(0)));
+        // With no explicit emitters, a terminal hit only needs its material.
+        if(last&&!hasDirectSources()) {
+            sum+=throughput*(max(baked,vec3(0))+paint*material.w);
+            break;
+        }
+        vec3 facet;
+        pusu_bounce_direction(tri,ray,0,facet);
+        if(dot(facet,facet)==0.0)break;
+        float visibility;
+        vec3 outgoing=physicalDirect(hit.position,facet,facet,-ray,paint,material,1,visibility);
+        // Quads sampled explicitly by NEE must not also contribute on a diffuse hit.
+        bool explicitLight=false;
+        if(!specular&&material.w>0.0) {
+            for(int i=0;i<frame.area_lights.length();++i) {
+                GpuAreaLight light=frame.area_lights[i];
+                if(light.center_area.w<=0.0)break;
+                if(light.normal.w==0.0&&light.axis_u.w==float(instances[id].metadata.x+1u))explicitLight=true;
+            }
+        }
+        if(!explicitLight)outgoing+=paint*material.w;
+        if(last)outgoing+=max(baked,vec3(0));
+        sum+=throughput*outgoing;
+        if(last)break;
+        pos=hit.position;normal=facet;
+        vec3 f=physicalFresnel(paint,material,max(0.0,-dot(facet,ray)));
+        float probability=referenceMode()?clamp(max(f.r,max(f.g,f.b)),0.05,0.95):0.0;
+        specular=pathRandom(seed)<probability;
+        float u=pathRandom(seed),angle=tau*pathRandom(seed);
+        if(specular) {
+            vec3 view=-ray;
+            ray=glossyDirection(normal,view,material.x,u,angle);
+            if(dot(ray,normal)<=0.0)break;
+            throughput*=glossyWeight(normal,view,ray,paint,material)/probability;
+        } else {
+            ray=hemisphere(normal,u,angle);
+            throughput*=paint*(1.0-f)*((1.0-material.y)/(1.0-probability));
+        }
+        if(referenceMode()&&bounce>=2) {
+            float survival=clamp(max(throughput.r,max(throughput.g,throughput.b)),0.05,0.95);
+            if(pathRandom(seed)>=survival)break;
+            throughput/=survival;
+        }
+    }
+    return sum;
+}
+// Joint filtering distributes paths across nearby receivers, never skipping
+// a receiver: a new blocker must be visible even at a fixed camera.
+int receiverSamples=0;
+float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
+    indirect=vec3(0);
+    vec3 n=pusu_ray_unit(face);
+    if(dot(n,n)==0.0)return 1.0;
+    if(dot(n,frame.camera_time.xyz-position)<0.0)n=-n;
+#ifdef PUSU_EARLY
+#ifdef PUSU_GUIDE
+    const bool guide=true;
+#else
+    const bool guide=false;
+#endif
+#else
+    bool guide=draw.flags==4u;
+#endif
+    bool gi=(frame.flags.y&4u)!=0u&&(!guide||frame.ao.w!=0u);
+    int depth=(frame.flags.y&64u)==0u?1:referenceMode()?8:frame.transport.x>=4u?3:2;
+    int count=guide&&receiverSamples>0?receiverSamples:int(frame.transport.z);
+    uint seed=17u;
+    if(referenceMode()||guide)seed=uint(gl_FragCoord.x)*19937u+uint(gl_FragCoord.y)*62003u;
+    if(referenceMode())seed+=frame.transport.w*1299709u;
+    // Decorrelate nearby rays without white-noise clusters. A 3x3 footprint
+    // covers nine angular strata and the radial sequence runs across them.
+    vec2 xi=vec2(0.5,0);
+    if(guide&&!referenceMode()) {
+        vec2 p=floor(gl_FragCoord.xy);
+        xi=fract(vec2(dot(p,vec2(0.75487767,0.56984029)),dot(p,vec2(1.0,3.0))/9.0)+0.5);
+    }
+    float rotation=tau*(referenceMode()?pathRandom(seed):xi.y);
+    float blocked=0.0;
+    for(int i=0;i<count;++i) {
+        float u=(float(i)+(referenceMode()?pathRandom(seed):xi.x))/float(count);
+        vec3 ray=hemisphere(n,u,rotation+2.39996323*float(i));
+        float occ;
+        if(gi)indirect+=tracePath(position,n,ray,depth,false,seed,occ);
+        else occ=1.0-pusu_ray_visibility(position,n,ray,frame.optics.x);
+        blocked+=occ;
+    }
+    indirect/=float(count);
+    return (frame.flags.y&2u)!=0u?1.0-0.22*blocked/float(count):1.0;
+}

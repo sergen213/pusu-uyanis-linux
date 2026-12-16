@@ -4,9 +4,15 @@
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_samplerless_texture_functions : require
 #endif
+#ifdef PUSU_EARLY
+layout(early_fragment_tests) in;
+#endif
 #include "material_eval.glsl"
 #ifdef PUSU_RAY_QUERY
 #include "ray_query.glsl"
+#ifdef PUSU_PHYSICAL
+#include "physical_surface.glsl"
+#endif
 #endif
 layout(location=0) in vec3 coordinates;
 layout(location=1) in vec4 vertex_color;
@@ -29,7 +35,10 @@ void main() {
     vec3 dx=dFdx(s.position),dy=dFdy(s.position);
     pusu_ray_receiver_footprint=max(length(dx),length(dy));
 #endif
-    GpuPass p=passes[draw.pass];vec4 raw=pusu_sample_coordinates(draw.pass,coordinates,-1);
+    GpuPass p=passes[draw.pass];
+#ifndef PUSU_GUIDE
+    vec4 raw=pusu_sample_coordinates(draw.pass,coordinates,-1);
+#endif
 #ifdef PUSU_FSR_INPUTS
     vec4 c=pusu_modulate_pass(draw.instance,draw.pass,s,raw);
     if(!pusu_pass_accepts_alpha(draw.pass,c.a))discard;
@@ -43,9 +52,17 @@ void main() {
     motion=uv_delta;
     reactive=(draw.flags&16u)!=0u?0.8:(draw.flags&32u)!=0u?clamp(c.a,0.1,0.9):0.0;
 #else
+#ifdef PUSU_GUIDE
+    {
+#elif defined(PUSU_EARLY)
+    if(false) {
+#else
     if(draw.flags==4u) {
+#endif
+#ifndef PUSU_GUIDE
         vec4 base=pusu_modulate_pass(draw.instance,draw.pass,s,raw);
         if(!pusu_pass_accepts_alpha(draw.pass,base.a))discard;
+#endif
         output_color=vec4(0);
         if((p.modes.z&16u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u) {
 #ifdef PUSU_RAY_QUERY
@@ -60,13 +77,21 @@ void main() {
         }
         return;
     }
+#ifndef PUSU_GUIDE
 #ifdef PUSU_RAY_QUERY
+#ifdef PUSU_PHYSICAL
+    if((p.modes.z&16u)!=0u) {
+        output_color=physicalSurface(s,p,raw,cross(dx,dy),fog_depth);
+        return;
+    }
+#endif
     if((p.modes.z&8u)!=0u&&frame.flags.z!=0u)raw.rgb=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
 #endif
     vec4 c=pusu_modulate_pass(draw.instance,draw.pass,s,raw);
     if(!pusu_pass_accepts_alpha(draw.pass,c.a))discard;
     vec3 legacy_albedo_proxy=c.rgb;
 #ifdef PUSU_RAY_QUERY
+#ifndef PUSU_PHYSICAL
     if((p.modes.z&128u)!=0u&&frame.area_lights[0].center_area.w>0) {
         vec3 gain=pusu_area_lighting(s.position,cross(dx,dy));
         if(any(greaterThan(gain,vec3(0))))c.rgb=pusu_encode(pusu_decode(c.rgb)+gain);
@@ -89,6 +114,7 @@ void main() {
             c.rgb=pusu_encode(pusu_decode(c.rgb)*(visibility+indirect));
     }
 #endif
+#endif
     c=pusu_fog_pass(draw.pass,c,fog_depth);
     if(frame.flags.x!=0u)c.rgb=pusu_decode(c.rgb);
 #ifdef PUSU_RAY_QUERY
@@ -99,5 +125,6 @@ void main() {
     }
 #endif
     output_color=c;
+#endif
 #endif
 }

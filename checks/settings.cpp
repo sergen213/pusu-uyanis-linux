@@ -54,6 +54,11 @@ int main() {
     expected.ray_area_lights = true;
     expected.ray_ao_filter = true;
     expected.temporal_upscale = true;
+    expected.rt_quality = 3; expected.rt_debug = 14; expected.rt_samples = 7;
+    expected.rt_max_height = 720;
+    expected.rt_radius = 37.23456f; expected.sun_angle = 1.123456f;
+    expected.sky_strength = 1.8125f; expected.rt_volume = true;
+    expected.auto_exposure = true; expected.adaptation_speed = .375f;
     expected.hdr_tonemapping = false; expected.exposure_ev = -3.125f;
     expected.virtual_light_enabled = true;
     expected.virtual_light_azimuth = 273.25f; expected.virtual_light_elevation = -17.5f;
@@ -82,6 +87,11 @@ int main() {
         assert(a.ray_area_lights == b.ray_area_lights);
         assert(a.ray_ao_filter == b.ray_ao_filter);
         assert(a.temporal_upscale == b.temporal_upscale);
+        assert(a.rt_quality == b.rt_quality && a.rt_debug == b.rt_debug && a.rt_samples == b.rt_samples);
+        assert(a.rt_max_height == b.rt_max_height);
+        assert(a.rt_radius == b.rt_radius && a.sun_angle == b.sun_angle && a.sky_strength == b.sky_strength);
+        assert(a.rt_volume == b.rt_volume && a.auto_exposure == b.auto_exposure);
+        assert(a.adaptation_speed == b.adaptation_speed);
         assert(a.hdr_tonemapping == b.hdr_tonemapping && a.exposure_ev == b.exposure_ev);
         assert(a.virtual_light_enabled == b.virtual_light_enabled);
         assert(a.virtual_light_azimuth == b.virtual_light_azimuth && a.virtual_light_elevation == b.virtual_light_elevation);
@@ -113,6 +123,8 @@ int main() {
     inverse.ray_area_lights = !inverse.ray_area_lights;
     inverse.ray_ao_filter = !inverse.ray_ao_filter;
     inverse.temporal_upscale = !inverse.temporal_upscale;
+    inverse.rt_volume = !inverse.rt_volume;
+    inverse.auto_exposure = !inverse.auto_exposure;
     inverse.hdr_tonemapping = !inverse.hdr_tonemapping;
     inverse.virtual_light_enabled = !inverse.virtual_light_enabled;
     pusu::write_settings(file, inverse);
@@ -123,6 +135,10 @@ int main() {
     for (const auto& bad : {"display_index=-2\n", "refresh_hz=-1\n", "gamepad=2\n", "buffer_use=2\n", "width=319\n", "height=not-a-number\n", "fullscreen=true\n", "gamma=nan\n",
                             "msaa=3\n", "anisotropy=0\n", "master_volume=1.1\n", "renderer=pretend\n",
                             "mouse_sensitivity=-100.01\n", "mouse_sensitivity=100.01\n",
+                            "lighting_preset=unknown\n", "lighting_preset=original\nlighting_preset=quality\n",
+                            "rt_quality=high\n", "rt_samples=1.5\n", "rt_debug=1\nrt_debug=2\n",
+                            "rt_max_height=359\n", "rt_max_height=16385\n",
+                            "rt_samples=0\nlighting_preset=balanced\n", "lighting_preset=ultra\nray_gi=2\n",
                             "gamma=1\ngamma=2\n", "unknown=0\n", "width\n", "music_volume=0.1 trailing\n"}) {
         { std::ofstream stream(file); stream << bad; }
         rejects([&] { (void)pusu::read_settings(file); });
@@ -145,6 +161,39 @@ int main() {
     assert(!legacy.ray_ao_filter);
     assert(!legacy.temporal_upscale);
     assert(!legacy.fsr_upscale && !legacy.fsr_frame_generation);
+    assert(!legacy.rt_quality && !legacy.rt_debug && !legacy.auto_exposure && !legacy.rt_volume);
+    { std::ofstream stream(file); stream << "renderer=vulkan\nray_tracing=1\nray_gi=1\n"; }
+    const auto legacy_rt = pusu::read_settings(file);
+    assert(legacy_rt.rt_quality == 0 && legacy_rt.ray_tracing && legacy_rt.ray_gi && !legacy_rt.ray_ao_filter);
+    { std::ofstream stream(file); stream << "lighting_preset=original\n"; }
+    const auto original = pusu::read_settings(file);
+    assert(!original.ray_tracing && !original.rt_quality && original.render_scale == 100);
+    assert(!original.temporal_upscale && !original.fsr_frame_generation && !original.hdr_tonemapping);
+    struct Tier { const char* name; int quality, scale, samples; };
+    for (const auto& tier : {Tier{"performance",1,50,1}, Tier{"balanced",2,67,2}, Tier{"quality",3,83,4},
+                             Tier{"ultra",4,100,8}, Tier{"reference",5,100,1}}) {
+        { std::ofstream stream(file); stream << "lighting_preset=" << tier.name << '\n'; }
+        const auto preset = pusu::read_settings(file);
+        assert(preset.renderer == "vulkan" && preset.ray_tracing && preset.msaa == 0);
+        assert(preset.rt_quality == tier.quality && preset.render_scale == tier.scale && preset.rt_samples == tier.samples);
+        assert(preset.ray_shadows && preset.ray_reflections && preset.ray_gi && preset.ray_ao);
+        assert(preset.ray_gi_filter == (tier.quality != 5) && preset.ray_ao_filter == (tier.quality != 5));
+        assert(preset.ray_gi_second_bounce == (tier.quality >= 3) && preset.rt_volume == (tier.quality >= 3));
+        assert(!preset.fsr_upscale && !preset.fsr_frame_generation && preset.temporal_upscale == (tier.scale < 100));
+        pusu::write_settings(file, preset);
+        same_enhancements(pusu::read_settings(file), preset);
+        // Expanded files must accept a new preset without duplicate keys or lost preferences.
+        { std::ofstream stream(file, std::ios::app); stream << "lighting_preset=original\n"; }
+        const auto expanded = pusu::read_settings(file);
+        assert(expanded.renderer == "vulkan" && expanded.ray_tracing);
+        same_enhancements(expanded, preset);
+    }
+    for (const auto& lines : {"ray_gi=0\nrender_scale=77\nlighting_preset=balanced\n",
+                              "lighting_preset=balanced\nray_gi=0\nrender_scale=77\n"}) {
+        { std::ofstream stream(file); stream << lines; }
+        const auto custom = pusu::read_settings(file);
+        assert(!custom.ray_gi && custom.render_scale == 77 && custom.ray_ao_filter && custom.rt_quality == 2);
+    }
     for (int scale : {50, 67, 100}) for (bool generate : {false, true}) {
         auto fsr = expected;
         fsr.render_scale = scale;
@@ -177,7 +226,7 @@ int main() {
         const auto recovered = pusu::read_settings(file);
         assert(!recovered.fsr_upscale && !recovered.fsr_frame_generation);
     }
-    for (const auto& key : {"enhanced_ui", "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce", "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "temporal_upscale", "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping", "virtual_light_enabled"}) {
+    for (const auto& key : {"enhanced_ui", "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce", "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "rt_volume", "auto_exposure", "temporal_upscale", "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping", "virtual_light_enabled"}) {
         for (const auto& value : {"true", "-1", "2"}) {
             { std::ofstream stream(file); stream << key << '=' << value << '\n'; }
             rejects([&] { (void)pusu::read_settings(file); });
@@ -198,9 +247,30 @@ int main() {
         { std::ofstream stream(file); stream << "render_scale=" << scale << '\n'; }
         rejects([&] { (void)pusu::read_settings(file); });
     }
+    struct IntRange { const char* key; int pusu::Settings::*field; int low, high; };
+    for (const auto& range : {IntRange{"rt_quality", &pusu::Settings::rt_quality, 0, 5},
+                              IntRange{"rt_debug", &pusu::Settings::rt_debug, 0, 21},
+                              IntRange{"rt_samples", &pusu::Settings::rt_samples, 1, 16}}) {
+        auto config = expected;
+        for (int endpoint : {range.low, range.high}) {
+            config.*range.field = endpoint;
+            pusu::write_settings(file, config);
+            assert(pusu::read_settings(file).*range.field == endpoint);
+        }
+        for (int invalid : {range.low - 1, range.high + 1}) {
+            config.*range.field = invalid;
+            rejects([&] { pusu::write_settings(file, config); });
+            { std::ofstream stream(file); stream << range.key << '=' << invalid << '\n'; }
+            rejects([&] { (void)pusu::read_settings(file); });
+        }
+    }
     struct Range { const char* key; float pusu::Settings::*field; float low, high; };
     for (const auto& range : {
         Range{"exposure_ev", &pusu::Settings::exposure_ev, -8, 8},
+        Range{"rt_radius", &pusu::Settings::rt_radius, 1, 1024},
+        Range{"sun_angle", &pusu::Settings::sun_angle, 0, 20},
+        Range{"sky_strength", &pusu::Settings::sky_strength, 0, 16},
+        Range{"adaptation_speed", &pusu::Settings::adaptation_speed, .01f, 20},
         Range{"virtual_light_azimuth", &pusu::Settings::virtual_light_azimuth, 0, 360},
         Range{"virtual_light_elevation", &pusu::Settings::virtual_light_elevation, -90, 90},
         Range{"virtual_light_red", &pusu::Settings::virtual_light_red, 0, 1},

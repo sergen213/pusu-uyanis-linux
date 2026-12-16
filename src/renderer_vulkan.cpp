@@ -3,7 +3,11 @@
 #include <SDL_vulkan.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
+#include <locale>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -42,6 +46,7 @@ VkInstance make_instance(SDL_Window* window) {
 }
 struct Candidate {
     std::uint32_t timestamp_bits{};
+    bool memory_budget{};
     VkPhysicalDevice physical{};VkPhysicalDeviceProperties properties{};
     VkPhysicalDeviceFeatures features{};std::uint32_t graphics{},present{};
     VkFormat depth{VK_FORMAT_UNDEFINED};bool rays{};
@@ -101,6 +106,7 @@ Candidate select_device(VkInstance instance,VkSurfaceKHR surface) {
         }
         if(current.graphics==invalid_id||current.present==invalid_id)continue;
         current.timestamp_bits=families[current.graphics].timestampValidBits;
+        current.memory_budget=has(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         VkSurfaceCapabilitiesKHR surface_caps{};checked(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical,surface,&surface_caps),"query surface capabilities");
         if(!(surface_caps.supportedUsageFlags&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT))continue;
         const auto formats=surface_formats(physical,surface);
@@ -168,6 +174,93 @@ VulkanCapabilities query_vulkan_capabilities(SDL_Window* window) {
     return caps;
 }
 
+// Metadata belongs to the primary submission's fence slot, even when its image
+// is an interpolated midpoint and the native present uses the other slot.
+struct VulkanRenderer::State::GpuCsv {
+    using Clock=std::chrono::steady_clock;
+    static constexpr unsigned query_count=6;
+    struct Row {
+        std::uint64_t serial{},generation{},native{};
+        double frame_ms{};
+        VkDeviceSize vram{};
+        VkExtent2D internal{},output{};
+        std::array<int,26> features{};
+    };
+    std::array<Row,std::tuple_size_v<decltype(State::frames)>> rows{};
+    std::ofstream file;
+    bool memory_budget{};
+    Clock::time_point last_present{};
+    std::uint64_t last_generation{};
+
+    GpuCsv(const char* path,bool budget):file(path),memory_budget(budget) {
+        file.imbue(std::locale::classic());
+        file<<std::fixed<<"native,submission,generation,frame_ms,gpu_main_ms,as_ms,setup_ms,guide_ms,world_ms,post_ms,"
+            "vram_mib,internal_width,internal_height,output_width,output_height,replay,generated,fsr,msaa,vsync,"
+            "rt,quality,debug,samples,shadows,ao,gi,bounce2,contacts,ao_filter,gi_filter,reflections,sun,area_lights,"
+            "volume,hdr,sky,auto_exposure,bloom,guide,temporal_upscale\n";
+    }
+    void submitted(const State& s,const RenderScene& scene) {
+        auto& row=rows[s.frame_index];
+        const auto& gpu=s.gpu_frame;
+        const auto& cfg=s.settings;
+        const auto flags=s.rt_enabled?gpu.flags[1]:0u;
+        const bool physical=s.rt_enabled&&cfg.rt_quality>0;
+        const int debug=physical?cfg.rt_debug:0;
+        row={s.frames[s.frame_index].serial,scene.generation,0,0,0,s.scene_target.extent,s.extent,
+             {s.timing,s.generated_pending,s.fsr_active,int(s.samples),cfg.vsync,s.rt_enabled,
+              s.rt_enabled?cfg.rt_quality:0,debug,physical?cfg.rt_samples:0,
+              bool(flags&1u),bool(flags&2u),bool(flags&4u),bool(flags&64u),bool(flags&8u),bool(flags&32u),
+              s.rt_enabled&&gpu.ao[3],s.rt_enabled&&gpu.flags[2],s.rt_enabled&&gpu.flags[3],
+              s.rt_enabled&&cfg.ray_area_lights,physical&&gpu.optics[3]>0,cfg.hdr_tonemapping,
+              physical&&gpu.optics[2]>0,physical&&cfg.hdr_tonemapping&&cfg.auto_exposure&&!debug,
+              cfg.bloom&&!debug,bool(flags&32u)||s.store_scene,s.store_scene&&!debug}};
+        if(memory_budget) {
+            VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+            VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+            props.pNext=&budget;
+            vkGetPhysicalDeviceMemoryProperties2(s.physical,&props);
+            for(unsigned i=0;i<props.memoryProperties.memoryHeapCount;++i)
+                if(props.memoryProperties.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)row.vram+=budget.heapUsage[i];
+        }
+    }
+    void presented(const State& s,unsigned primary,bool ok) {
+        auto& row=rows[primary];
+        if(!ok||!row.serial||row.native||row.serial!=s.frames[primary].serial) {
+            last_present={};
+            return;
+        }
+        row.native=s.frame_counts.native;
+        const auto now=Clock::now();
+        if(last_present!=Clock::time_point{}&&last_generation==row.generation)
+            row.frame_ms=std::chrono::duration<double,std::milli>(now-last_present).count();
+        last_present=now;
+        last_generation=row.generation;
+    }
+    // Called only after the usual slot fence or shutdown wait. No query waits.
+    VkResult collect(const State& s,unsigned slot,double& total) {
+        auto& row=rows[slot];
+        std::uint64_t ticks[query_count]{};
+        const auto result=vkGetQueryPoolResults(s.device,s.frames[slot].timestamps,0,query_count,sizeof ticks,ticks,
+                                                sizeof ticks[0],VK_QUERY_RESULT_64_BIT);
+        if(result!=VK_SUCCESS)return result;
+        auto ms=[&](unsigned from,unsigned to){
+            return double((ticks[to]-ticks[from])&s.timestamp_mask)*s.properties.limits.timestampPeriod/1e6;
+        };
+        total=ms(0,query_count-1);
+        file<<row.native<<','<<row.serial<<','<<row.generation<<',';
+        if(row.frame_ms>0)file<<row.frame_ms;
+        file<<','<<total;
+        for(unsigned i=1;i<query_count;++i)file<<','<<ms(i-1,i);
+        file<<',';
+        if(memory_budget)file<<double(row.vram)/1048576.0;
+        file<<','<<row.internal.width<<','<<row.internal.height<<','<<row.output.width<<','<<row.output.height;
+        for(int feature:row.features)file<<','<<feature;
+        file<<'\n';
+        row={};
+        return result;
+    }
+};
+
 VulkanRenderer::State::State(SDL_Window* win,AssetStore& store,MaterialLibrary& library,const Settings& config)
     :window(win),assets(store),materials(library),settings(config) {
     try {
@@ -183,7 +276,19 @@ VulkanRenderer::State::State(SDL_Window* win,AssetStore& store,MaterialLibrary& 
 }
 VulkanRenderer::State::~State() {
     // Device loss cannot prevent releasing host-side ownership.
-    if(device&&vkDeviceWaitIdle(device)==VK_SUCCESS)pipeline_cache.save(device,properties);
+    if(device&&vkDeviceWaitIdle(device)==VK_SUCCESS) {
+        if(gpu_csv) {
+            for(unsigned i=0;i<frames.size();++i) {
+                const auto slot=unsigned((frame_index+i)%frames.size());
+                double total{};
+                if(gpu_csv->rows[slot].native&&gpu_csv->collect(*this,slot,total)!=VK_SUCCESS)
+                    std::fprintf(stderr,"PUSU_GPU_CSV: failed to read final timestamps\n");
+            }
+            gpu_csv->file.close();
+            if(!gpu_csv->file)std::fprintf(stderr,"PUSU_GPU_CSV: failed writing timing data\n");
+        }
+        pipeline_cache.save(device,properties);
+    }
     destroy_ray_tracing();destroy_raster();destroy_quality();destroy_device();
 }
 void VulkanRenderer::State::initialize_device() {
@@ -192,6 +297,16 @@ void VulkanRenderer::State::initialize_device() {
     auto selected=select_device(instance,surface);physical=selected.physical;properties=selected.properties;
     graphics_family=selected.graphics;present_family=selected.present;depth_format=selected.depth;
     if(selected.timestamp_bits)timestamp_mask=UINT64_MAX>>(64-selected.timestamp_bits);
+    if(const auto* csv=std::getenv("PUSU_GPU_CSV");csv&&*csv) {
+        if(!timestamp_mask)std::fprintf(stderr,"PUSU_GPU_CSV: timestamps unavailable on graphics queue\n");
+        else {
+            gpu_csv=std::make_unique<GpuCsv>(csv,selected.memory_budget);
+            if(!gpu_csv->file) {
+                std::fprintf(stderr,"PUSU_GPU_CSV: cannot open %s\n",csv);
+                gpu_csv.reset();
+            }
+        }
+    }
     capabilities=std::move(selected.caps);rt_supported=selected.rays;rt_enabled=settings.ray_tracing;
     validate_settings(settings);vkGetPhysicalDeviceMemoryProperties(physical,&memory_properties);
     const float priority=1;
@@ -273,6 +388,7 @@ void VulkanRenderer::State::destroy_device() noexcept {
     surface={};instance={};
 }
 void VulkanRenderer::State::validate_settings(const Settings& config) const {
+    validate_lighting(config);
     validate_fsr(config);
     if(config.fsr_upscale&&!capabilities.fsr_upscale)throw std::runtime_error("FSR upscaling unavailable in this Vulkan build or on this GPU");
     if(config.fsr_frame_generation&&!capabilities.fsr_frame_generation)throw std::runtime_error("FSR frame generation unavailable on this device");
@@ -352,11 +468,17 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
         config.fsr_upscale!=settings.fsr_upscale||config.fsr_frame_generation!=settings.fsr_frame_generation||
         (config.fsr_upscale&&config.hdr_tonemapping!=settings.hdr_tonemapping)||
         config.render_scale!=settings.render_scale||
+        config.rt_max_height!=settings.rt_max_height||
+        (config.rt_max_height&&bool(config.rt_quality)!=bool(settings.rt_quality))||
         (config.render_scale<100&&config.hdr_tonemapping!=settings.hdr_tonemapping);
     const bool resources=config.anisotropy!=settings.anisotropy;
     const bool history_changed=config.hdr_tonemapping!=settings.hdr_tonemapping;
     if(acquired)throw std::runtime_error("Vulkan settings must be applied before frame acquisition");
     const bool lighting_changed=rt_enabled&&(
+        config.rt_quality!=settings.rt_quality||config.rt_debug!=settings.rt_debug||
+        config.rt_samples!=settings.rt_samples||config.rt_radius!=settings.rt_radius||
+        config.sun_angle!=settings.sun_angle||config.sky_strength!=settings.sky_strength||
+        config.rt_volume!=settings.rt_volume||
         config.ray_shadows!=settings.ray_shadows||config.ray_reflections!=settings.ray_reflections||
         config.ray_ao!=settings.ray_ao||config.ray_contacts!=settings.ray_contacts||
         config.ray_area_lights!=settings.ray_area_lights||config.ray_gi!=settings.ray_gi||
@@ -369,8 +491,10 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
             config.virtual_light_red!=settings.virtual_light_red||config.virtual_light_green!=settings.virtual_light_green||
             config.virtual_light_blue!=settings.virtual_light_blue)));
     if(resources||history_changed||lighting_changed||config.reference_fov!=settings.reference_fov)ao_history.valid=fsr_valid=false;
+    if(bool(config.rt_quality)!=bool(settings.rt_quality))ray_pipelines_ready=false;
     // Optical flow sees post-processed color. Upscaling and AO operate before these adjustments.
-    if(config.fsr_frame_generation&&(config.gamma!=settings.gamma||config.bloom!=settings.bloom||
+    if(config.reference_fov!=settings.reference_fov||config.auto_exposure!=settings.auto_exposure)exposure.valid=false;
+    if(config.fsr_frame_generation&&(config.gamma!=settings.gamma||config.bloom!=settings.bloom||config.auto_exposure!=settings.auto_exposure||
        (config.hdr_tonemapping&&config.exposure_ev!=settings.exposure_ev)))fsr_color_changed=true;
     if(resources)wait_idle();
     settings=config;samples=config.msaa?static_cast<VkSampleCountFlagBits>(config.msaa):VK_SAMPLE_COUNT_1_BIT;
@@ -413,7 +537,13 @@ void VulkanRenderer::State::service_window() {
 void VulkanRenderer::State::retire_frame(FrameSlot& frame) {
     if(frame.recording)throw std::runtime_error("Vulkan cannot retire a recording frame");
     if(frame.submitted){checked(vkWaitForFences(device,1,&frame.fence,VK_TRUE,UINT64_MAX),"wait reusable frame");completed_serial=std::max(completed_serial,frame.serial);frame.submitted=false;}
-    if(frame.timed) {
+    const auto slot=unsigned(&frame-frames.data());
+    if(gpu_csv&&gpu_csv->rows[slot].native) {
+        double total{};
+        checked(gpu_csv->collect(*this,slot,total),"read completed GPU pass timestamps");
+        if(frame.timed)gpu_times.push_back(total);
+        frame.timed=false;
+    }else if(frame.timed) {
         std::uint64_t ticks[2]{};
         checked(vkGetQueryPoolResults(device,frame.timestamps,0,2,sizeof ticks,ticks,sizeof ticks[0],
                                      VK_QUERY_RESULT_64_BIT),"read completed GPU timestamps");
@@ -459,11 +589,16 @@ void VulkanRenderer::State::submit_frame() {
     frame.submitted=true;frame.serial=++submission_serial;swap_images[image_index].in_flight=frame.fence;frame_rendered=true;
 }
 bool VulkanRenderer::State::present() {
+    const auto primary=frame_index;
+    auto finish=[&](bool ok) {
+        if(gpu_csv)gpu_csv->presented(*this,primary,ok);
+        return ok;
+    };
     if(!generated_pending) {
         const bool ok=present_one();
         if(ok&&capture_mode==CaptureMode::ordinary)++frame_counts.native;
         if(!ok)fsr_valid=false;
-        return ok;
+        return finish(ok);
     }
     generated_pending=false;
     // Each presentation owns its own acquire semaphore and swapchain image.
@@ -472,9 +607,9 @@ bool VulkanRenderer::State::present() {
     if(present_mode!=VK_PRESENT_MODE_FIFO_KHR)
         checked(vkWaitForFences(device,1,&frames[frame_index].fence,VK_TRUE,UINT64_MAX),"wait interpolated frame");
     const auto midpoint=std::chrono::steady_clock::now();
-    if(!present_one()){fsr_valid=false;return false;}
+    if(!present_one()){fsr_valid=false;return finish(false);}
     ++frame_counts.generated;
-    if(!begin_frame(true)){fsr_valid=false;return false;}
+    if(!begin_frame(true)){fsr_valid=false;frames[primary].timed=false;return finish(false);}
     auto& frame=frames[frame_index];
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -487,8 +622,8 @@ bool VulkanRenderer::State::present() {
         std::this_thread::sleep_until(midpoint+std::chrono::duration<float,std::milli>(fsr_period_ms*.5f));
     const bool ok=present_one();
     if(ok)++frame_counts.native;
-    else fsr_valid=false;
-    return ok;
+    else {fsr_valid=false;frames[primary].timed=false;}
+    return finish(ok);
 }
 bool VulkanRenderer::State::present_one() {
     if(!acquired||!frame_rendered)return false;
@@ -682,19 +817,26 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     }
     auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin frame command");frame.recording=true;
-    if(timing) {
+    const bool detailed=gpu_csv&&scene.level&&(scene.gameplay_frame||timing);
+    const unsigned queries=detailed?GpuCsv::query_count:2;
+    if(timing||detailed) {
         if(!frame.timestamps) {
             VkQueryPoolCreateInfo pool{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             pool.queryType=VK_QUERY_TYPE_TIMESTAMP;
-            pool.queryCount=2;
+            pool.queryCount=gpu_csv?GpuCsv::query_count:2;
             checked(vkCreateQueryPool(device,&pool,nullptr,&frame.timestamps),"create GPU timestamp pool");
         }
-        vkCmdResetQueryPool(frame.command,frame.timestamps,0,2);
+        vkCmdResetQueryPool(frame.command,frame.timestamps,0,queries);
         vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,frame.timestamps,0);
     }
+    auto stamp=[&](unsigned index){
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,index);
+    };
     if(rt_enabled)record_acceleration(frame.command);
+    if(detailed)stamp(1);
     upload_material_tables(frame.command);
     if(fsr_active)record_fsr_inputs(frame.command,scene);
+    if(detailed)stamp(2);
     const bool filter=(gpu_frame.flags[1]&32u)!=0;
     store_scene=previous_scene.framebuffer&&scene.level&&!(original.motion_blur&&scene.player_effect);
     const bool receiver_pass=filter||store_scene;
@@ -706,15 +848,18 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
         end_target(frame.command,receiver);
         if(filter)bind_material_tables(receiver.color.view);
     }
+    if(detailed)stamp(3);
     begin_target(frame.command,scene_target,scene.clear_color);
     record_world_entities(frame.command,scene,CaptureMode::ordinary);record_history_consume(frame.command,scene);
+    if(detailed)stamp(4);
     record_post(frame.command,quads);
     end_target(frame.command,output_target);
     if(store_scene)record_scene_history(frame.command);
     record_output_to_swapchain(frame.command);
-    if(timing)vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,frame.timestamps,1);
+    if(timing||detailed)stamp(queries-1);
     submit_frame();
     frame.timed=timing;
+    if(detailed)gpu_csv->submitted(*this,scene);
     fsr_valid=fsr_active;
     if(fsr_active) {
         ++fsr_index;
@@ -722,12 +867,12 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     }
     previous_scene_valid=store_scene;
     ao_history.valid=receiver_pass;
-    if(receiver_pass||fsr_active) {
+    if(receiver_pass||fsr_active||exposure.valid||gpu_frame.transport[0]) {
         if(receiver_pass)ao_history.write^=1u;
         ao_history.camera=camera;
         ao_history.projection=view_projection;
         ao_history.tick=tick_milliseconds;
-        ao_history.phase=gpu_frame.ao[2]+1;
+        if(receiver_pass||fsr_active)ao_history.phase=gpu_frame.ao[2]+1;
     }
     if(fsr_active)commit_fsr_inputs();
 }

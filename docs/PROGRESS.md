@@ -4,6 +4,8 @@ The original game media stays on the player's machine. These results describe se
 
 ## What changed
 
+- **0.1.8** adds optional [physical Vulkan lighting](LIGHTING_ARCHITECTURE.md). The chapter 2 [stop and resume test](LIGHTING_VALIDATION.md#camera-stop-and-static-grain-in-018) now checks the first repeated frame, not just a settled camera. See [GPU measurements](GPU_PERFORMANCE.md) for preset tradeoffs.
+
 - **Audio** — Apply the source's minimum distance before the first mixer callback. The imported-data test checks initial gain and stereo samples during playback, pause and resume. It rejects deliberately muted dialogue and music.
 - **Opening and checkpoints** — The opening now samples a newly started first-draw camera clip on the following animation pass. The hallway replay records which collision stopped the player and verifies the actual checkpoint reload through the menu.
 - **Controls** — Keyboard menus, a mapped controller and isolated chapter starts support repeatable checks. The optional SDL3 display probe leaves the running game on SDL2.

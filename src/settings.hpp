@@ -29,6 +29,14 @@ struct Settings {
     bool fsr_upscale{}, fsr_frame_generation{};
     std::string fsr_quality{"custom"}; // Existing profiles use render_scale.
     float exposure_ev{0.0f};
+    // Zero retains the legacy Vulkan path, including existing RT profiles.
+    int rt_quality{}, rt_debug{}, rt_samples{2};
+    int rt_max_height{}; // Optional cap on the scaled world, never the UI or FSR input.
+    float rt_radius{22.0f}; // AO radius in world units.
+    float sun_angle{0.53f}; // Full angular diameter in degrees.
+    float sky_strength{1.0f};
+    bool rt_volume{}, auto_exposure{};
+    float adaptation_speed{1.5f};
     // Explicit enhancement; original baked lighting is never a runtime sun.
     bool virtual_light_enabled{};
     float virtual_light_azimuth{0.0f}, virtual_light_elevation{60.0f};
@@ -45,6 +53,7 @@ Settings read_settings(const std::filesystem::path& path);
 // Check feature combinations after any renderer override. Reading remains
 // permissive here so that a stale selection can be corrected in the launcher.
 void validate_fsr(const Settings& settings);
+void validate_lighting(const Settings& settings);
 void write_settings(const std::filesystem::path& path, const Settings& settings);
 std::filesystem::path user_data_directory();
 std::filesystem::path user_settings_file();

@@ -7,6 +7,8 @@ layout(set=0,binding=11,std430) readonly buffer RayInstances { GpuRayInstance pu
 layout(set=0,binding=12,std430) readonly buffer PrimitiveMap { uint pusu_primitive_map[]; };
 // Per fragment only: material.frag writes this before any discard/divergence.
 float pusu_ray_receiver_footprint=0.0;
+uint traceCount=0u, candidateCount=0u;
+float historyConfidence=0.0, localVariance=0.0;
 
 bool pusu_ray_finite(float value) { return !isnan(value)&&!isinf(value); }
 vec3 pusu_ray_unit(vec3 value) {
@@ -38,6 +40,7 @@ bool pusu_ray_triangle(in rayQueryEXT query,bool committed,out uint instance_id,
     return instance_id<uint(instances.length())&&triangle_id<uint(triangles.length())&&triangles[triangle_id].vertices.w==instance_id;
 }
 bool pusu_ray_candidate(in rayQueryEXT query,vec3 origin,vec3 direction,float footprint) {
+    ++candidateCount;
     if(rayQueryGetIntersectionTypeEXT(query,false)!=gl_RayQueryCandidateIntersectionTriangleEXT)return false;
     uint instance_id,triangle_id;
     if(!pusu_ray_triangle(query,false,instance_id,triangle_id))return false;
@@ -78,7 +81,8 @@ float pusu_ray_visibility(vec3 position,vec3 unit_normal,vec3 direction,float ex
     vec3 origin=pusu_ray_origin(position,normal,ray,epsilon);
     if(!pusu_finite(origin))return 1.0;
     rayQueryEXT query;
-    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsNoOpaqueEXT,
+    ++traceCount;
+    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsCullBackFacingTrianglesEXT,
                           0xff,origin,epsilon*0.25,ray,extent);
     while(rayQueryProceedEXT(query))if(pusu_ray_candidate(query,origin,ray,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
     return rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT?1.0:0.0;
@@ -117,7 +121,8 @@ float pusu_contact_visibility(vec3 position,vec3 face) {
     vec3 origin=position+n*epsilon;
     vec3 up=vec3(0,0,1);
     rayQueryEXT query;
-    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsNoOpaqueEXT,2,origin,epsilon*0.25,up,reach);
+    ++traceCount;
+    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsCullBackFacingTrianglesEXT,2,origin,epsilon*0.25,up,reach);
     while(rayQueryProceedEXT(query))
         if(pusu_ray_candidate(query,origin,up,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
     if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)return 1.0;
@@ -145,6 +150,12 @@ vec3 pusu_ao_rotation() {
     h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;
     return vec3(h&1023u,(h>>10)&1023u,h>>20)*vec3(1.0/1024.0,1.0/1024.0,1.0/4096.0);
 }
+#ifdef PUSU_PHYSICAL
+#include "physical_direct.glsl"
+#include "transport.glsl"
+const float guideRange=1.0;
+#else
+const float guideRange=0.20;
 float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
     indirect=vec3(0);
     bool receiver=draw.flags==4u;
@@ -185,7 +196,7 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
         bool second=gi&&(frame.flags.y&64u)!=0u;
         for(int segment=0;segment<(second?2:1);++segment) {
             rayQueryEXT query;
-            rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsNoOpaqueEXT,0xff,start,bias*0.25,ray,gi?reach:radius);
+            rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsCullBackFacingTrianglesEXT,0xff,start,bias*0.25,ray,gi?reach:radius);
             while(rayQueryProceedEXT(query))
                 if(pusu_ray_candidate(query,start,ray,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
             if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)break;
@@ -218,6 +229,7 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
     if(weight>0.0)indirect=min(indirect*(0.20/weight),vec3(0.20));
     return weight>0.0?1.0-0.30*occlusion/weight:1.0;
 }
+#endif
 // Single-sample receiver RGBA32F: age + visibility/2, positive clip W,
 // octahedral normal as an exact 20-bit integer, stable world geometry ID + 1.
 float pusu_ao_pack(vec3 n) {
@@ -239,22 +251,34 @@ vec3 pusu_ao_unpack(float code) {
 vec4 pusu_encode_receiver(vec4 guide,vec3 diffuse) {
     if(frame.ao.w==0u)return guide;
     guide.x=floor(guide.x)*2048.0+round(clamp((fract(guide.x)*2.0-0.70)/0.30,0.0,1.0)*2047.0);
-    guide.xzw+=65536.0*round(sqrt(clamp(diffuse/0.20,0.0,1.0))*255.0);
+    guide.xzw+=65536.0*round(sqrt(clamp(diffuse/guideRange,0.0,1.0))*255.0);
     return guide;
 }
-bool pusu_ao_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 diffuse) {
+bool pusu_guide_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 codes) {
     if(any(lessThan(pixel,ivec2(0)))||any(greaterThanEqual(pixel,size)))return false;
     guide=texelFetch(images[frame.ao.x],pixel,0);
-    diffuse=vec3(0);
+    codes=vec3(0);
     if(frame.ao.w!=0u) {
-        vec3 rgb=floor(guide.xzw/65536.0)/255.0;
-        diffuse=rgb*rgb*0.20;
+        codes=floor(guide.xzw/65536.0);
         guide.xzw=mod(guide.xzw,65536.0);
+#ifdef PUSU_PHYSICAL
+        // Use the same fractional precision at every age through 24.
+        float halfVisibility=0.35+0.15*mod(guide.x,2048.0)/2047.0;
+        guide.x=floor(guide.x/2048.0)+round(halfVisibility*524288.0)/524288.0;
+#else
         guide.x=floor(guide.x/2048.0)+0.35+0.15*mod(guide.x,2048.0)/2047.0;
+#endif
     }
     return guide.w==float(instances[draw.instance].metadata.x+1u)&&
            abs(abs(guide.y)-depth)<=clamp(depth*0.003,0.03,1.0)&&
            dot(normal,pusu_ao_unpack(guide.z))>0.985;
+}
+bool pusu_ao_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,out vec3 diffuse) {
+    vec3 codes;
+    if(!pusu_guide_tap(pixel,size,normal,depth,guide,codes))return false;
+    vec3 rgb=codes/255.0;
+    diffuse=rgb*rgb*guideRange;
+    return true;
 }
 vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     vec3 normal=pusu_ray_unit(face);
@@ -262,10 +286,60 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
        instances[draw.instance].metadata.x>=(frame.ao.w!=0u?0xffffu:0xffffffu))return vec4(0);
     if(dot(normal,frame.camera_time.xyz-position)<0.0)normal=-normal;
     vec3 diffuse;
+#ifdef PUSU_PHYSICAL
+    // Keep the same strata across camera cuts, motion and rest. Newly
+    // exposed pixels still trace fresh paths; they never borrow invalid taps.
+    if(frame.ao.w!=0u&&frame.transport.x<=3u&&
+       (instances[draw.instance].metadata.w&16u)==0u)
+        receiverSamples=max(1,int(frame.transport.z)/2);
+#endif
     float current=pusu_ray_ambient_visibility(position,face,diffuse);
+#ifdef PUSU_PHYSICAL
+    if((instances[draw.instance].metadata.w&16u)!=0u)
+        return pusu_encode_receiver(vec4(1.0+0.5*current,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
+            float(instances[draw.instance].metadata.x+1u)),diffuse);
+#endif
     vec4 result=vec4(1.0+0.5*current,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
                      float(instances[draw.instance].metadata.x+1u));
     if(frame.ao.y==0u)return pusu_encode_receiver(result,diffuse);
+#ifdef PUSU_PHYSICAL
+    if(!referenceMode()) {
+        // One validated texel is sufficient for the one-code history limit.
+        // Keep it in packed space: no bilinear mixing across surfaces and
+        // no second encode/decode cycle on the motion path.
+        vec4 packed=pusu_encode_receiver(result,diffuse);
+        if(frame.ao.w==0u)packed.x=round(packed.x*524288.0)/524288.0;
+        ivec2 size=textureSize(images[frame.ao.x],0);
+        ivec2 pixel=ivec2(gl_FragCoord.xy);
+        float depth=result.y;
+        if(frame.ao_previous_projection!=frame.view_projection) {
+            vec4 clip=frame.ao_previous_projection*vec4(position,1);
+            if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||
+               any(greaterThan(abs(clip.xyz),vec3(clip.w))))return packed;
+            vec2 uv=clip.xy/clip.w*vec2(0.5,-0.5)+0.5;
+            if(length(uv-gl_FragCoord.xy/vec2(size))>0.12)return packed;
+            pixel=ivec2(uv*vec2(size));
+            depth=clip.w;
+        }
+        vec4 old;vec3 prior;
+        if(!pusu_guide_tap(pixel,size,normal,depth,old,prior)||old.y<=0.0)return packed;
+        float previous=fract(old.x)*2.0;
+        float delta=abs(current-previous);
+        if(delta>0.15)return packed;
+        float age=min(floor(old.x),delta>0.075?3.0:23.0);
+        if(frame.ao.w==0u) {
+            packed.x=age+1.0+0.5*clamp(previous,current-0.0005,current+0.0005);
+        } else {
+            // Interval projection is idempotent on a repeated observation.
+            vec3 fresh=floor(packed.xzw/65536.0);
+            packed.xzw+=65536.0*clamp(prior-fresh,vec3(-1),vec3(1));
+            float visibility=mod(packed.x,2048.0);
+            float oldVisibility=round((previous-0.70)*(2047.0/0.30));
+            packed.x+=age*2048.0+clamp(oldVisibility-visibility,-3.0,3.0);
+        }
+        return packed;
+    }
+#endif
     vec4 clip=frame.ao_previous_projection*vec4(position,1);
     if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||any(greaterThan(abs(clip.xyz),vec3(clip.w))))return pusu_encode_receiver(result,diffuse);
     ivec2 size=textureSize(images[frame.ao.x],0);
@@ -294,9 +368,12 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     float count=min(round(age/weight)+1.0,delta>0.075?4.0:24.0);
     if(frame.ao.w!=0u) {
         vec3 prior=irradiance/weight;
-        // A bright object may enter the sampling cone without changing contact AO.
         float change=length(prior-diffuse);
+#ifdef PUSU_PHYSICAL
+        float blend=(1.0-1.0/min(count,12.0))*(1.0-smoothstep(0.125,0.425,change));
+#else
         float blend=(1.0-1.0/min(count,12.0))*(1.0-smoothstep(0.025,0.085,change));
+#endif
         diffuse=mix(diffuse,prior,blend);
     }
     result.x=count+0.5*mix(previous,current,1.0/count);
@@ -311,23 +388,43 @@ float pusu_ao_spatial(vec3 position,vec3 face,out vec3 indirect) {
     vec4 center;
     if(!pusu_ao_tap(pixel,size,normal,depth,center,indirect))return -1.0;
     float visibility=fract(center.x)*2.0;
-    vec3 sum=4.0*indirect;float support=4.0;
-    float total=4.0*visibility,weight=4.0;
+    historyConfidence=clamp((floor(center.x)-1.0)/11.0,0.0,1.0);
+#ifdef PUSU_PHYSICAL
+    float centerWeight=referenceMode()?4.0:1.5;
+#else
+    const float centerWeight=4.0;
+#endif
+    float moment=centerWeight*visibility*visibility;
+    vec3 sum=centerWeight*indirect;float support=centerWeight;
+    float total=centerWeight*visibility,weight=centerWeight;
     for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
         if(x==0&&y==0)continue;
         vec4 neighbor;vec3 rgb;
         if(!pusu_ao_tap(pixel+ivec2(x,y),size,normal,depth,neighbor,rgb))continue;
         float v=fract(neighbor.x)*2.0;
-        float w=(x==0||y==0?2.0:1.0)*(1.0-smoothstep(0.02,0.08,abs(v-visibility)));
+        float edge=smoothstep(0.02,0.08,abs(v-visibility));
+#ifdef PUSU_PHYSICAL
+        // A single near hit changes visibility by up to 0.22. Rejecting all
+        // such neighbors isolates noisy pixels even on one continuous wall.
+        if(frame.transport.x<=3u&&frame.transport.z<=4u)
+            edge*=frame.transport.z<=2u?0.25:0.5;
+#endif
+        float w=(x==0||y==0?1.0+0.25*centerWeight:1.0)*(1.0-edge);
         if(frame.ao.w!=0u) {
-            float tap=w*(1.0-smoothstep(0.015,0.065,length(rgb-indirect)));
+            float rangeWeight=1.0-smoothstep(0.015,0.065,length(rgb-indirect)*(0.20/guideRange));
+#ifdef PUSU_PHYSICAL
+            if(!referenceMode())rangeWeight=max(rangeWeight,0.65);
+#endif
+            float tap=w*rangeWeight;
             sum+=tap*rgb;
             support+=tap;
         }
         total+=v*w;
+        moment+=v*v*w;
         weight+=w;
     }
     indirect=sum/support;
+    localVariance=max(0.0,moment/weight-(total/weight)*(total/weight));
     return clamp(total/weight,0.70,1.0);
 }
 vec3 pusu_ray_reflection(uint instance_id,uint pass_id,PusuSurface surface,vec3 incident,vec3 probe_rgb,float lod) {
@@ -349,7 +446,7 @@ vec3 pusu_ray_reflection(uint instance_id,uint pass_id,PusuSurface surface,vec3 
     vec3 origin=pusu_ray_origin(surface.position,normal,direction,epsilon);
     if(!pusu_finite(origin))return probe_rgb;
     rayQueryEXT query;
-    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsNoOpaqueEXT,0xff,origin,epsilon*0.25,direction,extent);
+    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsCullBackFacingTrianglesEXT,0xff,origin,epsilon*0.25,direction,extent);
     while(rayQueryProceedEXT(query)) {
         float candidate_distance=rayQueryGetIntersectionTEXT(query,false);
         float candidate_footprint=initial+spread*candidate_distance;

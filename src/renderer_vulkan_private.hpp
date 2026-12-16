@@ -60,6 +60,7 @@ struct alignas(16) GpuPass {
     std::array<std::uint32_t,4> modes{}; // RGB (0 constant/1 vertex/3 entity), alpha (0 none/1 GT0/2 LT128/3 GE128/4 EQ0), flags, source mode
     std::array<std::uint32_t,4> blend{}; // MaterialBlendFactor source/dest, depth (test bit0/write bit1/equal bit2), MaterialCull
     std::array<float,4> parameters{}; // polygon offset/ray LOD, or font cell sample bounds when flag64
+    std::array<float,4> pbr{};
 };
 // Pass flags: UI=1, legacy UV clamp=2, fog=4, eligible RT cube=8,
 // new-light base contribution=16. Original cube-option/capture exclusion omits the draw entirely.
@@ -86,7 +87,7 @@ struct alignas(16) GpuCoverage {
     std::array<std::uint32_t,4> passes{}; // first coverage-pass table index/count, MaterialCull, classification
 };
 struct alignas(16) GpuAreaLight {
-    std::array<float,4> center_area{},normal{},color{};
+    std::array<float,4> center_area{},normal{},color{},axis_u{},axis_v{};
 };
 // Five visible emissive windows in the largest retail set.
 using AreaLights=std::array<GpuAreaLight,8>;
@@ -99,6 +100,8 @@ struct alignas(16) GpuFrame {
     AreaLights area_lights{};
     Matrix ao_previous_projection{render_identity};
     std::array<std::uint32_t,4> ao{}; // image index, history valid, phase, reserved
+    std::array<std::uint32_t,4> transport{};
+    std::array<float,4> optics{};
 };
 struct DrawPush { std::uint32_t instance{},pass{},flags{},history_layer{}; };
 struct FsrInputPush {
@@ -113,8 +116,8 @@ struct FsrPose {
     std::uint64_t topology{};
     std::vector<Vec3> positions;
 };
-static_assert(sizeof(GpuPass)==144&&sizeof(GpuInstance)==160&&sizeof(GpuTriangle)==32&&
-              sizeof(GpuGeometry)==32&&sizeof(GpuRayInstance)==16&&sizeof(GpuCoverage)==16&&sizeof(GpuAreaLight)==48&&sizeof(GpuFrame)==704&&sizeof(DrawPush)==16);
+static_assert(sizeof(GpuPass)==160&&sizeof(GpuInstance)==160&&sizeof(GpuTriangle)==32&&
+              sizeof(GpuGeometry)==32&&sizeof(GpuRayInstance)==16&&sizeof(GpuCoverage)==16&&sizeof(GpuAreaLight)==80&&sizeof(GpuFrame)==992&&sizeof(DrawPush)==16);
 struct GeometryIdentity {
     std::uint64_t generation{},object{},geometry_generation{},pose_revision{};
     std::uint32_t part{},surface{invalid_id};bool transient{};
@@ -134,6 +137,7 @@ struct DrawGeometry {
     std::uint64_t topology_signature{},payload_signature{},last_submission{};
 };
 struct PassMaterial {
+    std::array<float,4> pbr{};
     std::vector<MaterialPass> passes; // owned finalized original stack, not reparsed/depth-refinalized
     std::vector<std::uint32_t> image_ids;
     std::vector<std::vector<std::uint32_t>> animation_ids;
@@ -173,7 +177,7 @@ struct PipelineKey {
     VkRenderPass render_pass{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     Primitive primitive{Primitive::triangles};MaterialCull cull{MaterialCull::back};
     MaterialBlendFactor source{MaterialBlendFactor::one},destination{MaterialBlendFactor::zero};
-    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{};
+    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{},physical{},early{},guide{};
     float polygon_offset{};
     bool operator==(const PipelineKey&) const=default;
 };
@@ -184,14 +188,14 @@ struct AccelerationArena {
     std::vector<BufferRange> available;
 };
 struct Acceleration {
-    VkDeviceSize scratch_offset{};
+    VkDeviceSize scratch_offset{},update_scratch{};
     VkAccelerationStructureKHR handle{};BufferRange storage,indices;
-    BufferRange vertex_range;VkDeviceAddress address{};std::vector<std::uint32_t> admitted_to_original,candidate_map,candidate_indices;
-    std::uint64_t topology_signature{},pose_revision{},last_submission{},vertex_signature{};
+    BufferRange vertex_range;VkDeviceAddress address{};std::vector<std::uint32_t> admitted_to_original;
+    std::uint64_t topology_signature{},vertex_signature{};
     Bounds admitted_bounds{};Matrix admission_model{render_identity};
-    std::uint64_t source_signature{},generation{},rejected_nonfinite{},rejected_degenerate{},unsupported_attributes{};
-    std::uint32_t triangle_base{};bool admission_valid{};
-    std::uint32_t geometry{},primitive_count{},vertex_count{};bool updateable{},needs_build{},update_pending{};
+    std::uint64_t source_payload{},source_topology{},generation{},rejected_nonfinite{},rejected_degenerate{},unsupported_attributes{};
+    std::uint32_t triangle_base{},index_count{};Primitive primitive{};VkIndexType index_type{};
+    std::uint32_t geometry{},primitive_count{},vertex_count{};bool admission_valid{},needs_build{},update_pending{};
 };
 struct RayCoverageStats {
     std::uint64_t admitted_triangles{},nonfinite_triangles{},degenerate_triangles{},invalid_instances{},
@@ -202,6 +206,7 @@ struct History {
     std::uint32_t side{},write{},warmup{},order{},tick{};std::uint64_t effect_serial{};
 };
 struct ShaderModules {
+    VkShaderModule physical{},opaque{},guide{};
     VkShaderModule fsr_inputs_vertex{},fsr_inputs_fragment{};
     VkShaderModule material_vertex{},material_fragment{},material_ray_fragment{},fullscreen_vertex{},post_fragment{},history_fragment{};
 };
@@ -223,6 +228,8 @@ struct VulkanRenderer::State {
     std::vector<vk_detail::SwapImage> swap_images;
     std::array<vk_detail::FrameSlot,2> frames;
     std::uint64_t timestamp_mask{};
+    struct GpuCsv;
+    std::unique_ptr<GpuCsv> gpu_csv;
     bool timing{};
     std::vector<double> gpu_times;
     VkCommandPool immediate_pool{};VkCommandBuffer immediate_command{};VkFence immediate_fence{};
@@ -275,6 +282,12 @@ struct VulkanRenderer::State {
     bool camera_continuous() const;
     bool receiver_history_valid() const { return ao_history.valid&&camera_continuous(); }
     VkRenderPass output_render_pass{};VkSampler post_sampler{},history_sampler{},guide_sampler{};
+    struct ExposureHistory {
+        vk_detail::Target meter,stops[2];
+        std::uint64_t generation{};
+        std::uint32_t current{},tick{};
+        bool valid{};
+    } exposure;
     VkPipelineLayout material_layout{},post_layout{};
     VkDescriptorSetLayout material_descriptors{},post_descriptors{};
     vk_detail::ShaderModules shaders;

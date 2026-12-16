@@ -36,11 +36,12 @@ PROBE = r"""
 """
 
 
-def replay(binary, data, run, rays):
+def replay(binary, data, run, rays, physical):
     run.mkdir()
     settings = run / "settings.ini"
     settings.write_text("renderer=vulkan\nwidth=1024\nheight=768\nvsync=0\nmsaa=0\n"
                         f"ray_tracing={int(rays)}\nray_area_lights=1\nhdr_tonemapping=1\n"
+                        f"rt_quality={3 if physical else 0}\n"
                         "virtual_light_enabled=0\nray_shadows=0\nray_reflections=0\n")
     env = dict(os.environ, TMPDIR=str(run), XDG_DATA_HOME=str(run), XDG_CONFIG_HOME=str(run),
                XDG_CACHE_HOME=str(run), SDL_AUDIODRIVER="dummy", VK_LOADER_DEBUG="layer",
@@ -76,12 +77,13 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("data", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--physical", action="store_true")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(mode=0o700, parents=True)
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         probe = build_probe(args.build.resolve(), Path(tmp), PROBE, fixed_step=True)
-        results = [replay(probe, args.data.resolve(), out / name, rays)
+        results = [replay(probe, args.data.resolve(), out / name, rays, args.physical)
                    for name, rays in (("ray-query", True), ("raster", False))]
     report = json.dumps(results, indent=2)
     (out / "report.json").write_text(report + "\n")

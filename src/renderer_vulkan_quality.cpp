@@ -17,8 +17,10 @@ struct QualityPush {
     float dx{},dy{},gamma{1},exposure{};
     float strength{},alpha{1};std::uint32_t temporal{},packed{};
     Matrix previous_clip{};
+    std::uint32_t physical{},debug{},auto_exposure{};
+    float adaptation{};
 };
-static_assert(sizeof(QualityPush)==112&&offsetof(QualityPush,previous_clip)==48&&offsetof(QualityPush,dx)==16&&offsetof(QualityPush,strength)==32);
+static_assert(sizeof(QualityPush)==128&&offsetof(QualityPush,physical)==112&&offsetof(QualityPush,previous_clip)==48&&offsetof(QualityPush,dx)==16&&offsetof(QualityPush,strength)==32);
 Image& sampled(Target& target) {return target.samples==VK_SAMPLE_COUNT_1_BIT?target.color:target.resolve;}
 bool srgb_format(VkFormat format) {
     return format==VK_FORMAT_B8G8R8A8_SRGB||format==VK_FORMAT_R8G8B8A8_SRGB||format==VK_FORMAT_A8B8G8R8_SRGB_PACK32;
@@ -114,7 +116,8 @@ template<class State> void screen_draw(State& s,VkCommandBuffer command,VkPipeli
         {s.history_sampler,s.history.image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {s.guide_sampler,push.temporal?s.ao_history.targets[s.ao_history.write].color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
         {s.guide_sampler,push.temporal?s.ao_history.targets[s.ao_history.write^1u].color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-        {s.guide_sampler,push.temporal?s.previous_scene.color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        {s.guide_sampler,push.temporal?s.previous_scene.color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {s.guide_sampler,push.auto_exposure?s.exposure.stops[s.exposure.current].color.view:source.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     std::array<VkWriteDescriptorSet,std::size(infos)> writes{};
     for(std::uint32_t i=0;i<writes.size();++i){auto& w=writes[i];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=set;w.dstBinding=i;
         w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;w.pImageInfo=&infos[i];}
@@ -127,6 +130,33 @@ template<class State> void sampled_layout(State& s,VkCommandBuffer cmd,Image& im
     s.transition_image(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT,
                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
 }
+template<class State> void record_exposure(State& s,VkCommandBuffer cmd,Image& scene) {
+    auto& history=s.exposure;
+    if(!history.meter.framebuffer) {
+        make_target(s,history.meter,{16,16},VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
+        for(auto& target:history.stops)
+            make_target(s,target,{1,1},VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
+    }
+    // Meter scene radiance, never bloom, display gamma, or the native interface.
+    QualityPush meter;meter.operation=7;
+    meter.dx=1.f/history.meter.extent.width;meter.dy=1.f/history.meter.extent.height;
+    s.begin_target(cmd,history.meter,{});
+    screen_draw(s,cmd,s.blur_pipeline,scene,scene,meter);
+    s.end_target(cmd,history.meter);
+
+    const bool continuous=history.valid&&history.generation==s.generation&&s.camera_continuous();
+    const float seconds=float(s.tick_milliseconds-history.tick)*.001f;
+    QualityPush reduce;reduce.operation=8;
+    reduce.adaptation=continuous?-std::expm1(-s.settings.adaptation_speed*seconds):1.f;
+    // On a cut the shader ignores the second input. Never bind uninitialized history.
+    auto& previous=continuous?history.stops[history.current].color:history.meter.color;
+    history.current^=1u;
+    auto& next=history.stops[history.current];
+    s.begin_target(cmd,next,{});
+    screen_draw(s,cmd,s.blur_pipeline,history.meter.color,previous,reduce);
+    s.end_target(cmd,next);
+    history.tick=s.tick_milliseconds;history.generation=s.generation;history.valid=true;
+}
 void viewport(VkCommandBuffer command,VkExtent2D extent) {
     VkViewport value{0,float(extent.height),float(extent.width),-float(extent.height),0,1};VkRect2D scissor{{0,0},extent};
     vkCmdSetViewport(command,0,1,&value);vkCmdSetScissor(command,0,1,&scissor);
@@ -138,7 +168,7 @@ template<class State> void invalidate(State& s,const Buffer& buffer) {
 } // namespace
 
 void VulkanRenderer::State::initialize_quality() {
-    std::array<VkDescriptorSetLayoutBinding,6> bindings{};
+    std::array<VkDescriptorSetLayoutBinding,7> bindings{};
     for(std::uint32_t i=0;i<bindings.size();++i){bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;}
     VkDescriptorSetLayoutCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};descriptors.bindingCount=std::uint32_t(bindings.size());descriptors.pBindings=bindings.data();
@@ -172,9 +202,16 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
     try {
         // Keep extent and projection tied to the drawable. Only the world viewport scales.
         const auto scaled=[&](unsigned n){return std::max(1u,(n*unsigned(settings.render_scale)+50u)/100u);};
-        const auto world=settings.fsr_upscale && settings.fsr_quality!="custom"
+        auto world=settings.fsr_upscale && settings.fsr_quality!="custom"
             ? Fsr3Upscaler::render_extent(size,settings.fsr_quality)
             : VkExtent2D{scaled(size.width),scaled(size.height)};
+        // A refresh-oriented ceiling on scaled presets; native and FSR modes
+        // retain their exact extent contracts. Round width to the nearest pixel.
+        if(rt_enabled&&settings.rt_quality&&settings.render_scale<100&&!settings.fsr_upscale&&
+           settings.rt_max_height&&world.height>unsigned(settings.rt_max_height)) {
+            world.height=unsigned(settings.rt_max_height);
+            world.width=std::max(1u,unsigned((std::uint64_t(size.width)*world.height+size.height/2)/size.height));
+        }
         make_target(*this,scene_target,world,VK_FORMAT_R16G16B16A16_SFLOAT,samples,true);
         if(settings.render_scale<100&&settings.temporal_upscale)
             make_target(*this,previous_scene,world,VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
@@ -230,6 +267,9 @@ void VulkanRenderer::State::destroy_targets() noexcept {
     store_scene=previous_scene_valid=false;
     release_target(*this,output_target);release_target(*this,cube_target);
     for(auto& target:blur_targets)release_target(*this,target);
+    release_target(*this,exposure.meter);
+    for(auto& target:exposure.stops)release_target(*this,target);
+    exposure={};
     release_target(*this,history.target);release_target(*this,history.display_target);
     if(history.layer_view)vkDestroyImageView(device,history.layer_view,nullptr);
     destroy_image(history.image);
@@ -337,8 +377,10 @@ void VulkanRenderer::State::record_interpolation(VkCommandBuffer cmd,std::span<c
     compose(output_target,fsr_hudless.color);
 }
 void VulkanRenderer::State::record_post(VkCommandBuffer cmd,std::span<const InterfaceQuad> quads) {
+    const bool physical_post=rt_enabled&&settings.rt_quality>0&&capture_mode==CaptureMode::ordinary&&level;
+    const auto debug=physical_post?settings.rt_debug:0;
     auto temporal=[&](QualityPush& push) {
-        if(!store_scene||!previous_scene_valid||!receiver_history_valid()||ao_history.projection==view_projection)return;
+        if(debug||!store_scene||!previous_scene_valid||!receiver_history_valid()||ao_history.projection==view_projection)return;
         const float fov=camera.reference_fov_degrees>0?camera.reference_fov_degrees:settings.reference_fov;
         const auto projection=perspective(fov,float(extent.width)/extent.height,camera.near_plane,1.0e11f);
         push.previous_clip=multiply(ao_history.projection,inverse_unchecked(camera.view));
@@ -365,17 +407,22 @@ void VulkanRenderer::State::record_post(VkCommandBuffer cmd,std::span<const Inte
     if(!settings.hdr_tonemapping&&!interpolate)record_interface(cmd,quads);
     end_target(cmd,composite);
     auto& scene=sampled(composite);QualityPush push;push.hdr=settings.hdr_tonemapping;push.gamma=settings.gamma;push.exposure=settings.exposure_ev;
-    if(settings.bloom) {
+    const bool meter=physical_post&&push.hdr&&settings.auto_exposure&&(!debug||debug==21);
+    if(meter)record_exposure(*this,cmd,scene);
+    else exposure.valid=false;
+    const bool bloom=settings.bloom&&!debug;
+    if(bloom) {
         push.operation=1;begin_target(cmd,blur_targets[0],{0,0,0,1});screen_draw(*this,cmd,blur_pipeline,scene,scene,push);end_target(cmd,blur_targets[0]);
         push.operation=2;const auto half=blur_targets[0].extent;
         for(unsigned i=0;i<4;++i){push.dx=1.0f/half.width;push.dy=0;
             begin_target(cmd,blur_targets[1],{0,0,0,1});screen_draw(*this,cmd,blur_pipeline,blur_targets[0].color,scene,push);end_target(cmd,blur_targets[1]);
             push.dx=0;push.dy=1.0f/half.height;begin_target(cmd,blur_targets[0],{0,0,0,1});screen_draw(*this,cmd,blur_pipeline,blur_targets[1].color,scene,push);end_target(cmd,blur_targets[0]);}
     }
-    push.operation=0;push.dx=push.dy=0;push.strength=settings.bloom?0.25f:0;
+    push.operation=0;push.dx=push.dy=0;push.strength=bloom?0.25f:0;
+    push.physical=physical_post;push.debug=debug;push.auto_exposure=meter;
     if(settings.hdr_tonemapping)temporal(push);
     begin_target(cmd,interpolate?fsr_hudless:output_target,{0,0,0,1});
-    screen_draw(*this,cmd,post_pipeline,scene,settings.bloom?blur_targets[0].color:scene,push);
+    screen_draw(*this,cmd,post_pipeline,scene,bloom?blur_targets[0].color:scene,push);
     // The linear post sampler upscales HDR directly to the drawable before interface draws.
     if(interpolate)record_interpolation(cmd,quads);
     else if(settings.hdr_tonemapping)record_interface(cmd,quads);

@@ -3,13 +3,13 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
-struct GpuPass { mat4 tc_matrix; vec4 constant_color; uvec4 binding; uvec4 modes; uvec4 blend; vec4 parameters; };
+struct GpuPass { mat4 tc_matrix; vec4 constant_color; uvec4 binding; uvec4 modes; uvec4 blend; vec4 parameters; vec4 pbr; };
 struct GpuInstance { mat4 model; vec4 normal0; vec4 normal1; vec4 normal2; vec4 entity_color; uvec4 ranges; uvec4 metadata; };
 struct GpuGeometry { uvec4 addresses; uvec4 counts; };
 struct GpuTriangle { uvec4 vertices; uvec4 source; };
 struct GpuCoverage { uvec4 passes; };
-struct GpuAreaLight { vec4 center_area; vec4 normal; vec4 color; };
-layout(set=0,binding=0,std140) uniform Frame { mat4 view; mat4 view_projection; vec4 camera_time; vec4 fog_color; vec4 fog_parameters; vec4 light_direction; vec4 light_color; vec4 quality; uvec4 flags; GpuAreaLight area_lights[8]; mat4 ao_previous_projection; uvec4 ao; } frame;
+struct GpuAreaLight { vec4 center_area; vec4 normal; vec4 color; vec4 axis_u; vec4 axis_v; };
+layout(set=0,binding=0,std140) uniform Frame { mat4 view; mat4 view_projection; vec4 camera_time; vec4 fog_color; vec4 fog_parameters; vec4 light_direction; vec4 light_color; vec4 quality; uvec4 flags; GpuAreaLight area_lights[8]; mat4 ao_previous_projection; uvec4 ao; uvec4 transport; vec4 optics; } frame;
 layout(set=0,binding=1,std430) readonly buffer Passes { GpuPass passes[]; };
 layout(set=0,binding=2,std430) readonly buffer Instances { GpuInstance instances[]; };
 layout(set=0,binding=3,std430) readonly buffer Geometries { GpuGeometry geometries[]; };

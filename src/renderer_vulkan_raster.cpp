@@ -1,4 +1,5 @@
 #include "renderer_vulkan_private.hpp"
+#include "physical_material.hpp"
 #include "renderer_vulkan_shaders.hpp"
 #include <squish.h>
 #include <algorithm>
@@ -102,6 +103,7 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
         out.binding={image,sampler,cube?1u:0u,tc};out.modes={rgb,p.alpha_test?unsigned(*p.alpha_test)+1:0,flags,unsigned(p.source_mode)};
         out.blend={unsigned(p.blend_source),unsigned(p.blend_destination),(!i.interface&&p.depth_test?1u:0u)|(!i.interface&&p.depth_write?2u:0u)|(p.depth_function==MaterialDepthFunc::equal?4u:0u),unsigned(i.interface?MaterialCull::none:m.cull)};
         out.parameters[0]=m.polygon_offset;
+        out.pbr=m.pbr;
         // Keep the 2D extent stable across divergent ray hits, including animated textures.
         if(!i.interface&&!cube&&s.rt_enabled) {
             const auto& bound=s.images.at(image).image;
@@ -124,8 +126,18 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
     if(g.index_type==VK_INDEX_TYPE_UINT16)expand(g.indices16);else expand(g.indices32);
     assert(s.gpu_triangles.size()-gi.ranges[3]==(g.primitive==Primitive::triangle_strip?(g.index_count>=2?g.index_count-2:0):g.index_count/3));
     assert(s.gpu_instances.size()==s.prepared_instances.size());
+    // Only fuse adjacent paint × lightmap with unambiguous depth and coverage.
+    // Keep the original stack for alpha candidates, FSR inputs and legacy draws.
+    if(s.rt_enabled&&i.pass_count>=2) {
+        const auto& a=s.gpu_passes[i.first_pass];
+        const auto& b=s.gpu_passes[i.first_pass+1];
+        if((a.modes[2]&16u)&&(b.modes[2]&32u)&&b.blend[0]==4&&b.blend[1]==0&&
+           !b.modes[1]&&!a.binding[2]&&!b.binding[2]&&a.binding[3]+b.binding[3]==1&&
+           ((a.modes[2]|b.modes[2])&128u))
+            gi.ranges[2]=i.first_pass+1;
+    }
     if(i.world&&!g.dynamic&&!g.sky&&!g.overlay&&!g.camera_dependent)gi.metadata[3]|=8u;
-    if((s.fsr_inputs_target.framebuffer||(s.previous_scene.framebuffer&&(gi.metadata[3]&8u)))&&std::any_of(m.passes.begin(),m.passes.end(),[](const auto& p) {
+    if((s.fsr_inputs_target.framebuffer||((s.previous_scene.framebuffer||(s.settings.rt_quality&&s.settings.ray_ao_filter))&&(gi.metadata[3]&8u)))&&std::any_of(m.passes.begin(),m.passes.end(),[](const auto& p) {
         return p.animation||p.texture.kind==MaterialTextureKind::avi||p.rgb_gen==MaterialRgbGen::wave||
             p.tc_gen==MaterialTcGen::environment||p.tc_gen==MaterialTcGen::cube||!p.tc_mods.empty();
     }))gi.metadata[3]|=16u;
@@ -138,6 +150,11 @@ void VulkanRenderer::State::initialize_raster() {
     auto module=[&](auto& words){VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};info.codeSize=words.size()*sizeof(std::uint32_t);info.pCode=words.data();VkShaderModule result{};checked(vkCreateShaderModule(device,&info,nullptr,&result),"Create embedded shader");return result;};
     shaders.fsr_inputs_vertex=module(vk_shaders::fsr_inputs_vertex_spv);shaders.fsr_inputs_fragment=module(vk_shaders::fsr_inputs_fragment_spv);
     shaders.material_vertex=module(vk_shaders::material_vertex_spv);shaders.material_fragment=module(vk_shaders::material_fragment_spv);if(rt_enabled)shaders.material_ray_fragment=module(vk_shaders::material_ray_fragment_spv);shaders.fullscreen_vertex=module(vk_shaders::fullscreen_vertex_spv);shaders.post_fragment=module(vk_shaders::post_fragment_spv);shaders.history_fragment=module(vk_shaders::history_fragment_spv);
+    if(rt_enabled) {
+        shaders.physical=module(vk_shaders::material_physical_fragment_spv);
+        shaders.opaque=module(vk_shaders::material_physical_opaque_spv);
+        shaders.guide=module(vk_shaders::material_physical_guide_spv);
+    }
     auto& limits=properties.limits;unsigned storage=rt_enabled?8:6;unsigned resource_reserve=storage+20+(rt_enabled?1:0);
     if(limits.maxPerStageResources<=resource_reserve||limits.maxPerStageDescriptorSamplers<19||limits.maxDescriptorSetSamplers<19||limits.maxPerStageDescriptorStorageBuffers<storage)throw std::runtime_error("Vulkan material descriptor limits cannot hold original raster tables");
     image_descriptor_capacity=std::min({limits.maxPerStageDescriptorSampledImages/2,limits.maxDescriptorSetSampledImages/2,(limits.maxPerStageResources-resource_reserve)/2,4096u});
@@ -175,6 +192,9 @@ void VulkanRenderer::State::destroy_raster() noexcept {
     destroy_buffer(interface_index_buffer);
     destroy_buffer(particle_triangle_index_buffer);
     for(auto& p:pipelines)if(p.pipeline)vkDestroyPipeline(device,p.pipeline,nullptr);pipelines.clear();for(auto& s:samplers){if(s)vkDestroySampler(device,s,nullptr);s={};}if(font_sampler)vkDestroySampler(device,font_sampler,nullptr);font_sampler={};
+    if(shaders.physical){vkDestroyShaderModule(device,shaders.physical,nullptr);shaders.physical={};}
+    if(shaders.opaque){vkDestroyShaderModule(device,shaders.opaque,nullptr);shaders.opaque={};}
+    if(shaders.guide){vkDestroyShaderModule(device,shaders.guide,nullptr);shaders.guide={};}
     VkShaderModule* modules[]{&shaders.fsr_inputs_vertex,&shaders.fsr_inputs_fragment,&shaders.material_vertex,&shaders.material_fragment,&shaders.material_ray_fragment,&shaders.fullscreen_vertex,&shaders.post_fragment,&shaders.history_fragment};for(auto* m:modules){if(*m)vkDestroyShaderModule(device,*m,nullptr);*m={};}
     if(material_layout)vkDestroyPipelineLayout(device,material_layout,nullptr);if(material_descriptors)vkDestroyDescriptorSetLayout(device,material_descriptors,nullptr);material_layout={};material_descriptors={};geometry.clear();dynamic_geometry_ids.clear();images.clear();
     pass_materials.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();interface_geometry.clear();world_vertices.clear();world_geometry.clear();world_order.clear();world_bounds.clear();capture_images.clear();lightmap_images.clear();level=nullptr;generation=std::numeric_limits<std::uint64_t>::max();
@@ -247,6 +267,7 @@ std::uint32_t VulkanRenderer::State::admit_material(const Material& material) {
     material_ids[&material]=id;
     auto& owned=pass_materials[id];if(owned.signature!=signature){owned.passes=material.passes;owned.deforms=material.deforms;owned.cull=material.cull;owned.lightgrid=material.lightgrid;owned.sort=material.sort;owned.sky=material.sky;owned.polygon_offset=material.polygon_offset;owned.surface_light=material.surface_light;owned.mipmaps=material.mipmaps;owned.picmip=material.picmip;owned.compression=material.compression;owned.fog=material.fog;owned.name=material.name;owned.signature=signature;owned.image_ids.resize(material.passes.size());owned.animation_ids.resize(material.passes.size());
         material_coverage[id]=classify_coverage(owned);
+        if(rt_enabled)owned.pbr=physical_material(material);
         for(unsigned k=0;k<material.passes.size();++k){auto& p=material.passes[k];owned.image_ids[k]=admit_image(p.texture,material);auto& animation=owned.animation_ids[k];animation.clear();if(p.animation)for(auto& frame:p.animation->frames)animation.push_back(admit_texture(frame,material.picmip,material.compression));}}
     owned.prepared_revision=prepare_revision;return id;
 }
@@ -335,6 +356,10 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
                 auto& light=area_lights[light_count++];
                 light.center_area={center.x,center.y,center.z,area};
                 light.normal={normal.x,normal.y,normal.z,0};
+                const auto u=(v[1].position-v[0].position)*0.5f;
+                const auto w=(v[3].position-v[0].position)*0.5f;
+                light.axis_u={u.x,u.y,u.z,float(geometry.size()+1)};
+                light.axis_v={w.x,w.y,w.z,0};
                 const auto& color=m.passes.front().color;
                 light.color={color[0]/255.f,color[1]/255.f,color[2]/255.f,std::min(m.surface_light/50.f,1.f)};
             }
@@ -548,6 +573,7 @@ VkPipeline VulkanRenderer::State::material_pipeline(const PipelineKey& key) {
 VkPipeline VulkanRenderer::State::create_material_pipeline(const PipelineKey& key) const {
     if(key.rays&&(!rt_enabled||!shaders.material_ray_fragment))throw std::runtime_error("Requested ray-query material pipeline is unavailable");
     std::array<VkPipelineShaderStageCreateInfo,2> stages{};for(auto& s:stages){s.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;s.pName="main";}stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=shaders.material_vertex;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=key.rays?shaders.material_ray_fragment:shaders.material_fragment;
+    if(key.physical)stages[1].module=key.guide?shaders.guide:key.early?shaders.opaque:shaders.physical;
     if(key.fsr_input){stages[0].module=shaders.fsr_inputs_vertex;stages[1].module=shaders.fsr_inputs_fragment;}
     VkVertexInputBindingDescription vertex{0,sizeof(RenderVertex),VK_VERTEX_INPUT_RATE_VERTEX};constexpr std::array<VkVertexInputAttributeDescription,5> attributes{{{0,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(RenderVertex,position)},{1,0,VK_FORMAT_R32G32_SFLOAT,offsetof(RenderVertex,uv)},{2,0,VK_FORMAT_R32G32_SFLOAT,offsetof(RenderVertex,light_uv)},{3,0,VK_FORMAT_R32G32B32_SFLOAT,offsetof(RenderVertex,normal)},{4,0,VK_FORMAT_R32G32B32A32_SFLOAT,offsetof(RenderVertex,color)}}};
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};input.vertexBindingDescriptionCount=1;input.pVertexBindingDescriptions=&vertex;input.vertexAttributeDescriptionCount=std::uint32_t(attributes.size());input.pVertexAttributeDescriptions=attributes.data();
@@ -597,6 +623,17 @@ PipelineKey material_key(const Target& target,const DrawGeometry& g,const GpuPas
     key.polygon_offset=(p.modes[2]&64u)?0:p.parameters[0];
     return key;
 }
+void select_transport(PipelineKey& key,const GpuPass& pass,bool receiver) {
+    if(!key.physical)return;
+    if(!(pass.modes[2]&16u)) {
+        // Sky, overlays and masks do not need the path integrator.
+        key.physical=false;
+        key.rays=!receiver&&(pass.modes[2]&8u);
+        return;
+    }
+    key.early=pass.modes[1]==0; // Discarded alpha must never commit depth.
+    key.guide=key.early&&receiver;
+}
 bool receiver_key(PipelineKey& key) {
     if(!key.depth_test||!key.depth_write||key.equal)return false;
     key.blend=false; // Unsupported depth writers mask history on moving/disoccluded samples.
@@ -618,8 +655,12 @@ void VulkanRenderer::State::warm_ray_pipelines() {
             for(unsigned n=0;n<instance.pass_count;++n) {
                 const auto& pass=gpu_passes[instance.first_pass+n];
                 auto key=material_key(scene_target,g,pass,false,gpu_frame.flags[0],true);
-                queue(key);
+                key.physical=settings.rt_quality!=0;
+                auto world=key;
+                select_transport(world,pass,false);
+                queue(world);
                 if(!receiver_key(key))continue;
+                select_transport(key,pass,true);
                 for(const auto& target:ao_history.targets)if(target.render_pass) {
                     key.render_pass=target.render_pass;
                     key.samples=target.samples;
@@ -657,6 +698,9 @@ void VulkanRenderer::State::draw_instance(VkCommandBuffer command,std::uint32_t 
         auto key=material_key(*active_target,g,p,interface,gpu_frame.flags[0],
                               rt_enabled&&!interface&&capture_mode==CaptureMode::ordinary);
         if(receiver&&!receiver_key(key))continue;
+        key.physical=key.rays&&settings.rt_quality!=0&&active_target!=&fsr_inputs_target;
+        if(key.physical&&ordinal==1&&gpu_instances[instance_id].ranges[2]==id)continue;
+        select_transport(key,p,receiver);
         if(active_target==&fsr_inputs_target) {
             if(!key.depth_test&&!key.blend)continue;
             key.fsr_input=true;
