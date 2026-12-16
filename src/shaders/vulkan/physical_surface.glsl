@@ -50,6 +50,9 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
         baked*=pusu_decode(second.rgb);
         if(p.binding.w==1u)paint=pusu_decode(texel.rgb);
     } else if(p.binding.w==1u)paint=vec3(0.5);
+    // The paired texture above uses implicit derivatives. Ray hits below
+    // use explicit mips, so no covered pixel needs a helper's lighting.
+    if(gl_HelperInvocation)return vec4(0);
     if(!pusu_pass_accepts_alpha(draw.pass,c.a))discard;
     vec3 view=pusu_ray_unit(frame.camera_time.xyz-s.position);
     vec3 facet=pusu_ray_unit(face);

@@ -117,7 +117,7 @@ void VulkanRenderer::State::destroy_ray_tracing() noexcept {
             arena->blocks.clear();arena->available.clear();
         }
     }
-    gpu_ray_instances.clear();primitive_map.clear();
+    gpu_ray_instances.clear();
 }
 
 vk_detail::Coverage VulkanRenderer::State::classify_coverage(const vk_detail::PassMaterial& material) const {
@@ -143,7 +143,7 @@ vk_detail::Coverage VulkanRenderer::State::classify_coverage(const vk_detail::Pa
 }
 
 void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
-    gpu_ray_instances.clear();primitive_map.clear();ray_coverage={};
+    ray_coverage={};
     if(!settings.ray_tracing||capture_mode!=CaptureMode::ordinary)return;
     if(!create_acceleration)throw std::runtime_error("Hardware ray query requested without an enabled RT device");
     auto& structures=blas[frame_index];auto& instances_to_build=ray_build_instances[frame_index];
@@ -363,9 +363,16 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         acceleration.primitive_count=static_cast<std::uint32_t>(count);
         if(gpu_ray_instances.size()>=0x1000000||gpu_ray_instances.size()>=acceleration_properties.maxInstanceCount)
             throw std::runtime_error("Vulkan TLAS instance count exceeds device or customIndex limits");
-        if(primitive_map.size()>std::numeric_limits<std::uint32_t>::max()-count)
-            throw std::runtime_error("Vulkan RT primitive map exceeds uint32");
-        GpuRayInstance record;record.mapping={instance_id,static_cast<std::uint32_t>(primitive_map.size()),static_cast<std::uint32_t>(count),0};
+        // Admission visits original ordinals in order. Close holes in this
+        // frame's hit table only after the BLAS has consumed the original indices.
+        // Even on a cached pose, the table was freshly expanded for this frame.
+        const auto& admitted=acceleration.admitted_to_original;
+        const auto first=admitted.front();
+        if(admitted.back()-first!=count-1) {
+            for(std::size_t k=1;k<count;++k)
+                if(first+k!=admitted[k])gpu_triangles[first+k]=gpu_triangles[admitted[k]];
+        }
+        GpuRayInstance record;record.mapping={instance_id,first,static_cast<std::uint32_t>(count),0};
         VkAccelerationStructureInstanceKHR build{};
         for(unsigned row=0;row<3;++row)for(unsigned col=0;col<4;++col)build.transform.matrix[row][col]=instance.model[col*4+row];
         build.instanceCustomIndex=static_cast<std::uint32_t>(gpu_ray_instances.size());
@@ -392,7 +399,6 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         if(index==instances_to_build.size())instances_to_build.push_back(build);
         else if(!unchanged)instances_to_build[index]=build;
         gpu_ray_instances.push_back(record);
-        primitive_map.insert(primitive_map.end(),acceleration.admitted_to_original.begin(),acceleration.admitted_to_original.end());
         ray_coverage.admitted_triangles+=count;
     }
     instances_to_build.resize(gpu_ray_instances.size());

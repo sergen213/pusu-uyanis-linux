@@ -42,7 +42,7 @@ struct FrameSlot {
     VkCommandPool pool{};VkCommandBuffer command{};
     VkDescriptorPool descriptors{};
     std::vector<UploadBlock> uploads;
-    std::array<SceneTable,13> scene_tables; // indexed by material descriptor binding
+    std::array<SceneTable,10> scene_tables; // indexed by material descriptor binding
     std::vector<Buffer> retired_buffers;
     std::vector<Image> retired_images;
     std::vector<VkAccelerationStructureKHR> retired_acceleration;
@@ -80,14 +80,10 @@ struct alignas(16) GpuInstance {
 };
 struct alignas(16) GpuTriangle {
     std::array<std::uint32_t,4> vertices{}; // local vertex IDs a,b,c; instance ID
-    std::array<std::uint32_t,4> source{}; // original primitive ordinal, geometry ID, coverage ID, reserved
-};
-struct alignas(16) GpuGeometry {
-    std::array<std::uint32_t,4> addresses{}; // low/high vertex BDA, low/high index BDA
-    std::array<std::uint32_t,4> counts{}; // vertex count, index count, index16 flag, vertex stride (14 DWORDs)
+    std::array<std::uint32_t,4> source{}; // original primitive ordinal, vertex stride in words, low/high vertex BDA
 };
 struct alignas(16) GpuRayInstance {
-    std::array<std::uint32_t,4> mapping{}; // prepared instance ID, admitted-to-original map base/count, reserved
+    std::array<std::uint32_t,4> mapping{}; // prepared instance ID, first BLAS-ordered triangle, count, reserved
 };
 struct alignas(16) GpuCoverage {
     std::array<std::uint32_t,4> passes{}; // first coverage-pass table index/count, MaterialCull, classification
@@ -123,7 +119,7 @@ struct FsrPose {
     std::vector<Vec3> positions;
 };
 static_assert(sizeof(GpuPass)==160&&sizeof(GpuInstance)==160&&sizeof(GpuTriangle)==32&&
-              sizeof(GpuGeometry)==32&&sizeof(GpuRayInstance)==16&&sizeof(GpuCoverage)==16&&sizeof(GpuAreaLight)==80&&sizeof(GpuFrame)==992&&sizeof(DrawPush)==16);
+              sizeof(GpuRayInstance)==16&&sizeof(GpuCoverage)==16&&sizeof(GpuAreaLight)==80&&sizeof(GpuFrame)==992&&sizeof(DrawPush)==16);
 struct GeometryIdentity {
     std::uint64_t generation{},object{},geometry_generation{},pose_revision{};
     std::uint32_t part{},surface{invalid_id};bool transient{};
@@ -185,7 +181,7 @@ struct PipelineKey {
     VkRenderPass render_pass{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     Primitive primitive{Primitive::triangles};MaterialCull cull{MaterialCull::back};
     MaterialBlendFactor source{MaterialBlendFactor::one},destination{MaterialBlendFactor::zero};
-    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{},physical{},early{},guide{},depth_only{};
+    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{},physical{},early{},guide{},depth_only{},indirect_only{};
     float polygon_offset{};
     bool operator==(const PipelineKey&) const=default;
 };
@@ -338,14 +334,12 @@ struct VulkanRenderer::State {
     std::vector<vk_detail::GpuPass> gpu_passes;
     std::vector<vk_detail::GpuInstance> gpu_instances;
     std::vector<vk_detail::GpuTriangle> gpu_triangles;
-    std::vector<vk_detail::GpuGeometry> gpu_geometry;
     std::vector<vk_detail::GpuRayInstance> gpu_ray_instances;
-    std::vector<std::uint32_t> primitive_map;
     std::vector<vk_detail::GpuCoverage> gpu_coverage;
     std::vector<std::uint32_t> coverage_passes;
     vk_detail::GpuFrame gpu_frame;
     vk_detail::AreaLights area_lights{};
-    vk_detail::BufferRange frame_range,passes_range,instances_range,geometry_range,triangles_range,coverage_range,coverage_passes_range,ray_instances_range,primitive_map_range;
+    vk_detail::BufferRange frame_range,passes_range,instances_range,ray_instances_range,triangles_range,coverage_range,coverage_passes_range;
     VkDescriptorSet active_material_set{};
     std::array<std::vector<vk_detail::Acceleration>,2> blas;
     std::array<vk_detail::Acceleration,2> tlas;

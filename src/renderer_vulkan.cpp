@@ -120,7 +120,7 @@ Candidate select_device(VkInstance instance,VkSurfaceKHR surface) {
         if(vkGetPhysicalDeviceImageFormatProperties(physical,VK_FORMAT_R16G16B16A16_SFLOAT,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,0,&color_properties)!=VK_SUCCESS||vkGetPhysicalDeviceImageFormatProperties(physical,current.depth,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,0,&depth_properties)!=VK_SUCCESS)continue;
         const auto sample_counts=color_properties.sampleCounts&depth_properties.sampleCounts&limits.framebufferColorSampleCounts&limits.framebufferDepthSampleCounts&limits.framebufferStencilSampleCounts;
         if(!(sample_counts&VK_SAMPLE_COUNT_1_BIT))continue;
-        current.rays=ray_extensions&&acceleration.accelerationStructure&&ray.rayQuery&&(families[current.graphics].queueFlags&VK_QUEUE_COMPUTE_BIT)&&limits.maxPerStageDescriptorStorageBuffers>=8&&limits.maxDescriptorSetStorageBuffers>=8&&limits.maxPerStageResources>=33;
+        current.rays=ray_extensions&&acceleration.accelerationStructure&&ray.rayQuery&&(families[current.graphics].queueFlags&VK_QUEUE_COMPUTE_BIT)&&limits.maxPerStageResources>=31;
         if(current.rays) {
             VkPhysicalDeviceAccelerationStructurePropertiesKHR as{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
             VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};properties.pNext=&as;vkGetPhysicalDeviceProperties2(physical,&properties);
@@ -511,7 +511,9 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
             config.virtual_light_red!=settings.virtual_light_red||config.virtual_light_green!=settings.virtual_light_green||
             config.virtual_light_blue!=settings.virtual_light_blue)));
     if(resources||history_changed||lighting_changed||config.reference_fov!=settings.reference_fov)ao_history.valid=fsr_valid=false;
-    if(bool(config.rt_quality)!=bool(settings.rt_quality))ray_pipelines_ready=false;
+    if(bool(config.rt_quality)!=bool(settings.rt_quality)||(config.rt_quality==5)!=(settings.rt_quality==5)||
+       config.virtual_light_enabled!=settings.virtual_light_enabled||config.ray_area_lights!=settings.ray_area_lights)
+        ray_pipelines_ready=false;
     // Optical flow sees post-processed color. Upscaling and AO operate before these adjustments.
     if(config.reference_fov!=settings.reference_fov||config.auto_exposure!=settings.auto_exposure)exposure.valid=false;
     if(config.fsr_frame_generation&&(config.gamma!=settings.gamma||config.bloom!=settings.bloom||config.auto_exposure!=settings.auto_exposure||
@@ -852,13 +854,13 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     mark(GpuCsv::acquire);
     fsr_active=false;
     prepare_frame_geometry(scene);
-    if(rt_enabled && scene.level && !ray_pipelines_ready)warm_ray_pipelines();
     prepare_fsr(scene);
     mark(GpuCsv::geometry);
     if(rt_enabled) {
         prepare_acceleration(scene);
         update_ray_parameters(scene);
         gpu_frame.ao[3]=(gpu_frame.flags[1]&(32u|4u))==(32u|4u)&&settings.ray_gi_filter;
+        if(scene.level&&!ray_pipelines_ready)warm_ray_pipelines();
     }
     auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin frame command");frame.recording=true;

@@ -64,6 +64,10 @@ void main() {
         if(!pusu_pass_accepts_alpha(draw.pass,base.a))discard;
 #endif
         output_color=vec4(0);
+#ifdef PUSU_PHYSICAL
+        // Receiver derivatives and implicit alpha samples are complete.
+        if(gl_HelperInvocation)return;
+#endif
         if((p.modes.z&16u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u) {
 #ifdef PUSU_RAY_QUERY
             if((frame.flags.y&32u)!=0u)

@@ -5,14 +5,12 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 struct GpuPass { mat4 tc_matrix; vec4 constant_color; uvec4 binding; uvec4 modes; uvec4 blend; vec4 parameters; vec4 pbr; };
 struct GpuInstance { mat4 model; vec4 normal0; vec4 normal1; vec4 normal2; vec4 entity_color; uvec4 ranges; uvec4 metadata; };
-struct GpuGeometry { uvec4 addresses; uvec4 counts; };
 struct GpuTriangle { uvec4 vertices; uvec4 source; };
 struct GpuCoverage { uvec4 passes; };
 struct GpuAreaLight { vec4 center_area; vec4 normal; vec4 color; vec4 axis_u; vec4 axis_v; };
 layout(set=0,binding=0,std140) uniform Frame { mat4 view; mat4 view_projection; vec4 camera_time; vec4 fog_color; vec4 fog_parameters; vec4 light_direction; vec4 light_color; vec4 quality; uvec4 flags; GpuAreaLight area_lights[8]; mat4 ao_previous_projection; uvec4 ao; uvec4 transport; vec4 optics; } frame;
 layout(set=0,binding=1,std430) readonly buffer Passes { GpuPass passes[]; };
 layout(set=0,binding=2,std430) readonly buffer Instances { GpuInstance instances[]; };
-layout(set=0,binding=3,std430) readonly buffer Geometries { GpuGeometry geometries[]; };
 layout(set=0,binding=4,std430) readonly buffer Triangles { GpuTriangle triangles[]; };
 layout(set=0,binding=5) uniform texture2D images[];
 layout(set=0,binding=6) uniform textureCube cubes[];
@@ -30,10 +28,9 @@ layout(push_constant) uniform Draw {
 } draw;
 struct PusuSurface { vec3 position; vec3 normal; vec2 uv; vec2 light_uv; vec4 color; uint triangle_id; vec2 barycentrics; };
 bool pusu_finite(vec3 v) { return !any(isnan(v))&&!any(isinf(v)); }
-PusuSurface pusu_vertex(uint geometry_id,uint vertex_id) {
-    GpuGeometry g=geometries[geometry_id];
-    VertexWords data=VertexWords(uint64_t(g.addresses.x)|(uint64_t(g.addresses.y)<<32));
-    uint k=vertex_id*g.counts.w;
+PusuSurface pusu_vertex(uvec4 source,uint vertex_id) {
+    VertexWords data=VertexWords(uint64_t(source.z)|(uint64_t(source.w)<<32));
+    uint k=vertex_id*source.y;
     PusuSurface s;
     s.position=vec3(data.words[k],data.words[k+1],data.words[k+2]);
     s.uv=vec2(data.words[k+3],data.words[k+4]);s.light_uv=vec2(data.words[k+5],data.words[k+6]);
@@ -47,7 +44,7 @@ PusuSurface pusu_world_surface(uint instance_id,PusuSurface s) {
 }
 PusuSurface pusu_triangle_surface(uint triangle_id,vec2 barycentrics) {
     GpuTriangle t=triangles[triangle_id];
-    PusuSurface a=pusu_vertex(t.source.y,t.vertices.x),b=pusu_vertex(t.source.y,t.vertices.y),c=pusu_vertex(t.source.y,t.vertices.z);
+    PusuSurface a=pusu_vertex(t.source,t.vertices.x),b=pusu_vertex(t.source,t.vertices.y),c=pusu_vertex(t.source,t.vertices.z);
     vec3 w=vec3(1-barycentrics.x-barycentrics.y,barycentrics);PusuSurface s;
     s.position=a.position*w.x+b.position*w.y+c.position*w.z;s.normal=a.normal*w.x+b.normal*w.y+c.normal*w.z;
     s.uv=a.uv*w.x+b.uv*w.y+c.uv*w.z;s.light_uv=a.light_uv*w.x+b.light_uv*w.y+c.light_uv*w.z;
@@ -76,44 +73,54 @@ vec4 pusu_sample_coordinates(uint pass_id,vec3 coordinates,float lod) {
     if((p.modes.z&64u)!=0u)uv=clamp(uv,p.parameters.xy,p.parameters.zw);
     return lod<0?texture(sampler2D(images[nonuniformEXT(p.binding.x)],samplers[nonuniformEXT(p.binding.y)]),uv):textureLod(sampler2D(images[nonuniformEXT(p.binding.x)],samplers[nonuniformEXT(p.binding.y)]),uv,lod);
 }
-vec4 pusu_sample_texture(uint instance_id,uint pass_id,PusuSurface s,vec3 view_origin,vec3 view_direction,float lod) {
-    vec3 coordinates;
-    if(s.triangle_id!=0xffffffffu) {
-        GpuTriangle t=triangles[s.triangle_id];vec3 w=vec3(1-s.barycentrics.x-s.barycentrics.y,s.barycentrics);
-        PusuSurface a=pusu_world_surface(instance_id,pusu_vertex(t.source.y,t.vertices.x));
-        PusuSurface b=pusu_world_surface(instance_id,pusu_vertex(t.source.y,t.vertices.y));
-        PusuSurface c=pusu_world_surface(instance_id,pusu_vertex(t.source.y,t.vertices.z));
-        a.triangle_id=b.triangle_id=c.triangle_id=s.triangle_id;
-        vec3 ca=pusu_coordinates(pass_id,a,view_origin,view_direction),cb=pusu_coordinates(pass_id,b,view_origin,view_direction),cc=pusu_coordinates(pass_id,c,view_origin,view_direction);
-        if(!pusu_finite(ca)||!pusu_finite(cb)||!pusu_finite(cc))return vec4(uintBitsToFloat(0x7fc00000u));
-        coordinates=ca*w.x+cb*w.y+cc*w.z;
-        if(!pusu_finite(coordinates)||(passes[pass_id].binding.z!=0u&&!(dot(coordinates,coordinates)>0)))return vec4(uintBitsToFloat(0x7fc00000u));
-        if(lod<=-2) {
-            GpuPass p=passes[pass_id];float footprint=-2-lod;
-            vec3 e1=b.position-a.position,e2=c.position-a.position,n=cross(e1,e2);
-            float d11=dot(e1,e1),d12=dot(e1,e2),d22=dot(e2,e2),det=d11*d22-d12*d12;
-            if(!(det>0)||isnan(det)||isinf(det))return vec4(uintBitsToFloat(0x7fc00000u));
-            footprint/=max(abs(dot(normalize(n),normalize(view_direction))),0.0001);
-            vec3 dual1=(e1*d22-e2*d12)/det,dual2=(e2*d11-e1*d12)/det;
-            vec3 delta1=cb-ca,delta2=cc-ca;
-            float density;
-            if(p.binding.z!=0u) {
-                if(!(dot(ca,ca)>0&&dot(cb,cb)>0&&dot(cc,cc)>0))return vec4(uintBitsToFloat(0x7fc00000u));
-                delta1=normalize(cb)-normalize(ca);delta2=normalize(cc)-normalize(ca);
-                vec3 gx=dual1*delta1.x+dual2*delta2.x,gy=dual1*delta1.y+dual2*delta2.y,gz=dual1*delta1.z+dual2*delta2.z;
-                float side=float(textureSize(samplerCube(cubes[nonuniformEXT(p.binding.x)],samplers[nonuniformEXT(p.binding.y)]),0).x);
-                density=max(max(length(gx),length(gy)),length(gz))*side;
-            }else {
-                vec2 size=p.parameters.yz;
-                vec3 gx=dual1*delta1.x+dual2*delta2.x,gy=dual1*delta1.y+dual2*delta2.y;
-                density=max(length(gx)*size.x,length(gy)*size.y);
-            }
-            float texels=footprint*density;
-            if(isnan(texels)||isinf(texels))return vec4(uintBitsToFloat(0x7fc00000u));
-            lod=max(0,log2(max(texels,1)));
+// The projected ray cone and world-space dual basis belong to the hit,
+// not to a texture layer. Keep the per-vertex tc transform before interpolation.
+struct PusuCone { vec3 dual1; vec3 dual2; float footprint; };
+PusuCone pusu_cone(vec3 a,vec3 b,vec3 c,vec3 direction,float lod) {
+    vec3 e1=b-a,e2=c-a,n=cross(e1,e2);
+    float d11=dot(e1,e1),d12=dot(e1,e2),d22=dot(e2,e2),det=d11*d22-d12*d12;
+    if(!(det>0)||isinf(det))return PusuCone(vec3(0),vec3(0),-1);
+    float footprint=(-2-lod)/max(abs(dot(normalize(n),normalize(direction))),0.0001);
+    return PusuCone((e1*d22-e2*d12)/det,(e2*d11-e1*d12)/det,footprint);
+}
+vec4 pusu_sample_triangle(uint pass_id,vec3 w,vec3 ca,vec3 cb,vec3 cc,PusuCone cone,float lod,bool cube) {
+    if(!pusu_finite(ca)||!pusu_finite(cb)||!pusu_finite(cc))return vec4(uintBitsToFloat(0x7fc00000u));
+    vec3 coordinates=ca*w.x+cb*w.y+cc*w.z;
+    if(!pusu_finite(coordinates)||(cube&&!(dot(coordinates,coordinates)>0)))return vec4(uintBitsToFloat(0x7fc00000u));
+    GpuPass p=passes[pass_id];
+    if(lod<=-2) {
+        if(cone.footprint<0)return vec4(uintBitsToFloat(0x7fc00000u));
+        vec3 delta1=cb-ca,delta2=cc-ca;
+        if(cube) {
+            if(!(dot(ca,ca)>0&&dot(cb,cb)>0&&dot(cc,cc)>0))return vec4(uintBitsToFloat(0x7fc00000u));
+            delta1=normalize(cb)-normalize(ca);delta2=normalize(cc)-normalize(ca);
         }
-    }else coordinates=pusu_coordinates(pass_id,s,view_origin,view_direction);
+        vec3 gx=cone.dual1*delta1.x+cone.dual2*delta2.x;
+        vec3 gy=cone.dual1*delta1.y+cone.dual2*delta2.y;
+        float density;
+        if(cube) {
+            vec3 gz=cone.dual1*delta1.z+cone.dual2*delta2.z;
+            float side=float(textureSize(samplerCube(cubes[nonuniformEXT(p.binding.x)],samplers[nonuniformEXT(p.binding.y)]),0).x);
+            density=max(max(length(gx),length(gy)),length(gz))*side;
+        } else density=max(length(gx)*p.parameters.y,length(gy)*p.parameters.z);
+        float texels=cone.footprint*density;
+        if(isnan(texels)||isinf(texels))return vec4(uintBitsToFloat(0x7fc00000u));
+        lod=max(0,log2(max(texels,1)));
+    }
     return pusu_sample_coordinates(pass_id,coordinates,lod);
+}
+vec4 pusu_sample_texture(uint instance_id,uint pass_id,PusuSurface s,vec3 view_origin,vec3 view_direction,float lod) {
+    if(s.triangle_id==0xffffffffu)
+        return pusu_sample_coordinates(pass_id,pusu_coordinates(pass_id,s,view_origin,view_direction),lod);
+    GpuTriangle t=triangles[s.triangle_id];vec3 w=vec3(1-s.barycentrics.x-s.barycentrics.y,s.barycentrics);
+    PusuSurface a=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.x));
+    PusuSurface b=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.y));
+    PusuSurface c=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.z));
+    a.triangle_id=b.triangle_id=c.triangle_id=s.triangle_id;
+    PusuCone cone=pusu_cone(a.position,b.position,c.position,view_direction,lod);
+    return pusu_sample_triangle(pass_id,w,pusu_coordinates(pass_id,a,view_origin,view_direction),
+        pusu_coordinates(pass_id,b,view_origin,view_direction),pusu_coordinates(pass_id,c,view_origin,view_direction),
+        cone,lod,passes[pass_id].binding.z!=0u);
 }
 vec4 pusu_modulate_pass(uint instance_id,uint pass_id,PusuSurface s,vec4 raw) {
     GpuPass p=passes[pass_id];vec4 entity=instances[instance_id].entity_color;
@@ -141,9 +148,9 @@ vec4 pusu_sample_pass(uint instance_id,uint pass_id,PusuSurface s,vec3 origin,ve
     vec3 unit_direction=normalize(direction);float depth=abs(dot(s.position-origin,unit_direction));
     if(s.triangle_id!=0xffffffffu) {
         GpuTriangle t=triangles[s.triangle_id];vec3 w=vec3(1-s.barycentrics.x-s.barycentrics.y,s.barycentrics);
-        vec3 a=pusu_world_surface(instance_id,pusu_vertex(t.source.y,t.vertices.x)).position;
-        vec3 b=pusu_world_surface(instance_id,pusu_vertex(t.source.y,t.vertices.y)).position;
-        vec3 d=pusu_world_surface(instance_id,pusu_vertex(t.source.y,t.vertices.z)).position;
+        vec3 a=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.x)).position;
+        vec3 b=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.y)).position;
+        vec3 d=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.z)).position;
         depth=dot(vec3(abs(dot(a-origin,unit_direction)),abs(dot(b-origin,unit_direction)),abs(dot(d-origin,unit_direction))),w);
     }
     return pusu_fog_pass(pass_id,c,depth);
@@ -159,6 +166,16 @@ vec4 pusu_blend_pass(uint pass_id,vec4 source,vec4 destination) {
 vec4 pusu_evaluate_hit(uint instance_id,PusuSurface s,vec3 origin,vec3 direction,float lod,bool diffuse,out vec3 albedo) {
     albedo=vec3(0);
     GpuInstance i=instances[instance_id];vec4 result=vec4(0);bool depth_written=false;
+    PusuSurface a,b,d;
+    PusuCone cone;
+    vec3 w=vec3(1-s.barycentrics.x-s.barycentrics.y,s.barycentrics);
+    if(diffuse) {
+        GpuTriangle t=triangles[s.triangle_id];
+        a=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.x));
+        b=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.y));
+        d=pusu_world_surface(instance_id,pusu_vertex(t.source,t.vertices.z));
+        cone=pusu_cone(a.position,b.position,d.position,direction,lod);
+    }
     for(uint k=0;k<i.ranges.y;++k) {
         uint id=i.ranges.x+k;GpuPass p=passes[id];
         if((p.blend.z&5u)==5u&&!depth_written)continue;
@@ -166,7 +183,10 @@ vec4 pusu_evaluate_hit(uint instance_id,PusuSurface s,vec3 origin,vec3 direction
         if(diffuse&&(p.binding.z!=0u||p.binding.w>=2u))continue;
         vec4 texel,c;
         if(diffuse) {
-            texel=pusu_sample_texture(instance_id,id,s,origin,direction,lod);
+            bool lm=p.binding.w==1u;
+            texel=pusu_sample_triangle(id,w,(p.tc_matrix*vec4(lm?a.light_uv:a.uv,0,1)).xyz,
+                (p.tc_matrix*vec4(lm?b.light_uv:b.uv,0,1)).xyz,
+                (p.tc_matrix*vec4(lm?d.light_uv:d.uv,0,1)).xyz,cone,lod,false);
             c=pusu_modulate_pass(instance_id,id,s,texel);
         } else c=pusu_sample_pass(instance_id,id,s,origin,direction,lod);
         if(any(isnan(c))||any(isinf(c)))return c;

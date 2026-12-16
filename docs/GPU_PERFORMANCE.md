@@ -1,6 +1,22 @@
 # Vulkan lighting performance
 
-For 3840×2160 output on an RX 7900 XTX (RADV NAVI31, driver 109064194), start with `lighting_preset=balanced` and `rt_max_height=0`. It kept more detail than Performance at a similar frame rate on the chapter 2 street. Performance offers more GPU headroom. Quality adds a second bounce but still runs below 30 FPS here. None of these scaled presets shades at native 4K.
+For 3840×2160 output on an RX 7900 XTX (RADV NAVI31, driver 109064194), start with `lighting_preset=balanced` and `rt_max_height=0`. It kept more detail than Performance at a similar frame rate on the chapter 2 street. Performance offers more GPU headroom. Quality adds a second bounce and ran above 30 FPS here with the virtual sun off. None of these scaled presets shades at native 4K.
+
+## GPU time in 0.1.12
+
+Compared with 0.1.11 on a Ryzen 9 9950X3D and RX 7900 XTX at 3840×2160 output. Each value is the median of three interleaved chapter 2 walks per build, eight warmup and 32 measured frames per walk. VSync, frame generation, FSR, validation and screenshots were off. These are short comparisons, not sustained gameplay figures.
+
+|Preset and internal size|Virtual sun|Main GPU ms, 0.1.11 → 0.1.12|GPU time saved|
+|---|---|---:|---:|
+|Quality, 3187×1793|Off|40.760 → 26.954|33.9%|
+|Quality, 3187×1793|On|61.162 → 53.438|12.6%|
+|Balanced, 2573×1447|Off|9.703 → 6.716|30.8%|
+|Balanced, 2573×1447|On|14.949 → 12.808|14.3%|
+|Performance, 1920×1080|Off|6.018 → 4.885|18.8%|
+
+Quality frame time fell from 40.873 to 26.971 ms (24.5 → 37.1 FPS) without the virtual sun and from 61.096 to 53.447 ms (16.4 → 18.7 FPS) with it. Without the sun, Balanced and Performance finished GPU work before the next frame was ready. Their GPU savings give more headroom, not a proportional FPS gain.
+
+Quality retained four samples, both GI bounces, reflections and filtering. All 136 reference, lighting lab and replay images matched 0.1.11 byte for byte, including 15 captures at 4K output. All 24 stopped-camera comparisons showed zero changed pixels.
 
 ## Frame times in 0.1.11
 

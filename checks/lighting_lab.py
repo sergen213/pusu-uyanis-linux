@@ -67,7 +67,9 @@ PROBE = r"""
                 mesh.positions = {{-x,-y,0}, {x,-y,0}, {x,y,0}, {-x,y,0}};
                 mesh.normals.assign(4, {0,0,1});
                 mesh.texcoords = {{0,0}, {1,0}, {1,1}, {0,1}};
-                mesh.indices = {0,1,2,0,2,3};
+                // The acceleration structure drops degenerate triangles. Both
+                // halves must still shade correctly after leading and interior gaps.
+                mesh.indices = {0,0,0, 0,1,2, 1,1,1, 2,2,3, 0,2,3, 3,3,3};
                 return mesh;
             };
             auto panel = [](const pusu::Mesh& mesh, const pusu::Material& m, float x, float z) {

@@ -22,8 +22,9 @@ vec2 physicalPanelSample(vec2 xi,vec2 angles,vec2 k,float z,vec2 yBounds) {
     return vec2(x,q*sqrt(d2/max(1.0-q*q,1e-8)));
 }
 
+layout(constant_id=0) const bool indirectOnly=false;
 bool hasDirectSources() {
-    return frame.flags.w!=0u||frame.area_lights[0].center_area.w>0.0||frame.area_lights[0].normal.w!=0.0;
+    return !indirectOnly&&(frame.flags.w!=0u||frame.area_lights[0].center_area.w>0.0||frame.area_lights[0].normal.w!=0.0);
 }
 
 vec3 physicalDirect(vec3 pos,vec3 n,vec3 facet,vec3 view,vec3 albedo,vec4 pbr,int samples,out float visibility) {

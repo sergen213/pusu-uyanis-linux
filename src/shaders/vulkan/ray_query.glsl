@@ -3,8 +3,7 @@
 #extension GL_EXT_ray_query : require
 layout(set=0,binding=10) uniform accelerationStructureEXT pusu_tlas;
 struct GpuRayInstance { uvec4 mapping; };
-layout(set=0,binding=11,std430) readonly buffer RayInstances { GpuRayInstance pusu_ray_instances[]; };
-layout(set=0,binding=12,std430) readonly buffer PrimitiveMap { uint pusu_primitive_map[]; };
+layout(set=0,binding=3,std430) readonly buffer RayInstances { GpuRayInstance pusu_ray_instances[]; };
 // Per fragment only: material.frag writes this before any discard/divergence.
 float pusu_ray_receiver_footprint=0.0;
 uint traceCount=0u, candidateCount=0u;
@@ -34,10 +33,9 @@ bool pusu_ray_triangle(in rayQueryEXT query,bool committed,out uint instance_id,
     uint primitive=committed?rayQueryGetIntersectionPrimitiveIndexEXT(query,true):rayQueryGetIntersectionPrimitiveIndexEXT(query,false);
     if(index>=uint(pusu_ray_instances.length()))return false;
     uvec4 record=pusu_ray_instances[index].mapping;
-    if(primitive>=record.z||record.y>=uint(pusu_primitive_map.length())||
-       primitive>=uint(pusu_primitive_map.length())-record.y)return false;
-    instance_id=record.x;triangle_id=pusu_primitive_map[record.y+primitive];
-    return instance_id<uint(instances.length())&&triangle_id<uint(triangles.length())&&triangles[triangle_id].vertices.w==instance_id;
+    if(primitive>=record.z||record.y>=uint(triangles.length())||primitive>=uint(triangles.length())-record.y)return false;
+    instance_id=record.x;triangle_id=record.y+primitive;
+    return instance_id<uint(instances.length())&&triangles[triangle_id].vertices.w==instance_id;
 }
 bool pusu_ray_candidate(in rayQueryEXT query,vec3 origin,vec3 direction,float footprint) {
     ++candidateCount;
@@ -52,15 +50,13 @@ bool pusu_ray_candidate(in rayQueryEXT query,vec3 origin,vec3 direction,float fo
     if(coverage.z==1u&&front||coverage.z==2u&&!front)return false;
     PusuSurface surface=pusu_triangle_surface(triangle_id,rayQueryGetIntersectionBarycentricsEXT(query,false));
     if(!pusu_finite(surface.position))return false;
-    bool depth_written=false;
     // Every surviving unblended LEQUAL writer establishes depth. Later EQUAL
     // or discarded masks cannot create coverage through a hole in that depth.
     for(uint ordinal=0u;ordinal<coverage.y;++ordinal) {
         uint pass_id=coverage_passes[coverage.x+ordinal];
         if(pass_id>=uint(passes.length()))return false;
         GpuPass pass=passes[pass_id];
-        if((pass.modes.z&32u)!=0u||(pass.blend.z&3u)!=3u)continue;
-        if((pass.blend.z&4u)!=0u&&!depth_written)continue;
+        if((pass.modes.z&32u)!=0u||(pass.blend.z&7u)!=3u)continue;
         // No alpha test means an actual depth-writing raster pass covers even
         // with zero alpha. Unused raw UV/normal NaNs do not erase opaque depth.
         if(pass.modes.y!=0u) {
@@ -68,9 +64,9 @@ bool pusu_ray_candidate(in rayQueryEXT query,vec3 origin,vec3 direction,float fo
             vec4 color=pusu_sample_pass(instance_id,pass_id,surface,origin,direction,-2.0-max(footprint,0.0));
             if(!pusu_ray_finite(color.a)||!pusu_pass_accepts_alpha(pass_id,color.a))continue;
         }
-        if((pass.blend.z&4u)==0u)depth_written=true;
+        return true;
     }
-    return depth_written;
+    return false;
 }
 float pusu_ray_visibility(vec3 position,vec3 unit_normal,vec3 direction,float extent) {
     vec3 normal=pusu_ray_unit(unit_normal),ray=pusu_ray_unit(direction);
@@ -133,9 +129,9 @@ float pusu_contact_visibility(vec3 position,vec3 face) {
 vec3 pusu_bounce_direction(uint triangle_id,vec3 incoming,int i,out vec3 normal) {
     GpuTriangle t=triangles[triangle_id];
     mat3 model=mat3(instances[t.vertices.w].model);
-    vec3 a=pusu_vertex(t.source.y,t.vertices.x).position;
-    vec3 ab=model*(pusu_vertex(t.source.y,t.vertices.y).position-a);
-    vec3 ac=model*(pusu_vertex(t.source.y,t.vertices.z).position-a);
+    vec3 a=pusu_vertex(t.source,t.vertices.x).position;
+    vec3 ab=model*(pusu_vertex(t.source,t.vertices.y).position-a);
+    vec3 ac=model*(pusu_vertex(t.source,t.vertices.z).position-a);
     normal=pusu_ray_unit(cross(ab,ac));
     if(dot(normal,incoming)>0)normal=-normal;
     vec3 tangent=pusu_ray_unit(cross(abs(normal.z)<0.9?vec3(0,0,1):vec3(1,0,0),normal));
