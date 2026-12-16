@@ -18,7 +18,10 @@ def summarize(path, replay, skip):
                     'internal_height', 'output_width', 'output_height'}
         if not required.issubset(fields):
             raise ValueError('expected a PUSU_GPU_CSV header')
-        metadata = required | {'submission', 'generation'}
+        for key in fields:
+            if key.startswith('cpu_') and key.endswith('_ms'):
+                times[key] = []
+        metadata = required | {'submission', 'generation'} | times.keys()
         features = {key: set() for key in fields if key not in metadata}
         resolutions = set()
         for row in reader:
@@ -35,7 +38,7 @@ def summarize(path, replay, skip):
             for key, values in features.items():
                 values.add(row[key])
             for key, samples in times.items():
-                if key == 'frame_ms' and not row[key]:  # No interval across loading or a scene change.
+                if key in ('frame_ms', 'cpu_loop_ms') and not row[key]:  # No interval across loading or a scene change.
                     continue
                 value = float(row[key])
                 if not math.isfinite(value) or value < 0 or (key == 'frame_ms' and value == 0):

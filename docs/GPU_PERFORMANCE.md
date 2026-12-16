@@ -1,6 +1,27 @@
 # Vulkan lighting performance
 
-For 3840×2160 output on RX 7900 XTX (RADV NAVI31, driver 109064194), use `lighting_preset=performance`. Leave `rt_max_height=0`: capping at 720p now gains less than one FPS on the street at a noticeable cost in detail. Neither setting is native 4K shading. No measured physical configuration reached 120, 144 or 240 native FPS (8.33, 6.94 or 4.17 ms).
+For 3840×2160 output on RX 7900 XTX (RADV NAVI31, driver 109064194), use `lighting_preset=performance`. Keep `rt_max_height=0` for 1080p internal detail, or set it to `720` for higher throughput at a visible loss of detail. Neither setting is native 4K shading. No measured physical configuration reached 120 native FPS.
+
+## CPU and presentation timing
+
+Ryzen 9 9950X3D, chapter 2 street, 3840×2160 output, eight warmup and 32 measured frames per run. No sun, VSync, frame generation or FSR unless noted. Compare the same fixed walk without validation, readback or concurrent builds. Performance figures are medians of three serial run means. Controls are single runs, not sustained frame pacing measurements.
+
+|Configuration|FPS before → after|Frame ms after|GPU ms after|Frame slot retirement ms after|
+|---|---:|---:|---:|---:|
+|Performance, 1080p internal|72.56 → 85.34|11.718|11.378|1.932|
+|Performance, 720p internal|72.28 → 102.87|9.721|8.916|0.045|
+|Performance, 1080p with RT off|83.96 → 134.51|7.435|6.713|0.050|
+|Balanced|54.14 → 54.30|18.418|17.946|8.515|
+|Quality|13.27 → 13.32|75.057|74.273|63.171|
+|Performance, FSR Ultra Performance|53.34 → 61.24|16.330|15.771|1.683|
+
+The 1080p runs went from 72.56 / 72.65 / 71.96 to 85.37 / 85.34 / 85.34 FPS. The median gap between frame time and main GPU time fell from 2.294 to 0.339 ms. Acquisition plus presentation took 0.033 ms before and 0.034 ms after. GPU and CPU work overlap: the gap is **not** a CPU timer or a measure of scanout latency.
+
+The original CPU limit persisted at 720p even though GPU time fell from 11.488 to 9.183 ms. Avoiding redundant vertex hashing and scene preparation reduced geometry time from 4.878 to 3.215 ms. Projecting unchanged shadows cost another 2.26 ms per frame. Reusing those meshes while their inputs and level match freed enough CPU time for the 1080p run to wait on the GPU. Balanced and Quality were already GPU-limited.
+
+The benchmark advances the game by 1/30 second per frame, so it does not measure the mix of simulation ticks seen at higher draw rates. A separate CPU-only chapter 2 movement check at 85 Hz compared forced shadow rebuilds with normal reuse. Median update time fell from 2.444 to 0.291 ms on frames with a movement tick (114 per case), and from 2.359 to 0.209 ms between ticks (202 per case). The same split at 72 Hz saved about 2.15 ms in both groups. Shadow projection runs on each draw, not just on simulation ticks.
+
+`PUSU_GPU_CSV` records host wall times separately from GPU timestamps. `cpu_loop_ms` spans the previous present return to renderer entry and is blank without a matching previous frame. `cpu_retire_ms` includes waiting for the frame slot and resetting it. `cpu_acquire_ms` includes image waits; `cpu_submit_ms` and `cpu_present_ms` time submission and presentation on the host. The other `cpu_*_ms` columns cover resource preparation, command recording and time before present. For a CPU control, add `--rt-off` to the replay benchmark below; it retains the preset's internal resolution and post-processing settings.
 
 ## Performance preset: repeatability check
 

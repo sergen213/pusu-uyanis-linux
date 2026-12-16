@@ -1235,11 +1235,16 @@ void Game::update_actor_projection(Entity& e,std::uint32_t* draw_random) {
     // 00477654 is1/300f; native hit+0x50 is a leaf-local dot displacement.
     constexpr float attenuation = std::bit_cast<float>(std::uint32_t{0x3b5a740e});
     const float width = std::clamp(size-(size*attenuation)*hit.leaf_distance,0.f,size);
-    // 004259a0/00425750/00424f40 clip actual world triangles, depth20.
-    // The shared projector clears the previous active prefix and reuses capacity.
     const std::string_view shader = bright ? "golge_aydinlik" : "golge";
     const Material* material = &materials_.construct(shader,0,0,false);
-    physical_materials_.project_world(e.projection_geometry,center,hit.normal,u,width,width);
+    // Only the static world clip is reusable. Keep the live ground query,
+    // random draw, material selection and draw publication on every frame.
+    const std::array inputs{center.x,center.y,center.z,hit.normal.x,hit.normal.y,hit.normal.z,u.x,u.y,u.z,width};
+    if (!previous_count || e.projection_scene!=scene_generation_ || e.projection_inputs!=inputs) {
+        physical_materials_.project_world(e.projection_geometry,center,hit.normal,u,width,width);
+        e.projection_scene=scene_generation_;
+        e.projection_inputs=inputs;
+    }
     for (std::size_t i=0;i<e.projection_geometry.active_batches;++i) {
         const auto& batch = e.projection_geometry.batches[i];
         RenderObject draw{&batch.mesh,shader};

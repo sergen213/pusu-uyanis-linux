@@ -69,7 +69,7 @@ template<class S> void publish_geometry(S& s,DrawGeometry& g) {
     if(g.indices.handle)g.index_range=range(g.indices);
     else if(g.dynamic&&!g.index_range.buffer)g.index_range=g.index_type==VK_INDEX_TYPE_UINT16?s.upload_bytes(std::as_bytes(std::span(g.indices16)),4,VK_BUFFER_USAGE_INDEX_BUFFER_BIT):s.upload_bytes(std::as_bytes(std::span(g.indices32)),4,VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
     g.vertex_count=std::uint32_t(g.final_pose.size());g.index_count=std::uint32_t(g.index_type==VK_INDEX_TYPE_UINT16?g.indices16.size():g.indices32.size());
-    if(g.dynamic||!g.payload_signature)g.payload_signature=hash_bytes(std::as_bytes(std::span(g.final_pose)));g.identity.pose_revision=s.pose_revision;
+    g.identity.pose_revision=s.pose_revision;
 }
 template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) {
     auto instance_id=std::uint32_t(s.prepared_instances.size());auto& g=s.geometry.at(i.geometry);auto& m=s.pass_materials.at(i.material);g.material=i.material;g.instance=instance_id;g.sky=m.sky!=MaterialSky::none;g.overlay=m.polygon_offset!=0;g.camera_dependent=std::any_of(m.deforms.begin(),m.deforms.end(),[](auto& d){return d.kind!=MaterialDeformKind::wave;});
@@ -510,7 +510,13 @@ void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {
         PreparedInstance i;i.geometry=id;i.material=g.material;i.world=true;i.visible=true;i.lightmap_selector=level->surfaces[surface_id].lightmap;i.lightmap=i.lightmap_selector<0?0:lightmap_images.at(i.lightmap_selector);i.part_bounds=g.bounds;
         if(m.sky!=MaterialSky::none){unsigned group=m.sky==MaterialSky::normal?0:1;float radius=sky_radii[0]>0?sky_radii[0]:sky_radii[group];if(radius<=0)i.visible=false;else{float scale=camera.far_plane/radius-0.0001f,zscale=group?scale*0.5f:scale;i.model[0]=i.model[5]=scale;i.model[10]=zscale;i.model[12]=camera.position.x-scale*sky_centers[group].x;i.model[13]=camera.position.y-scale*sky_centers[group].y;i.model[14]=camera.position.z-zscale*sky_centers[group].z;}}
         if(!m.deforms.empty()||!g.rest_pose.empty()){if(g.rest_pose.empty())g.rest_pose=g.final_pose;g.final_pose.assign(g.rest_pose.begin(),g.rest_pose.end());g.dynamic=true;deform_owned(*this,g,m,i.model);}
-        if(g.dynamic)publish_geometry(*this,g);else{if(g.vertices.handle)g.final_vertices=range(g.vertices);if(g.indices.handle)g.index_range=range(g.indices);g.vertex_count=std::uint32_t(g.final_pose.size());g.index_count=std::uint32_t(g.index_type==VK_INDEX_TYPE_UINT16?g.indices16.size():g.indices32.size());if(!g.payload_signature)g.payload_signature=hash_bytes(std::as_bytes(std::span(g.final_pose)));}
+        if(g.dynamic)publish_geometry(*this,g);
+        else {
+            if(g.vertices.handle)g.final_vertices=range(g.vertices);
+            if(g.indices.handle)g.index_range=range(g.indices);
+            g.vertex_count=std::uint32_t(g.final_pose.size());
+            g.index_count=std::uint32_t(g.index_type==VK_INDEX_TYPE_UINT16?g.indices16.size():g.indices32.size());
+        }
         append_instance(*this,i);
     }
     transient_lighting.resize(scene.objects.size());

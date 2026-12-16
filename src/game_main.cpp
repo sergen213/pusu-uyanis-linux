@@ -1038,7 +1038,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
         const bool scene_changed = game.scene_changed();
         const auto revision = interface.resource_revision();
-        if (!prepared || scene_changed || graphics_changed || revision != interface_revision) {
+        // Vulkan admits the current scene and UI in render(), after retiring its frame slot.
+        if (!renderer.vulkan() && (!prepared || scene_changed || graphics_changed || revision != interface_revision)) {
             renderer.prepare(scene, interface.draw_data());
             prepared = true;
             interface_revision = revision;

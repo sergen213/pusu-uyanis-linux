@@ -22,8 +22,8 @@ DRIVER = r"""
             if (!test) {
                 // Start after the chapter handoff, at the existing Harabe walk bookmark.
                 if (!game.controlled_player() || scene.tick_milliseconds < 3200) continue;
-                if (!renderer.vulkan() || !renderer.hardware().hardware_ray_tracing ||
-                    !settings.ray_tracing || settings.vsync || !settings.hdr_tonemapping ||
+                if (!renderer.vulkan() || (settings.ray_tracing && !renderer.hardware().hardware_ray_tracing) ||
+                    (!bench && !settings.ray_tracing) || settings.vsync || !settings.hdr_tonemapping ||
                     (!bench && (settings.auto_exposure || settings.rt_quality != 3)))
                     throw std::runtime_error("Unexpected lighting replay backend or settings");
                 test = &walk;
@@ -260,11 +260,12 @@ def main():
     parser.add_argument("--adapt", action="store_true")
     parser.add_argument("--fsr", choices=["balanced", "performance", "ultra_performance"])
     parser.add_argument("--sun", action="store_true")
+    parser.add_argument("--rt-off", action="store_true", help="Benchmark the same scaling and post settings without ray tracing")
     parser.add_argument("--max-height", type=int, default=0)
     args = parser.parse_args()
     if (args.preset or args.adapt) and not args.bench:
         parser.error("Preset and exposure benchmarks require --bench")
-    if (args.adapt or args.fsr or args.sun or args.max_height) and not args.preset:
+    if (args.adapt or args.fsr or args.sun or args.max_height or args.rt_off) and not args.preset:
         parser.error("Benchmark controls require a preset")
     if args.max_height and (args.fsr or args.preset in ("reference", "ultra")):
         parser.error("Height cap requires a scaled non-FSR preset")
@@ -280,6 +281,9 @@ def main():
         settings.write_text(f"lighting_preset={args.preset}\nwidth={args.width}\nheight={args.height}\n"
                             f"vsync=0\ngamepad=0\nauto_exposure={int(args.adapt)}\n"
                             f"virtual_light_enabled={int(args.sun)}\nrt_max_height={args.max_height}\n")
+        if args.rt_off:
+            with settings.open("a") as stream:
+                stream.write("ray_tracing=0\n")
         if args.fsr:
             with settings.open("a") as stream:
                 stream.write(f"temporal_upscale=0\nfsr_upscale=1\nfsr_quality={args.fsr}\n")
@@ -309,7 +313,18 @@ def main():
         if args.max_height and int(state["internal"].split()[1]) > args.max_height:
             raise RuntimeError("World exceeded requested height cap")
         with csv_path.open(newline="") as stream:
-            measured = sum(row["replay"] == "1" for row in csv.DictReader(stream))
+            measured = 0
+            for row in csv.DictReader(stream):
+                if row["replay"] != "1":
+                    continue
+                if row["rt"] != ("0" if args.rt_off else "1"):
+                    raise RuntimeError("Replay did not use the requested ray tracing mode")
+                # All measured frames follow a warm-up present. The host stages
+                # must partition that interval, within six-decimal CSV rounding.
+                stages = [float(value) for key, value in row.items() if key.startswith("cpu_")]
+                if not all(ms >= 0 for ms in stages) or not abs(sum(stages) - float(row["frame_ms"])) <= 0.00001:
+                    raise RuntimeError(f"Host timings do not cover native frame {row['native']}")
+                measured += 1
         if measured != 32 or "Screenshot: " in text or "VK_LAYER_KHRONOS_validation" in text:
             raise RuntimeError(f"Expected 32 timed frames without readback or validation; see {log} and {csv_path}")
         report.update(gpu_csv=str(csv_path), measured_frames=measured)

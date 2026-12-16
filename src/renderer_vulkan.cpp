@@ -179,12 +179,20 @@ VulkanCapabilities query_vulkan_capabilities(SDL_Window* window) {
 struct VulkanRenderer::State::GpuCsv {
     using Clock=std::chrono::steady_clock;
     static constexpr unsigned query_count=6;
+    // Host intervals belong to the primary submission, even when an
+    // interpolated presentation advances the current slot before finish().
+    enum CpuStage { loop, retire, resources, acquire, geometry, acceleration, upload,
+                    guide, world, post, submit, before_present, present, stage_count };
+    using Marks=std::array<Clock::time_point,stage_count>;
+    Marks marks{};
     struct Row {
         std::uint64_t serial{},generation{},native{};
         double frame_ms{};
         VkDeviceSize vram{};
         VkExtent2D internal{},output{};
         std::array<int,26> features{};
+        Marks cpu{};
+        double loop_ms{};
     };
     std::array<Row,std::tuple_size_v<decltype(State::frames)>> rows{};
     std::ofstream file;
@@ -197,7 +205,9 @@ struct VulkanRenderer::State::GpuCsv {
         file<<std::fixed<<"native,submission,generation,frame_ms,gpu_main_ms,as_ms,setup_ms,guide_ms,world_ms,post_ms,"
             "vram_mib,internal_width,internal_height,output_width,output_height,replay,generated,fsr,msaa,vsync,"
             "rt,quality,debug,samples,shadows,ao,gi,bounce2,contacts,ao_filter,gi_filter,reflections,sun,area_lights,"
-            "volume,hdr,sky,auto_exposure,bloom,guide,temporal_upscale\n";
+            "volume,hdr,sky,auto_exposure,bloom,guide,temporal_upscale,"
+            "cpu_loop_ms,cpu_retire_ms,cpu_resources_ms,cpu_acquire_ms,cpu_geometry_ms,cpu_as_ms,"
+            "cpu_upload_ms,cpu_guide_ms,cpu_world_ms,cpu_post_ms,cpu_submit_ms,cpu_before_present_ms,cpu_present_ms\n";
     }
     void submitted(const State& s,const RenderScene& scene) {
         auto& row=rows[s.frame_index];
@@ -213,7 +223,7 @@ struct VulkanRenderer::State::GpuCsv {
               s.rt_enabled&&gpu.ao[3],s.rt_enabled&&gpu.flags[2],s.rt_enabled&&gpu.flags[3],
               s.rt_enabled&&cfg.ray_area_lights,physical&&gpu.optics[3]>0,cfg.hdr_tonemapping,
               physical&&gpu.optics[2]>0,physical&&cfg.hdr_tonemapping&&cfg.auto_exposure&&!debug,
-              cfg.bloom&&!debug,bool(flags&32u)||s.store_scene,s.store_scene&&!debug}};
+              cfg.bloom&&!debug,bool(flags&32u)||s.store_scene,s.store_scene&&!debug},marks};
         if(memory_budget) {
             VkPhysicalDeviceMemoryBudgetPropertiesEXT budget{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
             VkPhysicalDeviceMemoryProperties2 props{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
@@ -223,7 +233,7 @@ struct VulkanRenderer::State::GpuCsv {
                 if(props.memoryProperties.memoryHeaps[i].flags&VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)row.vram+=budget.heapUsage[i];
         }
     }
-    void presented(const State& s,unsigned primary,bool ok) {
+    void presented(const State& s,unsigned primary,bool ok,Clock::time_point start) {
         auto& row=rows[primary];
         if(!ok||!row.serial||row.native||row.serial!=s.frames[primary].serial) {
             last_present={};
@@ -231,8 +241,12 @@ struct VulkanRenderer::State::GpuCsv {
         }
         row.native=s.frame_counts.native;
         const auto now=Clock::now();
-        if(last_present!=Clock::time_point{}&&last_generation==row.generation)
+        row.cpu[before_present]=start;
+        row.cpu[present]=now;
+        if(last_present!=Clock::time_point{}&&last_generation==row.generation) {
             row.frame_ms=std::chrono::duration<double,std::milli>(now-last_present).count();
+            row.loop_ms=std::chrono::duration<double,std::milli>(row.cpu[loop]-last_present).count();
+        }
         last_present=now;
         last_generation=row.generation;
     }
@@ -255,6 +269,10 @@ struct VulkanRenderer::State::GpuCsv {
         if(memory_budget)file<<double(row.vram)/1048576.0;
         file<<','<<row.internal.width<<','<<row.internal.height<<','<<row.output.width<<','<<row.output.height;
         for(int feature:row.features)file<<','<<feature;
+        file<<',';
+        if(row.frame_ms>0)file<<row.loop_ms;
+        for(unsigned i=1;i<stage_count;++i)
+            file<<','<<std::chrono::duration<double,std::milli>(row.cpu[i]-row.cpu[i-1]).count();
         file<<'\n';
         row={};
         return result;
@@ -590,8 +608,9 @@ void VulkanRenderer::State::submit_frame() {
 }
 bool VulkanRenderer::State::present() {
     const auto primary=frame_index;
+    const auto start=gpu_csv?GpuCsv::Clock::now():GpuCsv::Clock::time_point{};
     auto finish=[&](bool ok) {
-        if(gpu_csv)gpu_csv->presented(*this,primary,ok);
+        if(gpu_csv)gpu_csv->presented(*this,primary,ok,start);
         return ok;
     };
     if(!generated_pending) {
@@ -800,16 +819,25 @@ bool VulkanRenderer::State::camera_continuous() const {
 void VulkanRenderer::State::render(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     if(acquired||immediate_recording)throw std::runtime_error("Vulkan render called across an unfinished frame/upload");
     capture_mode=CaptureMode::ordinary;
+    const bool detailed=gpu_csv&&scene.level&&(scene.gameplay_frame||timing);
+    auto mark=[&](GpuCsv::CpuStage stage) {
+        if(detailed)gpu_csv->marks[stage]=GpuCsv::Clock::now();
+    };
+    mark(GpuCsv::loop);
     // Internal preparation owns the same retired upload/descriptor slot as explicit prepare().
     retire_frame(frames[frame_index]);
+    mark(GpuCsv::retire);
     prepare_resources(scene,quads);resources_dirty=false;
     // Republish replacement cube images synchronously, before acquiring/recording ordinary sampling.
     if(scene.level&&original.reflections&&reflections_pending&&!reflection_path.empty())prepare_cube_resources(scene,reflection_path);
+    mark(GpuCsv::resources);
     if(!begin_frame()){ao_history.valid=fsr_valid=false;return;}
+    mark(GpuCsv::acquire);
     fsr_active=false;
     prepare_frame_geometry(scene);
     if(rt_enabled && scene.level && !ray_pipelines_ready)warm_ray_pipelines();
     prepare_fsr(scene);
+    mark(GpuCsv::geometry);
     if(rt_enabled) {
         prepare_acceleration(scene);
         update_ray_parameters(scene);
@@ -817,7 +845,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     }
     auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin frame command");frame.recording=true;
-    const bool detailed=gpu_csv&&scene.level&&(scene.gameplay_frame||timing);
+    mark(GpuCsv::acceleration);
     const unsigned queries=detailed?GpuCsv::query_count:2;
     if(timing||detailed) {
         if(!frame.timestamps) {
@@ -837,6 +865,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     upload_material_tables(frame.command);
     if(fsr_active)record_fsr_inputs(frame.command,scene);
     if(detailed)stamp(2);
+    mark(GpuCsv::upload);
     const bool filter=(gpu_frame.flags[1]&32u)!=0;
     store_scene=previous_scene.framebuffer&&scene.level&&!(original.motion_blur&&scene.player_effect);
     const bool receiver_pass=filter||store_scene;
@@ -849,15 +878,19 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
         if(filter)bind_material_tables(receiver.color.view);
     }
     if(detailed)stamp(3);
+    mark(GpuCsv::guide);
     begin_target(frame.command,scene_target,scene.clear_color);
     record_world_entities(frame.command,scene,CaptureMode::ordinary);record_history_consume(frame.command,scene);
     if(detailed)stamp(4);
+    mark(GpuCsv::world);
     record_post(frame.command,quads);
     end_target(frame.command,output_target);
     if(store_scene)record_scene_history(frame.command);
     record_output_to_swapchain(frame.command);
     if(timing||detailed)stamp(queries-1);
+    mark(GpuCsv::post);
     submit_frame();
+    mark(GpuCsv::submit);
     frame.timed=timing;
     if(detailed)gpu_csv->submitted(*this,scene);
     fsr_valid=fsr_active;

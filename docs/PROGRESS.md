@@ -4,6 +4,8 @@ The original game media stays on the player's machine. These results describe se
 
 ## What changed
 
+- **0.1.9** speeds up Vulkan rendering and reuses projected shadows when the level and projection are unchanged. On the chapter 2 street, Performance reached a median 85.34 FPS across three short runs at 4K output (1080p internal). See [CPU and presentation timing](GPU_PERFORMANCE.md#cpu-and-presentation-timing) for the test conditions and other presets.
+
 - **0.1.8** adds optional [physical Vulkan lighting](LIGHTING_ARCHITECTURE.md). The chapter 2 [stop and resume test](LIGHTING_VALIDATION.md#camera-stop-and-static-grain-in-018) now checks the first repeated frame, not just a settled camera. See [GPU measurements](GPU_PERFORMANCE.md) for preset tradeoffs.
 
 - **Audio** — Apply the source's minimum distance before the first mixer callback. The imported-data test checks initial gain and stereo samples during playback, pause and resume. It rejects deliberately muted dialogue and music.

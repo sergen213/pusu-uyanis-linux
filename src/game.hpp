@@ -161,6 +161,8 @@ private:
         bool destruction_started{};
         std::vector<std::uint32_t> membership_leaves;
         WorldProjection projection_geometry;
+        std::uint64_t projection_scene{};
+        std::array<float,10> projection_inputs{};
     };
     struct TimedEvent { std::string name; double deadline{}; std::uint64_t serial{}; };
     struct CharacterPlayback : AnimationControllerState {

@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <numbers>
 #include <stdexcept>
@@ -257,7 +258,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         auto& acceleration=structures[instance_id];acceleration.needs_build=false;
         const auto& instance=prepared_instances[instance_id];
         if(instance.geometry>=geometry.size()||instance_id>=gpu_instances.size())throw std::runtime_error("Vulkan RT instance/geometry table mismatch");
-        const auto& draw=geometry[instance.geometry];
+        auto& draw=geometry[instance.geometry];
         // Shared immutable PM geometry cannot carry per-instance material policy.
         // Current coverage already classifies this instance's sky/overlay/deforms.
         if(!instance.visible||instance.interface||
@@ -274,6 +275,13 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         const auto triangle_base=gpu_instances[instance_id].ranges[3];
         const auto triangle_end=instance_id+1<gpu_instances.size()?gpu_instances[instance_id+1].ranges[3]:gpu_triangles.size();
         if(triangle_base>triangle_end||triangle_end>gpu_triangles.size())throw std::runtime_error("Vulkan RT original triangle range mismatch");
+        // Only ray candidates need a pose key. Hash the complete vertex bytes
+        // (including hit attributes) in bulk; this cache never leaves the process.
+        if(draw.dynamic||!draw.payload_signature) {
+            const auto bytes=std::as_bytes(std::span(draw.final_pose));
+            draw.payload_signature=std::hash<std::string_view>{}(
+                {reinterpret_cast<const char*>(bytes.data()),bytes.size()});
+        }
         const bool cached=same_model&&acceleration.generation==scene.generation&&
                           acceleration.geometry==instance.geometry&&acceleration.triangle_base==triangle_base&&
                           acceleration.vertex_count==draw.vertex_count&&acceleration.index_count==draw.index_count&&
