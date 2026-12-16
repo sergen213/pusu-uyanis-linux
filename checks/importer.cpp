@@ -170,6 +170,46 @@ static void activity_fixture_marker(const fs::path& root) {
     put(root / "share/pusu/activity-lock-version", marker + '\n');
 }
 
+static void installation_discovery(const fs::path& root) {
+    const auto standard = root / "data/pusu";
+    const auto custom = root / "Pusu: Uyanış 100%";
+    const auto record = root / "config/pusu/install-root";
+    assert(pusu::find_installation().empty());
+    fs::create_directories(standard / "bin");
+    for (const auto* binary : {"pusu-game", "pusu-launcher"})
+        fs::copy_file("/proc/self/exe", standard / "bin" / binary);
+    for (const auto* directory : {"font", "galeri", "interface", "level", "material", "object",
+                                  "particle", "script", "scshot", "sound", "textures"})
+        fs::create_directories(standard / "data" / directory);
+    for (const auto* asset : {"font/console.fnt", "font/fonts.lst", "interface/interface.txt",
+                              "interface/menu_ana_sayfa.txt", "script/common.shader"})
+        put(standard / "data" / asset, "original content");
+    assert(pusu::find_installation().empty()); // Not an installer-owned tree.
+    own_fixture(standard);
+    assert(pusu::find_installation() == standard);
+    fs::create_directories(record.parent_path());
+    put(record, "PUSU-NATIVE-LOCATION-1\n" + custom.string() + "\n");
+    assert(pusu::find_installation() == standard); // Stale record must not mask the default.
+    fs::rename(standard, custom);
+    put(record, "PUSU-NATIVE-LOCATION-1\n");
+    assert(pusu::find_installation().empty());
+    put(record, "PUSU-NATIVE-LOCATION-1\n" + custom.string() + "\n");
+    assert(pusu::find_installation() == custom);
+    const auto font = custom / "data/font/console.fnt";
+    fs::rename(font, custom / "old-font");
+    assert(pusu::find_installation().empty());
+    fs::create_symlink(custom / "old-font", font);
+    assert(pusu::find_installation().empty());
+    fs::remove(font);
+    put(font, "damaged");
+    assert(pusu::find_installation().empty());
+    fs::rename(custom / "old-font", font);
+    fs::remove(custom / "bin/pusu-launcher");
+    assert(pusu::find_installation().empty());
+    fs::remove(record);
+    fs::remove_all(custom);
+}
+
 static void runtime_updates(const fs::path& root) {
     const auto installed = root / "update-install";
     const auto runtime = root / "update-runtime";
@@ -501,6 +541,7 @@ int main(int argc, char** argv) try {
         // A destination which is a regular file must also remain byte-for-byte intact.
         reject(root / "source-directory", root / "existing" / "unrelated-sentinel", install);
     }
+    installation_discovery(root);
     fs::create_directories(root / "updates/config");
     fs::create_directory(root / "updates/applications");
     runtime_updates(root / "updates");
@@ -640,6 +681,19 @@ int main(int argc, char** argv) try {
         assert(fs::is_regular_file(desktop_icon.get()));
         assert(snapshot(root / "applications") == snapshot(root / "desktop"));
         assert(!fs::exists(root / "config/pusu/settings.ini"));
+        assert(pusu::find_installation() == installed); // Nonstandard shortcut directory.
+        const auto record = root / "config/pusu/install-root";
+        const auto legacy = root / "data/applications/pusu-native.desktop";
+        fs::create_directories(legacy.parent_path());
+        fs::rename(record, root / "saved-record");
+        assert(pusu::find_installation().empty());
+        fs::copy_file(application_file, legacy);
+        assert(pusu::find_installation() == installed);
+        put(legacy, "[Desktop Entry]\nX-Pusu-Native-Owned=true\nExec=/bin/false\nIcon=" +
+                    std::string(desktop_icon.get()) + "\n");
+        assert(pusu::find_installation().empty());
+        fs::remove(legacy);
+        fs::rename(root / "saved-record", record);
         // "..name" is a descendant component, not the ".." parent component.
         for (unsigned inside = 0; inside < 3; ++inside) {
             auto unsafe_request = request;

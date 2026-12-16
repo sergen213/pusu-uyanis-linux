@@ -2085,7 +2085,9 @@ MediaSnapshot Game::read_save(std::istream& input) {
             part.trace_mask=r.u32();part.material=r.integer();if(part.material<-1)invalid_save("physical material ID");
             if(part.material>=0 && static_cast<std::size_t>(part.material)>=materials_.definitions().size())
                 invalid_save("material ordinal bounds");
-            part.visible=r.flag();
+            // Older saves could leave both flash meshes visible. Restore active
+            // flashes from the actor's phase once its clock is loaded.
+            part.visible=r.flag() && part.visible;
             // Charge vector growth too; part storage is stable after build_model.
             if(material_allocation_budget<2*sizeof(PartMaterialSnapshot))
                 invalid_save("part material snapshot allocation bounds");
@@ -2165,6 +2167,7 @@ MediaSnapshot Game::read_save(std::istream& input) {
         auto& e=entities_[actor.entity-1];
         if(!e.model.parts.empty())e.model.parts.front().runtime_material.reset();
         configure_actor_material(e);
+        if(!actor.retired && actor.weapon_phase)host_weapon_phase(actor.entity,actor.weapon_phase);
         if(actor.combat_state==4 || actor.combat_state==5)configure_corpse(e);
     }
     for(auto& [part,snapshot]:material_snapshots) {

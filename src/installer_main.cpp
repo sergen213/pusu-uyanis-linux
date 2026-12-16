@@ -4,13 +4,15 @@
 
 #include <gtk/gtk.h>
 #include <algorithm>
-#include <cstdio>
+#include <cerrno>
 #include <exception>
 #include <filesystem>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <unistd.h>
 
 namespace {
 namespace fs = std::filesystem;
@@ -22,23 +24,22 @@ void error_dialog(GtkWindow* parent, const std::string& message) {
     gtk_widget_destroy(dialog);
 }
 
-bool spawn(const fs::path& executable, const fs::path& data,
-           const fs::path& settings, std::string& error) {
-    std::string binary = executable.string(), root = data.string(), config = settings.string();
-    gchar* args[] = {binary.data(), const_cast<gchar*>("--data"), root.data(),
-        const_cast<gchar*>("--settings"), config.data(), nullptr};
-    GError* detail = nullptr;
-    bool ok = g_spawn_async(nullptr, args, nullptr, G_SPAWN_DEFAULT,
-                           nullptr, nullptr, nullptr, &detail);
-    if (!ok) { error = detail->message; g_error_free(detail); }
-    return ok;
+[[noreturn]] void open_launcher(const fs::path& root) {
+    // Replace the installer so the AppImage runtime stays mounted for the
+    // packaged launcher and its sibling game, including on a newer release.
+    const auto launcher = pusu::executable_directory() / "pusu-launcher";
+    const auto data = root / "data";
+    const auto settings = pusu::user_settings_file();
+    ::execl(launcher.c_str(), launcher.c_str(), "--data", data.c_str(),
+            "--settings", settings.c_str(), static_cast<char*>(nullptr));
+    throw std::system_error(errno, std::generic_category(), "Cannot open the Pusu launcher");
 }
 
 struct Installer {
     GtkWidget *window{}, *source{}, *destination{}, *desktop{}, *desktop_enabled{};
     GtkWidget *install{}, *launch{}, *progress{}, *status{};
     GtkWidget* input_grid{};
-    bool busy{}, installed{};
+    bool busy{};
     fs::path installed_directory;
     std::mutex mutex;
     double fraction{};
@@ -119,7 +120,6 @@ void install_complete(GObject*, GAsyncResult* result, gpointer data) {
     gtk_widget_set_sensitive(ui.desktop_enabled, TRUE);
     gtk_widget_set_sensitive(ui.desktop, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.desktop_enabled)));
     gtk_widget_set_sensitive(ui.install, TRUE);
-    ui.installed = ok;
     gtk_widget_set_sensitive(ui.launch, ok);
     if (ok) {
         gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(ui.progress), 1);
@@ -140,16 +140,15 @@ void start_install(GtkButton*, gpointer data) {
         request.source = gtk_entry_get_text(GTK_ENTRY(ui.source));
         request.destination = gtk_entry_get_text(GTK_ENTRY(ui.destination));
         request.runtime_directory = pusu::executable_directory();
-        request.applications_directory = fs::path(g_get_user_data_dir()) / "applications";
+        request.applications_directory = pusu::user_data_directory().parent_path() / "applications";
         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.desktop_enabled)))
             request.desktop_directory = gtk_entry_get_text(GTK_ENTRY(ui.desktop));
         if (request.source.empty() || request.destination.empty())
             throw std::runtime_error("Select the original disc image and an installation destination.");
         if (gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.desktop_enabled)) && request.desktop_directory.empty())
             throw std::runtime_error("Choose a desktop shortcut directory, or disable the desktop shortcut.");
-        ui.installed_directory = request.destination;
+        ui.installed_directory = fs::absolute(request.destination).lexically_normal();
         ui.busy = true;
-        ui.installed = false;
         gtk_widget_set_sensitive(ui.input_grid, FALSE);
         for (auto* widget : {ui.source, ui.destination, ui.desktop_enabled, ui.desktop, ui.install, ui.launch})
             gtk_widget_set_sensitive(widget, FALSE);
@@ -166,7 +165,7 @@ void start_install(GtkButton*, gpointer data) {
     } catch (const std::exception& error) { error_dialog(GTK_WINDOW(ui.window), error.what()); }
 }
 
-int graphical_install() {
+int graphical_install(const std::string& launch_error = {}) {
     const auto schemas = pusu::executable_directory() / "../share/glib-2.0/schemas";
     if (fs::is_directory(schemas)) g_setenv("GSETTINGS_SCHEMA_DIR", schemas.c_str(), TRUE);
     const auto thai_dictdir = pusu::executable_directory() / "../share/libthai";
@@ -232,9 +231,8 @@ int graphical_install() {
     g_signal_connect(ui.install, "clicked", G_CALLBACK(start_install), &ui);
     g_signal_connect(ui.launch, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) {
         auto& state = *static_cast<Installer*>(value);
-        std::string error;
-        if (!spawn(state.installed_directory / "bin/pusu-launcher", state.installed_directory / "data", pusu::user_settings_file(), error))
-            error_dialog(GTK_WINDOW(state.window), error);
+        try { open_launcher(state.installed_directory); }
+        catch (const std::exception& error) { error_dialog(GTK_WINDOW(state.window), error.what()); }
     }), &ui);
     g_signal_connect(ui.window, "delete-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer value) -> gboolean {
         auto& state = *static_cast<Installer*>(value);
@@ -260,6 +258,7 @@ int graphical_install() {
     }, &ui);
     gtk_widget_show_all(ui.window);
     gtk_widget_grab_focus(ui.source);
+    if (!launch_error.empty()) error_dialog(GTK_WINDOW(ui.window), launch_error);
     gtk_main();
     g_source_remove(timer);
     return 0;
@@ -267,7 +266,8 @@ int graphical_install() {
 
 void usage() {
     std::cout << "Pusu native installer\n"
-        "  pusu-installer                         graphical installer\n"
+        "  pusu-installer                         open launcher if installed, otherwise setup\n"
+        "  pusu-installer --setup                 always open graphical setup\n"
         "  pusu-installer --extract-only SOURCE --destination DIR\n"
         "  pusu-installer --install --cue SOURCE --destination DIR --applications-dir DIR [--desktop-dir DIR]\n"
         "SOURCE may be a CUE, BIN, or ISO image. Command-line modes require explicit destinations.\n";
@@ -276,7 +276,16 @@ void usage() {
 
 int main(int argc, char** argv) {
     try {
-        if (argc == 1) return graphical_install();
+        if (argc == 1) {
+            const auto root = pusu::find_installation();
+            if (root.empty()) return graphical_install();
+            try { open_launcher(root); }
+            catch (const std::exception& error) {
+                std::cerr << "pusu-installer: " << error.what() << '\n';
+                return graphical_install(error.what());
+            }
+        }
+        if (argc == 2 && std::string_view(argv[1]) == "--setup") return graphical_install();
         pusu::InstallRequest request;
         bool extract = false, install = false;
         for (int i = 1; i < argc; ++i) {

@@ -360,8 +360,17 @@ def bundle_enhanced_ui(source, destination):
     """Copy only the runtime's UI allowlist, never the surrounding game tree."""
     root = source.resolve(strict=True)
     files = {}
-    for line in (HERE.parent / "src/enhanced_ui_files.inc").read_text().splitlines():
-        name = json.loads(line.removesuffix(","))
+    names = [json.loads(line.removesuffix(","))
+             for line in (HERE.parent / "src/enhanced_ui_files.inc").read_text().splitlines()]
+    panoramas = root / "textures/3te_panorama"
+    if panoramas.exists():
+        names.append("textures/3te_panorama/menu_background.jpg")
+        names.append("textures/3te_panorama/beyaz_oda_0.jpg")
+        for chapter in ("askeri_us_1", "askeri_us_2", "askeri_us_3", "askeri_us_4", "askeri_us_5",
+                        "haydarpasa_limani", "laboratuar", "magara_1", "magara_2",
+                        "surlar_1", "surlar_2", "surlar_3", "surlar_4"):
+            names.extend(f"textures/3te_panorama/{chapter}_{i}.jpg" for i in range(20))
+    for name in names:
         item = root / name
         if item.resolve() != item or not item.is_file() or not item.stat().st_size:
             raise ValueError(f"Missing, empty or linked enhanced UI file: {name}")

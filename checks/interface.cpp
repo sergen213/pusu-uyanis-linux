@@ -32,8 +32,29 @@ void game_layer_check(Game& game,const std::filesystem::path& transition) {
     bool matched=true;
     game.start_chapter("2");
     for(int i=0;i<118;++i)step(1.f/30);
+    const auto check_flash=[&](int phase) {
+        assert(game.controlled_player() && game.controlled_player()->weapon_phase==phase);
+        const auto draws=game.frame().objects;
+        int layers=0;
+        for(const auto& child:game.entity(game.player_).model.linked) {
+            if(!child.visible || !child.renderable)continue;
+            for(const auto& part:child.parts) {
+                const auto draw=std::ranges::find(draws,part.lighting_id,&RenderObject::lighting_id);
+                assert(draw!=draws.end() && draw->mesh);
+                const int layer=part.mesh_name.ends_with("_fire_01")?1:part.mesh_name.ends_with("_fire_02")?2:0;
+                assert(draw->visible==(!layer || layer==phase));
+                if(layer)++layers;
+            }
+        }
+        assert(layers==2);
+    };
+    check_flash(0);
     step(1.f/30,input);
-    for(int i=0;i<3;++i)step(1.f/30);
+    check_flash(2);
+    step(1.f/30);
+    check_flash(1);
+    for(int i=0;i<2;++i)step(1.f/30);
+    check_flash(0);
     game.runtime_.invoke("ekrani_salla");
     assert(game.controlled_player() && game.controlled_player()->shoot_flag);
     game.save(transition);
@@ -52,6 +73,14 @@ void game_layer_check(Game& game,const std::filesystem::path& transition) {
         assert(game.controlled_player() && !game.controlled_player()->shoot_flag);
     }
     assert(matched && "dependent animation changed with draw schedule");
+
+    // Older idle checkpoints serialized both flash meshes as visible.
+    for(auto& child:game.entity(game.player_).model.linked)
+        for(auto& part:child.parts)if(part.mesh_name.find("_fire_0")!=std::string::npos)part.visible=true;
+    const auto legacy=transition.parent_path()/"legacy_idle.psv";
+    game.save(legacy);
+    game.load(legacy);
+    check_flash(0);
 }
 
 void game_projection_check(Game& game,const std::filesystem::path& snapshot) {
@@ -930,11 +959,10 @@ int main(int argc,char** argv) {
         frame.weapon_shader="weapon_panel_gun_pistol_cz75";
         frame.weapon_name="CZ75";
         frame.damage_direction=2;
-        SDL_DisplayMode desktop{};
-        assert(SDL_GetDesktopDisplayMode(0,&desktop)==0);
-        for(auto [w,h]:{std::pair{1024,768},{320,200},{1281,721},{1280,1024},{1280,800},
+        for(auto [w,h]:{std::pair{640,480},{1024,768},{320,200},{1281,721},{1280,1024},{1280,800},
                         {1920,1080},{2520,1080},{3840,1080},{720,720},{540,960},{320,16384},{16384,200}}){
             ui.set_drawable_size(w,h);
+            ui.set_display_width(w);
             ui.update(0,frame);
             const float scale=std::min(w/1024.f,h/768.f);
             bool health=false,icon=false,center=false,damage=false;
@@ -950,7 +978,7 @@ int main(int argc,char** argv) {
                     icon=true;
                 }else if(q.shader=="crosshair_single"){
                     assert(q.full_viewport&&std::abs(width-height)<.01f&&std::abs(2*x+width-w)<.01f&&std::abs(2*y+height-h)<.01f);
-                    assert(std::abs(width-desktop.w*scale/160.f)<.01f);
+                    assert(std::abs(width-w/160.f)<.01f);
                     center=true;
                 }else if(q.shader=="take_hit_right"){
                     assert(q.full_viewport&&r.width==1024&&r.height==768);
@@ -959,7 +987,20 @@ int main(int argc,char** argv) {
             }
             assert(health&&icon&&center&&damage);
         }
+        for(int window_width:{1024,1920,3840}){
+            ui.set_drawable_size(window_width,window_width*9/16);
+            for(int display_width:{640,1920,3840}){
+                ui.set_display_width(display_width);
+                ui.update(0,frame);
+                const auto quads=ui.draw_data();
+                const auto dot=std::find_if(quads.begin(),quads.end(),[](const auto& q){return q.shader=="crosshair_single";});
+                assert(dot!=quads.end());
+                const float side=dot->rect.width*window_width/1024;
+                assert(std::abs(side-(display_width==640?4.f:display_width==1920?12.f:24.f))<.01f);
+            }
+        }
         ui.set_drawable_size(1024,768);
+        ui.set_display_width(1024);
     }
     ui.set_loading("weapon_panel_gun_pistol_cz75",.5f,true);ui.update(0,hud);assert(ui.captures_input());const auto loading=ui.draw_data();assert(loading.size()==3&&loading[0].shader=="weapon_panel_gun_pistol_cz75"&&loading[1].shader=="progress_bar_transparent"&&loading[2].shader=="progress_bar");for(const auto& quad:loading)assert(!quad.full_viewport&&!quad.font_atlas);assert(loading[0].mask_legacy_margins&&loading[2].uv.width==.5f&&std::abs(loading[2].rect.width-409.6f)<.01f);
     ui.set_loading("weapon_panel_gun_pistol_cz75",.75f,true);ui.set_loading("",1,false);ui.update(0,hud);assert(!ui.captures_input());

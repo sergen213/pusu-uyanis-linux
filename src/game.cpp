@@ -248,7 +248,7 @@ void Game::build_model(Entity::Model& model,std::string_view name) {
             model.parts.emplace_back();auto& draw=model.parts.back();
             draw.mesh_name=part.mesh;draw.shader=part.shader;
             draw.lighting_id=++next_lighting_id_;
-            draw.visible=part.mesh!="fire_01"&&part.mesh!="fire_02";
+            draw.set_weapon_phase(0);
             // Original PO construction claims the shader before opening the PM.
             resolve_part_material(draw,0x10000);
             const auto mesh_key=key(part.mesh);auto mesh=meshes_.find(mesh_key);

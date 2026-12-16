@@ -140,7 +140,10 @@ def check(args):
             if args.matrix:
                 # The retail background spans the safe width, with black within the art above/below.
                 bounds = rgb.getbbox()
-                if not bounds or bounds[::2] != area[::2] or bounds[1] < area[1] or bounds[3] > area[3]:
+                if enhanced and (args.enhanced_ui / "textures/3te_panorama/menu_background.jpg").is_file():
+                    if bounds != (0, 0, *size):
+                        raise RuntimeError(f"{mode} {name}: panorama does not cover the viewport: {bounds}")
+                elif not bounds or bounds[::2] != area[::2] or bounds[1] < area[1] or bounds[3] > area[3]:
                     raise RuntimeError(f"{mode} {name}: menu bounds {bounds} outside safe area {area}")
             crop = rgb.crop(area)
             images.append(crop)

@@ -39,6 +39,11 @@ namespace fs = std::filesystem;
 constexpr std::uint64_t max_file = 2ULL << 30, max_total = 32ULL << 30;
 constexpr std::string_view manifest_name = ".pusu-native-owned";
 constexpr std::string_view manifest_header = "PUSU-NATIVE-INSTALL-1";
+constexpr std::string_view location_header = "PUSU-NATIVE-LOCATION-1\n";
+constexpr std::string_view desktop_header = "[Desktop Entry]\nX-Pusu-Native-Owned=true\n";
+constexpr std::string_view desktop_name = "pusu-native.desktop";
+constexpr std::array asset_directories{"font", "galeri", "interface", "level", "material", "object",
+                                       "particle", "script", "scshot", "sound", "textures"};
 [[noreturn]] void fail(const std::string& message) { throw std::runtime_error(message); }
 std::string lower(std::string s) {
     if (std::any_of(s.begin(), s.end(), [](unsigned char c) { return c >= 128; })) {
@@ -209,9 +214,7 @@ std::string digest(const fs::path& p) {
     return out.str();
 }
 using Owned = std::map<std::string, std::string>;
-Owned previous_owned(const fs::path& destination) {
-    if (!fs::exists(destination)) return {};
-    if (!fs::is_directory(destination)) fail("Destination is not a directory");
+Owned read_manifest(const fs::path& destination) {
     std::istringstream in(read_text(destination / manifest_name, 32 << 20));
     std::string line;
     if (!std::getline(in, line) || line != manifest_header) fail("Destination is not an owned Pusu installation");
@@ -222,6 +225,14 @@ Owned previous_owned(const fs::path& destination) {
         const auto hash = line.substr(0, 64), name = relative_name(line.substr(65)).generic_string();
         if (hash.find_first_not_of("0123456789abcdef") != std::string::npos || name == manifest_name ||
             !owned.emplace(name, hash).second || !folded.insert(lower(name)).second) fail("Invalid ownership manifest entry");
+    }
+    return owned;
+}
+Owned previous_owned(const fs::path& destination) {
+    if (!fs::exists(destination)) return {};
+    if (!fs::is_directory(destination)) fail("Destination is not a directory");
+    auto owned = read_manifest(destination);
+    for (const auto& [name, hash] : owned) {
         const auto p = checked_absolute(destination / name);
         if (fs::exists(p) && digest(p) != hash) fail("Modified installed file must be preserved or moved before reinstall: " + name);
     }
@@ -907,7 +918,7 @@ void extract_msi(const fs::path& msi, const fs::path& scratch, const fs::path& o
         write_text(target, text); // Preserve original notice/template bytes; never accept installer actions.
     });
     // These are content roots used by the native resource loader, not optional installer files.
-    for (const auto* required : {"font", "galeri", "interface", "level", "material", "object", "particle", "script", "scshot", "sound", "textures"}) {
+    for (const auto* required : asset_directories) {
         bool found = false;
         for (const auto& entry : fs::directory_iterator(output)) if (lower(entry.path().filename().string()) == required && entry.is_directory()) found = true;
         if (!found) fail(std::string("Required Pusu asset directory missing: ") + required);
@@ -968,41 +979,101 @@ std::string desktop_value(const fs::path& path) {
     return out;
 }
 struct DesktopChange {
+std::string desktop_entry(const fs::path& root, const fs::path& settings, const fs::path& icon) {
+    return std::string(desktop_header) + "Type=Application\nVersion=1.0\nName=Pusu: Uyanış\nComment=Native Pusu game and graphics settings\nExec=" +
+        desktop_quote(root / "bin/pusu-launcher") + " --data " + desktop_quote(root / "data") + " --settings " + desktop_quote(settings) +
+        "\nIcon=" + desktop_value(icon) + "\nTerminal=false\nCategories=Game;ActionGame;\nStartupNotify=true\n";
+}
+fs::path recorded_installation() {
+    const auto path = checked_absolute(user_settings_file().parent_path() / "install-root");
+    if (!fs::exists(path)) return {};
+    auto text = read_text(path, 8192);
+    if (text.size() <= location_header.size() || !text.starts_with(location_header) || !text.ends_with('\n'))
+        return {};
+    text.pop_back();
+    if (text.find_first_of("\r\n", location_header.size()) != std::string::npos) return {};
+    return text.substr(location_header.size());
+}
+fs::path shortcut_installation() {
+    // Decode the icon as a filename. Compare the shortcut with our own template;
+    // never interpret Exec, expand field codes or use its executable/settings.
+    const auto file = checked_absolute(user_data_directory().parent_path() / "applications" / desktop_name);
+    if (!fs::exists(file)) return {};
+    const auto text = read_text(file, 65536);
+    std::unique_ptr<GKeyFile, decltype(&g_key_file_free)> entry(g_key_file_new(), g_key_file_free);
+    if (!text.starts_with(desktop_header) ||
+        !g_key_file_load_from_data(entry.get(), text.data(), text.size(), G_KEY_FILE_NONE, nullptr)) return {};
+    std::unique_ptr<char, decltype(&g_free)> value(
+        g_key_file_get_string(entry.get(), "Desktop Entry", "Icon", nullptr), g_free);
+    if (!value) return {};
+    const fs::path icon(value.get());
+    const auto root = icon.parent_path().parent_path().parent_path();
+    if (icon != root / "share/pusu/pusu.png" && icon != root / "share/pusu/pusu.svg") return {};
+    if (text != desktop_entry(root, user_settings_file().lexically_normal(), icon)) return {};
+    return root;
+}
+bool launchable(const fs::path& root) {
+    if (!root.is_absolute() || root != root.lexically_normal() ||
+        !fs::is_directory(checked_absolute(root)) || identity(root).st_uid != ::geteuid()) return false;
+    const auto owned = read_manifest(root);
+    for (const auto* directory : asset_directories)
+        if (!fs::is_directory(checked_absolute(root / "data" / directory))) return false;
+    // Reinstall verifies every owned byte. Startup only hashes native binaries
+    // and small boot assets, without walking or hashing the whole disc.
+    for (const auto* name : {"bin/pusu-game", "bin/pusu-launcher", "data/font/console.fnt",
+                             "data/font/fonts.lst", "data/interface/interface.txt",
+                             "data/interface/menu_ana_sayfa.txt", "data/script/common.shader"}) {
+        auto it = owned.find(name);
+        if (it == owned.end()) return false;
+        const auto file = checked_absolute(root / name);
+        if (it->first.starts_with("bin/")) {
+            native_binary(file);
+            if (::access(file.c_str(), X_OK)) return false;
+        }
+        const auto size = fs::file_size(file);
+        if (!size || size > (256U << 20) || digest(file) != it->second) return false;
+    }
+    return true;
+}
+struct IntegrationChange {
     fs::path target;
+    bool executable;
     bool existed{}, applied{}, exchanged_known{};
     std::string before, after;
     struct stat initial{}, committed{}, exchanged{};
     std::unique_ptr<Temporary> pending;
     explicit DesktopChange(const fs::path& directory, const std::string& text) : after(text) {
-        auto dir = checked_absolute(directory); fs::create_directories(dir);
-        if (!fs::is_directory(dir)) fail("Desktop integration destination is not a directory");
-        target = dir / "pusu-native.desktop";
+    IntegrationChange(const fs::path& file, std::string text, std::string_view header, bool shortcut)
+        : target(checked_absolute(file)), executable(shortcut), after(std::move(text)) {
+        fs::create_directories(target.parent_path());
         if (fs::exists(fs::symlink_status(target))) {
             regular(target); before = read_text(target, 65536); existed = true; initial = identity(target);
-            if (!before.starts_with("[Desktop Entry]\nX-Pusu-Native-Owned=true\n")) fail("Refusing to replace unrelated desktop application");
+            if (!before.starts_with(header)) fail("Refusing to replace unrelated file: " + target.string());
         }
     }
     void apply() {
         checked_absolute(target);
         if (existed && (!same_identity(target, initial) || read_text(target, 65536) != before))
-            fail("Desktop application changed during installation; refusing replacement");
+            fail("Integration file changed during installation; refusing replacement: " + target.string());
         pending = std::make_unique<Temporary>(target.parent_path());
         const auto file = pending->path / "entry";
-        write_text(file, after, true); committed = identity(file);
+        write_text(file, after, executable);
+        if (!executable) fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+        committed = identity(file);
         atomic_rename(file, target, existed ? RENAME_EXCHANGE : RENAME_NOREPLACE);
         applied = true;
         if (existed) { exchanged = identity(file); exchanged_known = true; }
         if (existed && (!same_identity(file, initial) || read_text(file, 65536) != before))
-            fail("Desktop application raced publication; rolling back without deleting it");
+            fail("Integration file raced publication; rolling back without deleting it: " + target.string());
         if (!same_identity(target, committed) || read_text(target, 65536) != after)
-            fail("Desktop application changed immediately after publication");
+            fail("Integration file changed immediately after publication: " + target.string());
     }
     void validate_commit() const {
         if (!same_identity(target, committed) || read_text(target, 65536) != after)
-            fail("Desktop application changed before final commit");
+            fail("Integration file changed before final commit: " + target.string());
         if (existed && (!same_identity(pending->path / "entry", exchanged) ||
                         read_text(pending->path / "entry", 65536) != before))
-            fail("Desktop backup changed before final commit");
+            fail("Integration backup changed before final commit: " + target.string());
     }
     void rollback() {
         if (!applied) return;
@@ -1010,23 +1081,23 @@ struct DesktopChange {
         try {
             const auto file = pending->path / "entry";
             if (!same_identity(target, committed) || read_text(target, 65536) != after)
-                fail("Desktop application changed after publication");
+                fail("Integration file changed after publication: " + target.string());
             if (existed && (!exchanged_known || !same_identity(file, exchanged)))
-                fail("Desktop backup identity changed");
+                fail("Integration backup identity changed: " + target.string());
             atomic_rename(target, file, existed ? RENAME_EXCHANGE : RENAME_NOREPLACE);
             if (!same_identity(file, committed) || (existed && !same_identity(target, exchanged))) {
                 const auto displaced = identity(file);
                 struct stat restored{};
                 if (existed) restored = identity(target);
                 if (!same_identity(file, displaced) || (existed && !same_identity(target, restored)))
-                    fail("Desktop rollback identities changed again");
+                    fail("Integration rollback identities changed again");
                 atomic_rename(file, target, existed ? RENAME_EXCHANGE : RENAME_NOREPLACE);
-                fail("Desktop rollback raced publication; reversed the exchange without deleting either file");
+                fail("Integration rollback raced publication; reversed the exchange without deleting either file");
             }
             applied = false;
         } catch (const std::exception& e) {
             pending->path.clear();
-            fail("Desktop rollback refused; preserved recovery directory " + recovery.string() + ": " + e.what());
+            fail("Integration rollback refused; preserved recovery directory " + recovery.string() + ": " + e.what());
         } catch (...) {
             pending->path.clear(); throw;
         }
@@ -1110,6 +1181,17 @@ void publish(Temporary& stage, const Destination& root, std::vector<DesktopChang
 }
 } // namespace
 
+fs::path find_installation() {
+    for (auto locate : {recorded_installation, shortcut_installation, user_data_directory}) {
+        try {
+            auto root = locate();
+            if (launchable(root)) return root;
+        } catch (const std::runtime_error&) {
+            // Stale, unreadable or unsafe metadata must not hide other valid installs.
+        }
+    }
+    return {};
+}
 fs::path executable_directory() {
     std::vector<char> buffer(256);
     for (;;) {
@@ -1143,6 +1225,8 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
         if (fs::is_regular_file(stage.path / "share/pusu" / filename)) { icon = root.path / "share/pusu" / filename; break; }
     if (icon.empty()) fail("Packaged Pusu desktop icon is absent");
     const auto settings = checked_absolute(user_settings_file());
+    const auto location = settings.parent_path() / "install-root";
+    if (location == root.path) fail("Installation location record must be outside the installation root");
     const auto settings_relative = settings.lexically_relative(root.path);
     if (!settings_relative.empty() && *settings_relative.begin() != "..")
         fail("Settings must be outside the installation root");
@@ -1152,9 +1236,7 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
     if (previous_owned(root.path) != old_owned)
         fail("Ownership manifest changed during extraction; existing installation was preserved");
     auto preserved = preserve_unowned(root.path, stage.path, old_owned); seal(stage.path, owned);
-    const auto desktop = std::string("[Desktop Entry]\nX-Pusu-Native-Owned=true\nType=Application\nVersion=1.0\nName=Pusu: Uyanış\nComment=Native Pusu game and graphics settings\nExec=") +
-        desktop_quote(root.path / "bin/pusu-launcher") + " --data " + desktop_quote(root.path / "data") + " --settings " + desktop_quote(settings) +
-        "\nIcon=" + desktop_value(icon) + "\nTerminal=false\nCategories=Game;ActionGame;\nStartupNotify=true\n";
+    const auto desktop = desktop_entry(root.path, settings, icon);
     std::vector<DesktopChange> changes;
     if (request.applications_directory.empty()) fail("An applications directory is required for installation");
     auto applications = checked_absolute(request.applications_directory);
@@ -1165,8 +1247,10 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
         if (!relative.empty() && *relative.begin() != "..")
             fail("Desktop integration directories must be outside the installation root");
     }
-    changes.emplace_back(applications, desktop);
-    if (!desktop_directory.empty() && desktop_directory != applications) changes.emplace_back(desktop_directory, desktop);
+    changes.emplace_back(applications / desktop_name, desktop, desktop_header, true);
+    if (!desktop_directory.empty() && desktop_directory != applications)
+        changes.emplace_back(desktop_directory / desktop_name, desktop, desktop_header, true);
+    changes.emplace_back(location, std::string(location_header) + root.path.string() + '\n', location_header, false);
     report(progress, 0.98, "Publishing native installation");
     publish(stage, root, changes, &old_owned, &preserved, progress);
     report(progress, 1.0, "Native Pusu installation complete");
@@ -1220,7 +1304,7 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
     if (!same_identity(root.path / "bin/pusu-game", old_game))
         fail("Installed game executable identity changed during runtime update");
     if (!locked_runtime) require_idle_game(old_game);
-    std::vector<DesktopChange> none;
+    std::vector<IntegrationChange> none;
     publish(stage, root, none, &old_owned, &preserved, progress, true);
     // No callback after commit: the caller must immediately exec the new launcher.
 }

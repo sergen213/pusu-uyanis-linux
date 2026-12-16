@@ -23,6 +23,9 @@ void extract_source(const std::filesystem::path& source,
                     const std::filesystem::path& destination,
                     const ImportProgress& progress = {});
 void install_source(const InstallRequest& request, const ImportProgress& progress = {});
+// Last successful install, earlier applications shortcut, then XDG default.
+// Returns an empty path if no owned native installation passes startup checks.
+std::filesystem::path find_installation();
 // Media-free replacement of an intact owned native installation. Retains owned
 // nonruntime data and unowned user inodes; leaves settings and shortcuts alone.
 // Releases must supply an owned share/pusu/activity-lock-version binding the

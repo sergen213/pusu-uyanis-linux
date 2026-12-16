@@ -46,9 +46,13 @@ void check_enhanced_ui(const std::filesystem::path& temporary) {
     save(game / extra, {'O'});
     save(pack / extra, {'E'});
     save(pack / "unlisted.txt", {'E'});
+    fs::create_directories(pack / "textures/3te_panorama");
+    save(pack / "textures/3te_panorama/surlar_2_3.jpg", {'P'});
+    save(pack / "textures/3te_panorama/beyaz_oda_0.jpg", {'W'});
     const auto atlas = pack / "textures/3te_text/menu_alt_baslik.tga";
     fs::remove(atlas);
     pusu::AssetStore assets(game);
+    assert(assets.panorama("surlar_2_3").empty());
     assert(!assets.use_enhanced_ui(temporary / "missing"));
     assert(!assets.use_enhanced_ui(pack));
     assert(assets.text("font/fonts.lst") == "O");
@@ -59,6 +63,14 @@ void check_enhanced_ui(const std::filesystem::path& temporary) {
     const auto uppercase = atlas.parent_path() / "MENU_ALT_BASLIK.TGA";
     save(uppercase, {'E'});
     assert(assets.use_enhanced_ui(pack));
+    assert(assets.text(assets.panorama("surlar_2_3"))=="P");
+    assert(assets.text(assets.panorama("beyaz_oda_19"))=="W");
+    assert(assets.panorama("surlar_2_4").empty());
+    pusu::MaterialLibrary materials;
+    const auto& backdrop=materials.construct(assets.panorama("surlar_2_3"),0,0,false);
+    assert(!backdrop.picmip && !backdrop.compression && backdrop.passes.size()==1);
+    assert(!backdrop.passes.front().depth_test && !backdrop.passes.front().depth_write);
+    assert(backdrop.passes.front().texture.wrap==pusu::TextureWrap::clamp_to_edge);
     for (const auto name : files) assert(assets.text(name) == "E");
     assert(assets.path("TEXTURES\\3te_text\\menu_alt_baslik.tga") == uppercase);
     assert(assets.text("FONT\\FONTS.LST") == "E");

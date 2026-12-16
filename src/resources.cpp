@@ -322,16 +322,32 @@ bool AssetStore::use_enhanced_ui(const fs::path& directory) {
             const auto size = fs::file_size(pack.path(name));
             if (size == 0 || size > resource_limit) return false;
         }
+        const auto panoramas = pack.names("textures/3te_panorama");
         ui_root_ = std::move(pack.root_);
         for (const auto name : names) {
             auto item = pack.files_.find(name);
             files_.insert_or_assign(item->first, Entry{std::move(item->second.relative), true});
+        }
+        // Optional backdrops may add images in this namespace, never replace game data.
+        for (const auto& name : panoramas) {
+            const fs::path file(name);
+            if (file.parent_path() == "textures/3te_panorama" && file.extension() == ".jpg")
+                files_.try_emplace(name, Entry{file, true});
         }
         return true;
     } catch (const std::runtime_error&) {
         // A missing or unsafe optional pack must not prevent starting the original game.
         return false;
     }
+}
+
+std::string_view AssetStore::panorama(std::string_view shader) const {
+    if (ui_root_.empty() || shader.empty()) return {};
+    // Every numbered White Room shader uses the same picture.
+    if (shader.starts_with("beyaz_oda_")) shader = "beyaz_oda_0";
+    const auto found = files_.find("textures/3te_panorama/" + std::string(shader) + ".jpg");
+    if (found == files_.end() || !found->second.enhanced_ui) return {};
+    return found->first;
 }
 
 fs::path AssetStore::resolve(const Entry& entry) const {
@@ -849,6 +865,19 @@ const Material& MaterialLibrary::resolve(std::string_view name, bool object_cont
     if (const auto found = cache.find(key); found != cache.end()) return found->second;
     Material material;
     material.name = canonical_name;
+    if(canonical_name.starts_with("textures/3te_panorama/")){
+        material.picmip=material.compression=material.mipmaps=false;
+        auto& pass=material.passes.emplace_back();
+        pass.texture.kind=MaterialTextureKind::image;
+        pass.texture.wrap=TextureWrap::clamp_to_edge;
+        pass.texture.image=canonical_name;
+        pass.source_mode=MaterialSourceMode::image;
+        pass.depth_test=false;
+        pass.depth_write_policy=MaterialDepthWrite::off;
+        pass.rgb_gen=MaterialRgbGen::constant;
+        shader_process(material);
+        return cache.emplace(std::move(key),std::move(material)).first->second;
+    }
     // The original tests param_4, not the remapped noshader image, case-sensitively.
     if (object_context || name.find("textures") != name.npos) {
         material.passes.reserve(object_context ? 1 : 2);

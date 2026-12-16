@@ -42,6 +42,9 @@ public:
     explicit AssetStore(std::filesystem::path root);
     // Before loading assets, activate the bundled UI only if the entire set is present.
     bool use_enhanced_ui(const std::filesystem::path& directory);
+    bool enhanced_ui() const noexcept { return !ui_root_.empty(); }
+    // Stable texture name for an extended background, or empty for the retail layout.
+    std::string_view panorama(std::string_view shader) const;
     const std::filesystem::path& root() const noexcept { return root_; }
     bool contains(std::string_view logical_name) const;
     // Original optional opens: safe non-filename identifiers are unavailable.

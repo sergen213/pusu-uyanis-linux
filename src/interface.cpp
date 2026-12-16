@@ -68,10 +68,7 @@ bool inside(Vec2 p,InterfaceRect r){return p.x>=r.x&&p.y>=r.y&&p.x<r.x+r.width&&
 Interface::Interface(const AssetStore& assets,Settings& settings,const MaterialLibrary& materials):assets_(assets),settings_(settings),materials_(materials) {
     initialize_materials();
     quads_.reserve(8192);load_fonts();load_hud();
-    SDL_DisplayMode desktop{};
-    if(SDL_GetDesktopDisplayMode(0,&desktop)!=0)throw std::runtime_error(SDL_GetError());
-    // Original logical size, before applying the drawable's uniform HUD scale.
-    crosshair_side_=desktop.w/160.f;
+    menu_panorama_=assets.panorama("menu_background");
     int key_count{};const auto* initial_keys=SDL_GetKeyboardState(&key_count);std::copy_n(initial_keys,std::min<std::size_t>(key_count,key_state_.size()),key_state_.begin());buttons_=SDL_GetMouseState(nullptr,nullptr);
     for(const auto page:{"ana_sayfa","ayarlar_goruntu","ayarlar_kontroller","ayarlar_ses","cikis_onay","emegi_gecenler","oyun_yukle","yeni_oyun_onay"})load_page(page);
     auto& controls=pages_.at("ayarlar_kontroller").controls;
@@ -463,26 +460,51 @@ void Interface::update(float seconds,const HudState& hud){
     if(h>.4f){health_low_=false;health_yellow_=true;}else{const float interval=1000/(3+7*(1-2.5f*h));if(!health_low_){health_low_=true;health_deadline_ms_=std::trunc(now_ms+interval);}if(health_deadline_ms_<now_ms){health_yellow_=!health_yellow_;const float step=std::trunc(interval);health_deadline_ms_+=std::ceil((now_ms-health_deadline_ms_)/step)*step;}}
     rebuild(hud);
 }
-std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress) {
-    // Keep the image and both bar layers in the same authored menu viewport.
-    std::array<InterfaceQuad,3> quads{};
-    quads[0].rect={0,0,1024,768};
-    quads[0].shader=shader;
-    quads[0].mask_legacy_margins=true;
-    quads[1].rect={102.4f,721.92f,819.2f,7.68f};
-    quads[1].shader="progress_bar_transparent";
-    quads[2].rect=quads[1].rect;
-    quads[2].rect.width*=progress;
-    quads[2].uv.width=progress;
-    quads[2].shader="progress_bar";
-    return quads;
+namespace {
+// A centered 1024-unit picture lives inside a square of extended scenery.
+// Sample more of that scenery, never rescale the UI or its hit targets.
+InterfaceQuad backdrop(std::string_view texture,unsigned width,unsigned height,
+                       float picture_height,float canvas_side) {
+    const float scale=std::min(width/1024.f,height/picture_height);
+    const float extent=std::max({scale*canvas_side,float(width),float(height)});
+    const float u=width/extent,v=height/extent;
+    InterfaceQuad q;
+    q.rect={0,0,1024,768};
+    q.uv={(1-u)*.5f,(1-v)*.5f,u,v};
+    q.shader=texture;
+    q.full_viewport=true;
+    return q;
+}
+
+}
+
+std::array<InterfaceQuad,3> Interface::loading_quads(std::string_view shader,float progress,
+                                                    unsigned width,unsigned height) const {
+    std::array<InterfaceQuad,3> storage{};
+    auto& [image,bar,fill]=storage;
+    const auto texture=assets_.panorama(shader);
+    if(texture.empty()){
+        image.rect={0,0,1024,768};
+        image.shader=shader;
+        image.mask_legacy_margins=true;
+    }else{
+        image=backdrop(texture,width,height,576,2048);
+        bar.full_viewport=fill.full_viewport=true;
+    }
+    bar.rect={102.4f,721.92f,819.2f,7.68f};
+    bar.shader="progress_bar_transparent";
+    fill.rect=bar.rect;
+    fill.rect.width*=progress;
+    fill.uv.width=progress;
+    fill.shader="progress_bar";
+    return storage;
 }
 
 void Interface::rebuild(const HudState& hud) {
     quads_.clear();
     console_pending_count_=0;
     if(loading_visible_){
-        const auto loading=loading_quads(loading_shader_,loading_progress_);
+        const auto loading=loading_quads(loading_shader_,loading_progress_,drawable_width_,drawable_height_);
         quads_.assign(loading.begin(),loading.end());
         finalize_resources();
         return;
@@ -519,9 +541,10 @@ void Interface::rebuild(const HudState& hud) {
         }
         anchor(inventory_begin,0,768);
         if(hud.crosshair&&!hud.camera_blocked&&!hud.scope_visible){
-            const float side=crosshair_side_;
-            quads_.push_back({{512-side*.5f,384-side*.5f,side,side},{0,0,1,1},{1,1,1,1},"crosshair_single"});
-            anchor(quads_.size()-1,512,384);
+            // 0x452f46 (patched PC executable) uses a pixel-space camera, not the menu scale.
+            const float pixels=crosshair_side_pixels_>0?crosshair_side_pixels_:drawable_width_/160.f;
+            const float w=pixels*1024/drawable_width_,h=pixels*768/drawable_height_;
+            quads_.push_back({{512-w*.5f,384-h*.5f,w,h},{0,0,1,1},{1,1,1,1},"crosshair_single",0,{},false,true});
         }
         if(hud.scope_visible){
             const auto scope=[&](std::string_view shader,float x0,float y0,float x1,float y1,float rotation=0,bool mask_margins=false){quads_.push_back({{x0,y0,x1-x0,y1-y0},{.01f,.01f,.98f,.98f},{1,1,1,1},shader,rotation,{512,384},mask_margins});};
@@ -545,7 +568,23 @@ void Interface::rebuild(const HudState& hud) {
             const bool highlight=keyboard_focus_?static_cast<int>(i)==focus_:!outside_&&c.z>=0&&inside(mouse_,rect);
             const auto color=!c.enabled?c.disabled:&c==binding_?std::array<float,4>{0,0,0,1}:!binding_&&highlight?c.over:c.normal;
             if(c.frame){auto frame=c.frame_rect;frame.x+=rect.x;frame.y=rect.y+std::trunc((rect.height-frame.height)*.5f+.5f);quads_.push_back({frame,{0,0,1,1},color,c.frame_shader});}
-            if(!c.shader.empty())quads_.push_back({rect,{0,0,1,1},color,c.shader,0,{},rect.x==0&&rect.y==0&&rect.width==1024&&rect.height==768});
+            if(!c.shader.empty()){
+                InterfaceQuad image{rect,{0,0,1,1},color,c.shader,0,{},rect.x==0&&rect.y==0&&rect.width==1024&&rect.height==768};
+                if(!menu_panorama_.empty()&&c.shader=="menu_background"){
+                    quads_.push_back(backdrop(menu_panorama_,drawable_width_,drawable_height_,768,1024.f*8/3));
+                    // Overlay the high-resolution original inside the panorama's feathered seam.
+                    image.mask_legacy_margins=false;
+                    image.rect={64,168,896,432};
+                    image.uv={64.f/1024,168.f/768,896.f/1024,432.f/768};
+                }else if(!menu_panorama_.empty()&&c.shader=="menu_background_mukarnas"){
+                    // The rotating ornament intentionally extends left of the authored canvas.
+                    const float scale=std::min(drawable_width_/1024.f,drawable_height_/768.f);
+                    const float sx=scale*1024/drawable_width_,sy=scale*768/drawable_height_;
+                    image.rect={512+(rect.x-512)*sx,384+(rect.y-384)*sy,rect.width*sx,rect.height*sy};
+                    image.full_viewport=true;
+                }
+                quads_.push_back(image);
+            }
             if(!c.font.empty()){const float y=rect.y+std::trunc((rect.height-fonts_.at(c.font).height)*.5f+.5f);if(c.list){const std::string_view value=c.items.empty()?std::string_view(" "):std::string_view(c.items[c.selected].text);text(c.font,"<",{rect.x,y},color,Vec2{1,1},true);text(c.font,value,{rect.x+std::trunc((rect.width-text_width(c.font,value))*.5f+.5f),y},color,Vec2{1,1},true);text(c.font,">",{rect.x+rect.width-text_width(c.font,">"),y},color,Vec2{1,1},true);}else text(c.font,c.text,{rect.x,y},color,Vec2{1,1},true);}
             if(!binding_&&static_cast<int>(i)==focus_&&!c.help.empty())help=&c;
         }

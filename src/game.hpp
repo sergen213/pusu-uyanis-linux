@@ -122,6 +122,11 @@ private:
             std::uint64_t lighting_id{};
             Bounds collision_bounds{};
             std::optional<Material> runtime_material;
+
+            void set_weapon_phase(int phase) {
+                if(mesh_name.ends_with("fire_01"))visible=phase==1;
+                else if(mesh_name.ends_with("fire_02"))visible=phase==2;
+            }
         };
         struct Model {
             std::string name;

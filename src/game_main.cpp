@@ -787,11 +787,19 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         test->driver=renderer.hardware().version;
     }
     int drawable_width{}, drawable_height{};
+    bool display_changed=true;
     const auto refresh_game_size = [&] {
         window.drawable_size(drawable_width,drawable_height);
         if (drawable_width > 0 && drawable_height > 0) {
             game.resize(unsigned(drawable_width), unsigned(drawable_height));
             interface.set_drawable_size(unsigned(drawable_width), unsigned(drawable_height));
+            if(display_changed){
+                const int display=SDL_GetWindowDisplayIndex(window.get());
+                SDL_DisplayMode mode{};
+                const bool known=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.w>0;
+                interface.set_display_width(known?unsigned(mode.w):unsigned(drawable_width));
+                display_changed=false;
+            }
         }
     };
     bool prepared{};
@@ -820,7 +828,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         int width{}, height{};
         state.window.drawable_size(width,height);
         if (width <= 0 || height <= 0) return;
-        const auto quads = pusu::loading_quads(shader, progress);
+        const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
         for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
@@ -882,6 +890,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focused = true;
                 if (event.window.event == SDL_WINDOWEVENT_MINIMIZED) minimized = true;
                 if (event.window.event == SDL_WINDOWEVENT_RESTORED) minimized = false;
+                if (event.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED ||
+                    event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) display_changed = true;
             }
             if (gamepad) gamepad->event(event);
             if (event.type == SDL_CONTROLLERBUTTONDOWN || event.type == SDL_CONTROLLERBUTTONUP) {

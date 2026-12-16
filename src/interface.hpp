@@ -18,7 +18,6 @@ class AssetStore;
 class Media;
 class MaterialLibrary;
 using InterfaceRect = RenderRect;
-std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress);
 struct HudState {
     float health{1};
     int ammunition{}, magazine{};
@@ -45,6 +44,7 @@ public:
     void pickup_notice(std::string_view text);
     void clear_console();
     void set_drawable_size(unsigned width,unsigned height);
+    void set_display_width(unsigned pixels) { crosshair_side_pixels_=pixels/160.f; }
     void console_presented(std::uint32_t tick);
     // Mouse coordinates already mapped by the window owner into authored 1024x768.
     bool input(const SDL_Event&, Vec2 mouse, bool outside_bars);
@@ -83,6 +83,8 @@ public:
     void set_control_enabled(std::string_view name,bool enabled);
     void set_fullscreen_quad(std::string_view shader,bool visible);
     void set_loading(std::string_view shader,float progress,bool visible);
+    std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress,
+                                             unsigned width,unsigned height) const;
     void set_subtitle_quad(std::string_view shader,bool visible);
     void set_subtitle_text(int line,std::string_view translated_text);
     void set_fade(bool fade_in,float duration);
@@ -153,7 +155,8 @@ private:
     bool subtitle_row_finished_{},credits_paused_{};
     bool health_low_{},health_yellow_{true};
     float health_deadline_ms_{};
-    float crosshair_side_{};
+    float crosshair_side_pixels_{};
+    std::string_view menu_panorama_;
     std::filesystem::path settings_file_{user_settings_file()};
     Vec2 mouse_{}; int focus_{-1}; float scroll_{},elapsed_{};
     bool keyboard_focus_{};

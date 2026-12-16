@@ -686,10 +686,7 @@ void Game::update_animations(float) {
 void Game::host_weapon_phase(std::uint32_t handle,int phase) {
     auto& e=entity(handle);
     const auto set=[&](auto&& self,Entity::Model& model)->void {
-        for(auto& part:model.parts) {
-            if(part.mesh_name.find("fire_01")!=std::string::npos) part.visible=phase==1;
-            else if(part.mesh_name.find("fire_02")!=std::string::npos) part.visible=phase==2;
-        }
+        for(auto& part:model.parts)part.set_weapon_phase(phase);
         for(auto& child:model.linked) self(self,child);
     };
     set(set,e.model);
