@@ -4,6 +4,8 @@ The original game media stays on the player's machine. These results describe se
 
 ## What changed
 
+- **0.1.11** improves frame rates on CPU-limited Vulkan systems. In the chapter 2 walk at 4K output, Performance and Balanced both went from about 91 to 101 FPS. Quality stayed near 24.5 FPS. See [frame times and test conditions](GPU_PERFORMANCE.md#frame-times-in-0111).
+
 - **0.1.10** cuts the GPU time spent on hidden surfaces and repeated scene reads. At 4K output, the chapter 2 walk reached 90.00 FPS on Balanced and 24.10 FPS on Quality without reducing resolution, samples or bounces. See [GPU cost and tradeoffs](GPU_PERFORMANCE.md#gpu-cost-in-0110).
 
 - **0.1.9** speeds up Vulkan rendering and reuses projected shadows when the level and projection are unchanged. On the chapter 2 street, Performance reached a median 85.34 FPS across three short runs at 4K output (1080p internal). See [CPU and presentation timing](GPU_PERFORMANCE.md#cpu-and-presentation-timing) for the test conditions and other presets.

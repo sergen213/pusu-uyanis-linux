@@ -30,6 +30,11 @@ struct Target {
     VkExtent2D extent{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
 };
 struct UploadBlock { Buffer buffer;VkDeviceSize used{}; };
+struct SceneTable {
+    Buffer buffer;
+    std::unique_ptr<std::byte[]> previous;
+    std::size_t valid{};
+};
 struct FrameSlot {
     VkQueryPool timestamps{};
     bool timed{};
@@ -37,6 +42,7 @@ struct FrameSlot {
     VkCommandPool pool{};VkCommandBuffer command{};
     VkDescriptorPool descriptors{};
     std::vector<UploadBlock> uploads;
+    std::array<SceneTable,13> scene_tables; // indexed by material descriptor binding
     std::vector<Buffer> retired_buffers;
     std::vector<Image> retired_images;
     std::vector<VkAccelerationStructureKHR> retired_acceleration;
@@ -300,6 +306,7 @@ struct VulkanRenderer::State {
     std::uint32_t image_descriptor_capacity{},raster_frame_ordinal{};
     std::vector<vk_detail::ImageResource> images;
     std::vector<VkDescriptorImageInfo> descriptor_images_2d,descriptor_images_cube;
+    vk_detail::Buffer immediate_staging;
     std::vector<std::uint8_t> image_upload_pixels,image_upload_encoded;
     std::vector<VkBufferImageCopy> image_upload_regions;
     std::unordered_map<std::string,std::uint32_t,RenderNameHash,RenderNameEqual> image_names,font_atlases;

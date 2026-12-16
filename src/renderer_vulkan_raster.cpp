@@ -46,14 +46,25 @@ VkBlendFactor blend_factor(MaterialBlendFactor f) {
 }
 // Vulkan disallows SRC_COLOR/DST_COLOR in alpha slots; their GL alpha component is exactly SRC_ALPHA/DST_ALPHA.
 VkBlendFactor alpha_factor(MaterialBlendFactor f) { if(f==MaterialBlendFactor::src_color)return VK_BLEND_FACTOR_SRC_ALPHA;if(f==MaterialBlendFactor::one_minus_src_color)return VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;if(f==MaterialBlendFactor::dst_color)return VK_BLEND_FACTOR_DST_ALPHA;if(f==MaterialBlendFactor::one_minus_dst_color)return VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA;return blend_factor(f); }
+// finish_commands waits for the immediate fence. These copies can reuse
+// offset zero without consuming space in either frame's mapped VRAM arena.
+template<class S> VkBuffer stage_immediate(S& s,std::span<const std::byte> data) {
+    auto& staging=s.immediate_staging;
+    if(data.size()>staging.size) {
+        s.destroy_buffer(staging);
+        staging=s.create_buffer(data.size(),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    }
+    std::memcpy(staging.mapped,data.data(),data.size());
+    s.flush_buffer(staging,0,data.size());
+    return staging.handle;
+}
 template<class S,class T> Buffer immutable_buffer(S& s,std::span<const T> data,VkBufferUsageFlags usage) {
     if(data.empty())return {};if(s.rt_enabled&&(usage&VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))usage|=VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;auto result=s.create_buffer(data.size_bytes(),usage|VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,true);
-    auto staging=s.create_buffer(data.size_bytes(),VK_BUFFER_USAGE_TRANSFER_SRC_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    std::memcpy(staging.mapped,data.data(),data.size_bytes());s.flush_buffer(staging,0,data.size_bytes());
-    auto cmd=s.begin_commands();VkBufferCopy copy{0,0,data.size_bytes()};vkCmdCopyBuffer(cmd,staging.handle,result.handle,1,&copy);
+    auto staging=stage_immediate(s,std::as_bytes(data));
+    auto cmd=s.begin_commands();VkBufferCopy copy{0,0,data.size_bytes()};vkCmdCopyBuffer(cmd,staging,result.handle,1,&copy);
     VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT|VK_ACCESS_INDEX_READ_BIT|VK_ACCESS_SHADER_READ_BIT;barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=result.handle;barrier.size=VK_WHOLE_SIZE;
     if(s.rt_enabled&&(usage&VK_BUFFER_USAGE_VERTEX_BUFFER_BIT))barrier.dstAccessMask|=VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
-    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,1,&barrier,0,nullptr);s.finish_commands(cmd,true);s.destroy_buffer(staging);return result;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,0,0,nullptr,1,&barrier,0,nullptr);s.finish_commands(cmd,true);return result;
 }
 BufferRange range(const Buffer& b) { return {b.handle,0,b.size,b.address}; }
 template<class S> std::uint32_t resolve_material(S& s,std::string_view name,bool context=true) {
@@ -131,10 +142,16 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
         s.gpu_passes.push_back(out);
     }
     i.pass_count=std::uint32_t(s.gpu_passes.size())-i.first_pass;
-    i.coverage=std::uint32_t(s.coverage.size());g.coverage=i.coverage;
-    s.coverage.push_back(std::move(policy));
-    s.gpu_coverage.push_back(gc);
+    if(!i.interface) {
+        i.coverage=std::uint32_t(s.coverage.size());g.coverage=i.coverage;
+        s.coverage.push_back(std::move(policy));
+        s.gpu_coverage.push_back(gc);
+    }
     GpuInstance gi;gi.model=i.model;auto nm=material_normal_matrix(i.model);for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)gi.normal_matrix[col*4+row]=nm[col*3+row];gi.entity_color=i.color;gi.ranges={i.first_pass,i.pass_count,0,std::uint32_t(s.gpu_triangles.size())};gi.metadata={i.geometry,i.coverage,i.lightmap,i.interface?1u:(i.world?4u:0u)};
+    if(i.interface) {
+        s.gpu_instances.push_back(gi);s.prepared_instances.push_back(i);
+        return;
+    }
     auto emit=[&](std::uint32_t a,std::uint32_t b,std::uint32_t c,std::uint32_t original){GpuTriangle t;t.vertices={a,b,c,instance_id};t.source={original,i.geometry,i.coverage,0};s.gpu_triangles.push_back(t);};
     auto expand=[&](auto& indices){if(g.primitive==Primitive::triangle_strip){for(std::size_t k=2;k<indices.size();++k){auto a=indices[k-2],b=indices[k-1],c=indices[k];if(k&1)std::swap(a,b);emit(a,b,c,std::uint32_t(k-2));}}else for(std::size_t k=0;k+2<indices.size();k+=3)emit(indices[k],indices[k+1],indices[k+2],std::uint32_t(k/3));};
     if(g.index_type==VK_INDEX_TYPE_UINT16)expand(g.indices16);else expand(g.indices32);
@@ -238,8 +255,8 @@ void VulkanRenderer::State::upload_image(ImageResource& resource,std::span<const
         } else std::memcpy(encoded.data()+start,rgba.data(),size);
         if(mip+1<image.mip_levels){unsigned nw=std::max(1u,w/2),nh=std::max(1u,h/2);for(unsigned y=0;y<nh;++y)for(unsigned x=0;x<nw;++x)for(unsigned c=0;c<4;++c){unsigned sum=0,n=0;for(unsigned dy=0;dy<2;++dy)for(unsigned dx=0;dx<2;++dx){unsigned sx=std::min(w-1,x*2+dx),sy=std::min(h-1,y*2+dy);sum+=rgba[(std::size_t(sy)*w+sx)*4+c];++n;}auto value=std::uint8_t(sum/n);if(c<3&&(resource.kind==MaterialTextureKind::cube_capture||resource.kind==MaterialTextureKind::cube_faces))value=rgb5(value);rgba[(std::size_t(y)*nw+x)*4+c]=value;}w=nw;h=nh;rgba.resize(std::size_t(w)*h*4);}
     }
-    auto staging=upload_bytes(std::as_bytes(std::span(encoded)),16,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);for(auto& region:regions)region.bufferOffset+=staging.offset;auto cmd=begin_commands();
-    transition_image(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);vkCmdCopyBufferToImage(cmd,staging.buffer,image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,std::uint32_t(regions.size()),regions.data());transition_image(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);finish_commands(cmd,true);
+    auto staging=stage_immediate(*this,std::as_bytes(std::span(encoded)));auto cmd=begin_commands();
+    transition_image(cmd,image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);vkCmdCopyBufferToImage(cmd,staging,image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,std::uint32_t(regions.size()),regions.data());transition_image(cmd,image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);finish_commands(cmd,true);
 }
 std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool picmip,bool compression,bool font) {
     const bool white=name.empty()||RenderNameEqual{}(name,"$whiteimage")||RenderNameEqual{}(name,"whiteimage");
@@ -295,10 +312,10 @@ void VulkanRenderer::State::update_video(std::uint32_t id) {
     }
     avi_frame_bytes(frame,r.pixels);auto& rgba=image_upload_pixels;rgba.resize(std::size_t(frame.width)*frame.height*4);
     for(std::size_t k=0;k<r.pixels.size()/3;++k){for(unsigned c=0;c<3;++c)rgba[k*4+c]=rgb5(r.pixels[k*3+c]);rgba[k*4+3]=255;}
-    auto staging=upload_bytes(std::as_bytes(std::span(rgba)),16,VK_BUFFER_USAGE_TRANSFER_SRC_BIT);auto cmd=begin_commands();
+    auto staging=stage_immediate(*this,std::as_bytes(std::span(rgba)));auto cmd=begin_commands();
     transition_image(cmd,r.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
-    VkBufferImageCopy region{};region.bufferOffset=staging.offset;region.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};region.imageOffset={(w-frame.width)/2,(h-frame.height)/2,0};region.imageExtent={unsigned(frame.width),unsigned(frame.height),1};
-    vkCmdCopyBufferToImage(cmd,staging.buffer,r.image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
+    VkBufferImageCopy region{};region.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};region.imageOffset={(w-frame.width)/2,(h-frame.height)/2,0};region.imageExtent={unsigned(frame.width),unsigned(frame.height),1};
+    vkCmdCopyBufferToImage(cmd,staging,r.image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&region);
     transition_image(cmd,r.image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);finish_commands(cmd,true);r.timestamp=frame.seconds;
 }
 
@@ -553,30 +570,62 @@ void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {
     }
 }
 
+namespace {
+// The ordinary scene owns one update per retired slot. Compare with cached
+// system memory, never read back from a potentially write-combined mapping.
+// Overrides, animation and mesh admission can change even the world prefix.
+template<class S> BufferRange update_scene_table(S& state,SceneTable& table,std::span<const std::byte> data) {
+    auto& buffer=table.buffer;
+    if(data.size()>buffer.size) {
+        constexpr std::size_t granularity=64*1024;
+        const auto capacity=(data.size()+granularity-1)&~(granularity-1);
+        state.destroy_buffer(buffer);
+        table.valid=0;
+        table.previous=std::make_unique_for_overwrite<std::byte[]>(capacity);
+        buffer=state.create_buffer(capacity,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    }
+    constexpr std::size_t page=4096;
+    auto* mapped=static_cast<std::byte*>(buffer.mapped);
+    for(std::size_t offset=0;offset<data.size();offset+=page) {
+        const auto count=std::min(page,data.size()-offset);
+        auto* last=table.previous.get()+offset;
+        auto* src=data.data()+offset;
+        if(offset+count<=table.valid&&!std::memcmp(last,src,count))continue;
+        std::memcpy(mapped+offset,src,count);
+        state.flush_buffer(buffer,offset,count);
+        std::memcpy(last,src,count);
+    }
+    table.valid=data.size();
+    return {buffer.handle,0,data.size(),0};
+}
+}
+
 void VulkanRenderer::State::upload_material_tables(VkCommandBuffer) {
     const auto alignment=std::max<VkDeviceSize>(16,properties.limits.minStorageBufferOffsetAlignment);
-    auto upload=[&]<class T>(const std::vector<T>& values) {
+    const bool resident=rt_enabled&&settings.rt_quality&&level&&capture_mode==CaptureMode::ordinary&&!active_target;
+    auto upload=[&]<class T>(unsigned binding,const std::vector<T>& values) {
         const T empty{};
         auto data=values.empty()?std::span<const T>(&empty,1):std::span<const T>(values);
         if(data.size_bytes()>properties.limits.maxStorageBufferRange)throw std::runtime_error("Original material table exceeds Vulkan storage range");
+        if(resident)return update_scene_table(*this,frames[frame_index].scene_tables[binding],std::as_bytes(data));
         return upload_bytes(std::as_bytes(data),alignment,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     };
     frame_range=upload_bytes(std::as_bytes(std::span(&gpu_frame,1)),properties.limits.minUniformBufferOffsetAlignment,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    passes_range=upload(gpu_passes);
-    instances_range=upload(gpu_instances);
+    passes_range=upload(1,gpu_passes);
+    instances_range=upload(2,gpu_instances);
     // In-pass uploads append only UI. The non-ray interface shader uses the
     // frame, passes and instances, never the scene's triangle or ray tables.
     if(active_target) {
         bind_material_tables({});
         return;
     }
-    geometry_range=upload(gpu_geometry);
-    triangles_range=upload(gpu_triangles);
-    coverage_range=upload(gpu_coverage);
-    coverage_passes_range=upload(coverage_passes);
+    geometry_range=upload(3,gpu_geometry);
+    triangles_range=upload(4,gpu_triangles);
+    coverage_range=upload(8,gpu_coverage);
+    coverage_passes_range=upload(9,coverage_passes);
     if(rt_enabled) {
-        ray_instances_range=upload(gpu_ray_instances);
-        primitive_map_range=upload(primitive_map);
+        ray_instances_range=upload(11,gpu_ray_instances);
+        primitive_map_range=upload(12,primitive_map);
     }
     VkImageView previous{};
     if((gpu_frame.flags[1]&32u)&&gpu_frame.ao[1])previous=ao_history.targets[ao_history.write^1u].color.view;
@@ -830,8 +879,12 @@ void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const 
     }
 }
 void VulkanRenderer::State::record_interface(VkCommandBuffer command,std::span<const InterfaceQuad> quads,bool capture_only) {
-    if(!active_target)throw std::runtime_error("Interface draw requires active target");auto size=active_target->extent;int width=int(size.width),height=int(size.height);const auto ui=interface_viewport(width,height);unsigned first=std::uint32_t(prepared_instances.size());
+    if(!active_target)throw std::runtime_error("Interface draw requires active target");auto size=active_target->extent;int width=int(size.width),height=int(size.height);const auto ui=interface_viewport(width,height);
     if(interface_geometry.size()<quads.size())throw std::runtime_error("Renderer.prepare required after interface geometry change");
+    if(quads.empty())return;
+    // Scene draws are recorded. Give each HUD (including the generated
+    // frame's) its own zero-based tables instead of uploading the world again.
+    prepared_instances.clear();gpu_instances.clear();gpu_passes.clear();
     for(unsigned ordinal=0;ordinal<quads.size();++ordinal){auto& q=quads[ordinal];if(capture_only&&!q.history_capture_visible)continue;auto rect=interface_rect(q,width,height);if(rect.width<=0||rect.height<=0)continue;auto id=interface_geometry[ordinal];auto& g=geometry.at(id);auto v=unit_quad();v[0].uv={q.uv.x,q.uv.y};v[1].uv={q.uv.x+q.uv.width,q.uv.y};v[2].uv={q.uv.x+q.uv.width,q.uv.y+q.uv.height};v[3].uv={q.uv.x,q.uv.y+q.uv.height};g.final_pose.assign(v.begin(),v.end());g.final_vertices=upload_bytes(std::as_bytes(std::span(g.final_pose)),4,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);g.index_range=range(interface_index_buffer);g.vertex_count=4;g.index_count=6;g.index_type=VK_INDEX_TYPE_UINT32;
         PreparedInstance i;i.geometry=id;i.interface=true;i.visible=true;i.color=q.color;i.model=interface_model(q,rect);i.frame_ordinal=ordinal;i.lightmap=0;
         i.material=q.font_atlas?0:prepared_material(*this,q.shader,q.shader.find("textures")!=std::string_view::npos);append_instance(*this,i);
@@ -845,8 +898,8 @@ void VulkanRenderer::State::record_interface(VkCommandBuffer command,std::span<c
         }
     }
     auto saved=gpu_frame.flags;if(active_target==&output_target||active_target==&fsr_generated_target)gpu_frame.flags[0]=0;gpu_frame.flags[1]=gpu_frame.flags[2]=gpu_frame.flags[3]=0;
-    if(prepared_instances.size()>first)upload_material_tables(command);
-    for(unsigned id=first;id<prepared_instances.size();++id){auto& i=prepared_instances[id];auto& q=quads[i.frame_ordinal];
+    if(!prepared_instances.empty())upload_material_tables(command);
+    for(unsigned id=0;id<prepared_instances.size();++id){auto& i=prepared_instances[id];auto& q=quads[i.frame_ordinal];
         if(q.mask_legacy_margins){auto bands=interface_margin_bands(width,height,ui);VkClearAttachment clear{};clear.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;clear.colorAttachment=0;clear.clearValue.color.float32[3]=1;for(auto& band:bands)if(band[2]>0&&band[3]>0){VkClearRect rect{{{band[0],height-band[1]-band[3]},{unsigned(band[2]),unsigned(band[3])}},0,1};vkCmdClearAttachments(command,1,&clear,1,&rect);}}
         bool native=q.full_viewport||q.native_bar_fraction.has_value()||q.drawable_pixel_coordinates;int x=native?0:ui.left,y=native?0:ui.top,w=native?width:ui.width,h=native?height:ui.height;VkViewport viewport{float(x),float(y+h),float(w),-float(h),0,1};VkRect2D scissor{{x,y},{unsigned(w),unsigned(h)}};vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&scissor);draw_instance(command,id,true);
     }

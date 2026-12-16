@@ -384,8 +384,10 @@ void VulkanRenderer::State::destroy_device() noexcept {
     if(device) {
         if(pipeline_cache.handle)vkDestroyPipelineCache(device,pipeline_cache.handle,nullptr);
         destroy_swapchain();
+        destroy_buffer(immediate_staging);
         for(auto& frame:frames) {
             for(auto& block:frame.uploads)destroy_buffer(block.buffer);
+            for(auto& table:frame.scene_tables)destroy_buffer(table.buffer);
             for(auto& buffer:frame.retired_buffers)destroy_buffer(buffer);
             for(auto& image:frame.retired_images)destroy_image(image);
             for(auto as:frame.retired_acceleration)if(as&&destroy_acceleration)destroy_acceleration(device,as,nullptr);
@@ -727,7 +729,6 @@ BufferRange VulkanRenderer::State::upload_bytes(std::span<const std::byte> bytes
     if(bytes.empty())throw std::runtime_error("Vulkan empty upload range");
     auto& frame=frames[frame_index];
     // A synchronous loading present may advance the slot during preparation.
-    // Image staging writes precede begin_commands(), so acquire ownership here.
     // Never reset ranges/descriptors belonging to an acquired or recording batch.
     if(frame.submitted&&!acquired&&!immediate_recording)retire_frame(frame);
     if(frame.submitted)throw std::runtime_error("Vulkan upload attempts to overwrite an in-flight frame slot");

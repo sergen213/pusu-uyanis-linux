@@ -2,6 +2,20 @@
 
 For 3840×2160 output on an RX 7900 XTX (RADV NAVI31, driver 109064194), start with `lighting_preset=balanced` and `rt_max_height=0`. It kept more detail than Performance at a similar frame rate on the chapter 2 street. Performance offers more GPU headroom. Quality adds a second bounce but still runs below 30 FPS here. None of these scaled presets shades at native 4K.
 
+## Frame times in 0.1.11
+
+Compared with a fresh run of 0.1.10 on the same Ryzen 9 9950X3D and RX 7900 XTX. Each result is the median of three interleaved chapter 2 walks per build, with eight warmup frames, VSync off, no frame generation, FSR, validation or screenshots. The presets use scaled internal resolutions. These short comparisons are not sustained gameplay measurements.
+
+|Output and preset|Measured frames per run|Frame ms, 0.1.10 → 0.1.11|Main GPU ms, 0.1.10 → 0.1.11|
+|---|---:|---:|---:|
+|1920×1080 Performance|12|11.056 → 9.897|5.784 → 5.403|
+|1920×1080 Balanced with virtual sun|12|10.933 → 9.830|7.980 → 7.915|
+|3840×2160 Performance|32|10.964 → 9.824|6.114 → 6.027|
+|3840×2160 Balanced|32|10.964 → 9.865|9.768 → 9.708|
+|3840×2160 Quality|32|40.835 → 40.784|40.791 → 40.748|
+
+Most of the gain came from less CPU work. At 4K output on Balanced, CPU upload time fell from 1.423 to 0.755 ms and CPU post-processing time from 0.616 to 0.048 ms. Acquisition and presentation together stayed near 0.03 ms. Device-local heap usage fell by about 56 MiB in this scene. Quality remains GPU-limited. All 130 comparison images matched 0.1.10, including the HUD and nine 4K-output captures.
+
 ## GPU cost in 0.1.10
 
 Compared with 0.1.9 on a Ryzen 9 9950X3D and RX 7900 XTX. Each preset used the same fixed chapter 2 walk at 3840×2160 output. Three interleaved runs per build, eight warmup and 32 measured frames each. No virtual sun, frame generation, FSR, VSync, validation, readback or concurrent build. Each column reports the median of the three run means; FPS is computed from mean frame time per run. These short runs do not measure sustained gameplay.
