@@ -1,6 +1,22 @@
 # Vulkan lighting performance
 
-For 3840×2160 output on RX 7900 XTX (RADV NAVI31, driver 109064194), use `lighting_preset=performance`. Keep `rt_max_height=0` for 1080p internal detail, or set it to `720` for higher throughput at a visible loss of detail. Neither setting is native 4K shading. No measured physical configuration reached 120 native FPS.
+For 3840×2160 output on an RX 7900 XTX (RADV NAVI31, driver 109064194), start with `lighting_preset=balanced` and `rt_max_height=0`. It kept more detail than Performance at a similar frame rate on the chapter 2 street. Performance offers more GPU headroom. Quality adds a second bounce but still runs below 30 FPS here. None of these scaled presets shades at native 4K.
+
+## GPU cost in 0.1.10
+
+Compared with 0.1.9 on a Ryzen 9 9950X3D and RX 7900 XTX. Each preset used the same fixed chapter 2 walk at 3840×2160 output. Three interleaved runs per build, eight warmup and 32 measured frames each. No virtual sun, frame generation, FSR, VSync, validation, readback or concurrent build. Each column reports the median of the three run means; FPS is computed from mean frame time per run. These short runs do not measure sustained gameplay.
+
+|Preset and internal size|FPS before → after|Main GPU ms|Guide ms|World ms|Frame minus GPU ms|
+|---|---:|---:|---:|---:|---:|
+|Balanced, 2573×1447|54.06 → 90.00|17.967 → 9.747|7.483 → 4.693|9.664 → 4.291|0.537 → 1.364|
+|Quality, 3187×1793|13.28 → 24.10|74.556 → 40.832|40.380 → 25.648|33.196 → 14.298|0.723 → 0.666|
+|Performance, 1920×1080|85.43 → 89.40|11.386 → 6.112|4.448 → 2.754|6.203 → 2.647|0.321 → 5.080|
+
+The renderer now tests opaque world depth before tracing expensive lighting on surfaces hidden by later draws. Alpha tests and blended depth writers still respect draw order. Preset resolutions, samples and bounces are unchanged. Nine separate 4K-output images from Balanced, Quality and sunlit Quality matched 0.1.9 pixel for pixel. So did all 121 walking, lab and reference images. All 24 stopped-camera pairs had zero changed pixels.
+
+**Tradeoff:** keeping frequently accessed scene tables in CPU-visible video memory used about 91 MiB more device-local memory on this system. The HUD no longer uploads scene geometry and ray tables again. Even so, CPU upload time on Balanced rose from 0.775 to 1.421 ms and recording the two lighting passes cost about 0.51 ms more. Balanced and Performance now wait only about 0.05 ms for a free frame slot; acquisition and presentation together took about 0.03 ms. Their similar FPS reflects a host limit, not equal GPU cost. Quality still waited 29.97 ms for the GPU.
+
+With the virtual sun enabled, one additional matched run per build measured 36.39 → 65.32 FPS on Balanced and 9.15 → 16.16 FPS on Quality. These are controls, not three-run medians.
 
 ## CPU and presentation timing
 

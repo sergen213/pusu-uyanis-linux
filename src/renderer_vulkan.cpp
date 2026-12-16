@@ -690,11 +690,27 @@ Buffer VulkanRenderer::State::create_buffer(VkDeviceSize size,VkBufferUsageFlags
     try {
         VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};info.size=size;info.usage=usage|(address?VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT:0);info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
         checked(vkCreateBuffer(device,&info,nullptr,&result.handle),"create buffer");VkMemoryRequirements requirements{};vkGetBufferMemoryRequirements(device,result.handle,&requirements);result.allocation_size=requirements.size;
-        const auto type=memory_type(requirements.memoryTypeBits,flags,(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)?VK_MEMORY_PROPERTY_HOST_COHERENT_BIT:0);
-        result.coherent=(memory_properties.memoryTypes[type].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
+        const auto fallback=memory_type(requirements.memoryTypeBits,flags,(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)?VK_MEMORY_PROPERTY_HOST_COHERENT_BIT:0);
+        auto type=fallback;
+        // Secondary rays revisit scattered frame tables. Prefer coherent mapped
+        // VRAM on a full-size heap, not a small host-visible BAR aperture.
+        if(rt_enabled&&settings.rt_quality&&(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)&&(usage&VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+            constexpr auto local=VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            const auto candidate=memory_type(requirements.memoryTypeBits,flags,local);
+            const auto& memory=memory_properties.memoryTypes[candidate];
+            if((memory.propertyFlags&local)==local&&memory_properties.memoryHeaps[memory.heapIndex].size>=1024ull*1024*1024)
+                type=candidate;
+        }
         VkMemoryAllocateFlagsInfo allocation_flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};allocation_flags.flags=VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
         VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};allocation.allocationSize=requirements.size;allocation.memoryTypeIndex=type;if(address)allocation.pNext=&allocation_flags;
-        checked(vkAllocateMemory(device,&allocation,nullptr,&result.memory),"allocate buffer memory");checked(vkBindBufferMemory(device,result.handle,result.memory,0),"bind buffer memory");
+        auto status=vkAllocateMemory(device,&allocation,nullptr,&result.memory);
+        if(status==VK_ERROR_OUT_OF_DEVICE_MEMORY&&type!=fallback) {
+            allocation.memoryTypeIndex=fallback;
+            status=vkAllocateMemory(device,&allocation,nullptr,&result.memory);
+        }
+        checked(status,"allocate buffer memory");
+        result.coherent=(memory_properties.memoryTypes[allocation.memoryTypeIndex].propertyFlags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
+        checked(vkBindBufferMemory(device,result.handle,result.memory,0),"bind buffer memory");
         if(flags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)checked(vkMapMemory(device,result.memory,0,VK_WHOLE_SIZE,0,&result.mapped),"map buffer memory");
         if(address){VkBufferDeviceAddressInfo query{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};query.buffer=result.handle;result.address=vkGetBufferDeviceAddress(device,&query);if(!result.address)throw std::runtime_error("Vulkan buffer device address is zero");}
         return result;

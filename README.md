@@ -14,21 +14,21 @@ This is a reverse-engineered reimplementation of the game engine. It imports the
 
 ## You need the original game
 
-The 0.1.9 AppImage includes restored menu and HUD artwork, not the game. You need your own original Pusu: Uyanış media. The game and its media belong to their respective owners. This project is not affiliated with or endorsed by them.
+The 0.1.10 AppImage includes restored menu and HUD artwork, not the game. You need your own original Pusu: Uyanış media. The game and its media belong to their respective owners. This project is not affiliated with or endorsed by them.
 
 ## Download
 
-Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). The 0.1.9 AppImage includes the UI pack but uses Ubuntu 24.04 system libraries. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries. See the release notes for dependencies.
+Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). The 0.1.10 AppImage includes the UI pack but uses Ubuntu 24.04 system libraries. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries. See the release notes for dependencies.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Pusu-Linux-0.1.9-x86_64.AppImage
-./Pusu-Linux-0.1.9-x86_64.AppImage
+chmod +x Pusu-Linux-0.1.10-x86_64.AppImage
+./Pusu-Linux-0.1.10-x86_64.AppImage
 ```
 
-**Reinstalling after a case collision** — use the 0.1.9 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
+**Reinstalling after a case collision** — use the 0.1.10 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
 
-Install 0.1.9 manually into a fresh directory if your existing installation uses bundled libraries. The versioned image is not an automatic update for those installations. Keep the earlier installation until you have verified that the new one runs.
+Install 0.1.10 manually into a fresh directory if your existing installation uses bundled libraries. The versioned image is not an automatic update for those installations. Keep the earlier installation until you have verified that the new one runs.
 
 ## Requirements
 
@@ -42,7 +42,7 @@ HDR tonemapping produces SDR output. No minimum CPU speed is established.
 
 ## Usage
 
-Starting the 0.1.9 AppImage opens the launcher directly when it finds an existing native installation. Use `--setup` to reinstall or choose a different folder. After installation, **Open launcher** replaces the installer window.
+Starting the 0.1.10 AppImage opens the launcher directly when it finds an existing native installation. Use `--setup` to reinstall or choose a different folder. After installation, **Open launcher** replaces the installer window.
 
 Original keeps the 4:3 composition. Enhanced extends the menu and loading pictures beyond the original frame. Menu controls keep their original proportions and click targets. Health and inventory follow the bottom corners. Both modes draw the original square marker in display pixels, without scaling it a second time with the HUD.
 

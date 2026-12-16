@@ -179,7 +179,7 @@ struct PipelineKey {
     VkRenderPass render_pass{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     Primitive primitive{Primitive::triangles};MaterialCull cull{MaterialCull::back};
     MaterialBlendFactor source{MaterialBlendFactor::one},destination{MaterialBlendFactor::zero};
-    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{},physical{},early{},guide{};
+    bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{},physical{},early{},guide{},depth_only{};
     float polygon_offset{};
     bool operator==(const PipelineKey&) const=default;
 };

@@ -554,10 +554,30 @@ void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {
 }
 
 void VulkanRenderer::State::upload_material_tables(VkCommandBuffer) {
-    auto upload=[&]<class T>(const std::vector<T>& values,VkBufferUsageFlags usage){const T empty{};auto data=values.empty()?std::span<const T>(&empty,1):std::span<const T>(values);if(data.size_bytes()>properties.limits.maxStorageBufferRange)throw std::runtime_error("Original material table exceeds Vulkan storage range");return upload_bytes(std::as_bytes(data),std::max<VkDeviceSize>(16,properties.limits.minStorageBufferOffsetAlignment),usage);};
+    const auto alignment=std::max<VkDeviceSize>(16,properties.limits.minStorageBufferOffsetAlignment);
+    auto upload=[&]<class T>(const std::vector<T>& values) {
+        const T empty{};
+        auto data=values.empty()?std::span<const T>(&empty,1):std::span<const T>(values);
+        if(data.size_bytes()>properties.limits.maxStorageBufferRange)throw std::runtime_error("Original material table exceeds Vulkan storage range");
+        return upload_bytes(std::as_bytes(data),alignment,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    };
     frame_range=upload_bytes(std::as_bytes(std::span(&gpu_frame,1)),properties.limits.minUniformBufferOffsetAlignment,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    passes_range=upload(gpu_passes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);instances_range=upload(gpu_instances,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);geometry_range=upload(gpu_geometry,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);triangles_range=upload(gpu_triangles,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);coverage_range=upload(gpu_coverage,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);coverage_passes_range=upload(coverage_passes,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    if(rt_enabled){ray_instances_range=upload(gpu_ray_instances,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);primitive_map_range=upload(primitive_map,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);}
+    passes_range=upload(gpu_passes);
+    instances_range=upload(gpu_instances);
+    // In-pass uploads append only UI. The non-ray interface shader uses the
+    // frame, passes and instances, never the scene's triangle or ray tables.
+    if(active_target) {
+        bind_material_tables({});
+        return;
+    }
+    geometry_range=upload(gpu_geometry);
+    triangles_range=upload(gpu_triangles);
+    coverage_range=upload(gpu_coverage);
+    coverage_passes_range=upload(coverage_passes);
+    if(rt_enabled) {
+        ray_instances_range=upload(gpu_ray_instances);
+        primitive_map_range=upload(primitive_map);
+    }
     VkImageView previous{};
     if((gpu_frame.flags[1]&32u)&&gpu_frame.ao[1])previous=ao_history.targets[ao_history.write^1u].color.view;
     bind_material_tables(previous);
@@ -621,6 +641,10 @@ VkPipeline VulkanRenderer::State::create_material_pipeline(const PipelineKey& ke
     }
     constexpr VkDynamicState dynamic[]{VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};VkPipelineDynamicStateCreateInfo dynamics{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};dynamics.dynamicStateCount=2;dynamics.pDynamicStates=dynamic;
     VkGraphicsPipelineCreateInfo pipeline{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};pipeline.stageCount=2;pipeline.pStages=stages.data();pipeline.pVertexInputState=&input;pipeline.pInputAssemblyState=&assembly;pipeline.pViewportState=&viewport;pipeline.pRasterizationState=&raster;pipeline.pMultisampleState=&msaa;pipeline.pDepthStencilState=&depth;pipeline.pColorBlendState=&blend;pipeline.pDynamicState=&dynamics;pipeline.layout=material_layout;pipeline.renderPass=key.render_pass;
+    if(key.depth_only) {
+        pipeline.stageCount=1;
+        attachment.colorWriteMask=0;
+    }
     VkPipeline result{};checked(vkCreateGraphicsPipelines(device,pipeline_cache.handle,1,&pipeline,nullptr,&result),"Create original material pipeline");return result;
 }
 namespace {
@@ -641,6 +665,11 @@ PipelineKey material_key(const Target& target,const DrawGeometry& g,const GpuPas
     key.hdr=hdr;
     key.rays=rays;
     key.polygon_offset=(p.modes[2]&64u)?0:p.parameters[0];
+    return key;
+}
+PipelineKey depth_key(const Target& target,const DrawGeometry& g,const GpuPass& base) {
+    auto key=material_key(target,g,base,false,false,false);
+    key.depth_only=true;
     return key;
 }
 void select_transport(PipelineKey& key,const GpuPass& pass,bool receiver) {
@@ -679,12 +708,15 @@ void VulkanRenderer::State::warm_ray_pipelines() {
                 auto world=key;
                 select_transport(world,pass,false);
                 queue(world);
+                const bool prefill=instance.world&&n==0&&world.early;
+                if(prefill)queue(depth_key(scene_target,g,pass));
                 if(!receiver_key(key))continue;
                 select_transport(key,pass,true);
                 for(const auto& target:ao_history.targets)if(target.render_pass) {
                     key.render_pass=target.render_pass;
                     key.samples=target.samples;
                     queue(key);
+                    if(prefill)queue(depth_key(target,g,pass));
                 }
             }
         }
@@ -758,6 +790,39 @@ void VulkanRenderer::State::mark_world_visibility() {
 }
 void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const RenderScene&,CaptureMode) {
     if(capture_mode!=CaptureMode::ordinary||rt_enabled)mark_world_visibility();
+    const bool receiver=active_target==&ao_history.targets[ao_history.write];
+    if(rt_enabled&&settings.rt_quality&&capture_mode==CaptureMode::ordinary&&
+       (receiver||active_target==&scene_target)) {
+        // Prefill only opaque LEQUAL bases, with the same vertex shader and
+        // raster state. Keep the original draw order and ties in the color pass.
+        // A blended depth writer can depend on the color behind it, so never
+        // move depth in front of one. The receiver always disables blending.
+        VkPipeline bound{};
+        for(unsigned id=0;id<prepared_instances.size();++id) {
+            const auto& i=prepared_instances[id];
+            if(!i.world)break;
+            if(!i.visible||!i.pass_count)continue;
+            const auto& g=geometry[i.geometry];
+            if(!g.index_count||(!g.sky&&surface_stamps.at(g.identity.surface)!=frame_stamp))continue;
+            auto passes=std::span(gpu_passes).subspan(i.first_pass,i.pass_count);
+            if(!receiver&&std::any_of(passes.begin(),passes.end(),[](const auto& p){
+                return (p.modes[2]&32u)&&(p.blend[2]&3u)==3u;
+            }))break;
+            const auto& base=passes.front();
+            if(!(base.modes[2]&16u)||base.modes[1])continue;
+            const auto pipeline=material_pipeline(depth_key(*active_target,g,base));
+            if(!bound)vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_layout,0,1,&active_material_set,0,nullptr);
+            if(bound!=pipeline) {
+                vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,pipeline);
+                bound=pipeline;
+            }
+            vkCmdBindVertexBuffers(command,0,1,&g.final_vertices.buffer,&g.final_vertices.offset);
+            vkCmdBindIndexBuffer(command,g.index_range.buffer,g.index_range.offset,g.index_type);
+            const DrawPush push{id,i.first_pass,receiver?4u:0u,0};
+            vkCmdPushConstants(command,material_layout,VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(push),&push);
+            vkCmdDrawIndexed(command,g.index_count,1,0,0,0);
+        }
+    }
     for(unsigned id=0;id<prepared_instances.size();++id){auto& i=prepared_instances[id];if(!i.visible||i.interface)continue;auto& g=geometry[i.geometry];
         if(i.world){if(!g.sky&&surface_stamps.at(g.identity.surface)!=frame_stamp)continue;}
         else if(!i.particle&&i.culling_enabled&&i.has_culling){if(i.has_root){auto root=cache_bounds(i.root_bounds);if(!frustum.visible(root,i.culling_transform))continue;}if(i.frustum_cull){auto part=cache_bounds(i.part_bounds);if(!frustum.visible(part,i.culling_transform))continue;}}

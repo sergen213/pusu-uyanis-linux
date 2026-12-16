@@ -1,6 +1,8 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "material_eval.glsl"
+// Opaque depth-only and shaded draws must agree, including subpixel snaps.
+invariant gl_Position;
 layout(location=0) in vec3 position;
 layout(location=1) in vec2 uv;
 layout(location=2) in vec2 light_uv;
