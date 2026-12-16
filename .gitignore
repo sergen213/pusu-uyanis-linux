@@ -76,6 +76,9 @@
 
 !/packaging/
 !/packaging/build_appimage.py
+!/packaging/build_sdl_extensions.sh
+!/packaging/build_media.sh
+!/packaging/bundle_noble.py
 !/packaging/Dockerfile.ubuntu24
 !/packaging/check_ubuntu24.sh
 !/packaging/check_noble_closure.py

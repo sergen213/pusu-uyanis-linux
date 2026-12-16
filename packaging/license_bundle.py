@@ -180,6 +180,7 @@ def _gnu_licenses(licenses: list[str]) -> list[tuple[str, Path]]:
             candidates = [
                 Path("/usr/share/licenses/spdx") / filename,
                 Path("/usr/share/licenses/common") / legacy / "license.txt",
+                Path("/usr/share/common-licenses") / canonical.removesuffix(".0"),
                 Path(__file__).resolve().parent / "licenses/common" / filename,
             ]
             path = next((candidate for candidate in candidates if candidate.is_file() and candidate.stat().st_size), None)

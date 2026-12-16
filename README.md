@@ -14,26 +14,25 @@ This is a reverse-engineered reimplementation of the game engine. It imports the
 
 ## You need the original game
 
-The 0.1.12 AppImage includes restored menu and HUD artwork, not the game. You need your own original Pusu: Uyanış media. The game and its media belong to their respective owners. This project is not affiliated with or endorsed by them.
+The AppImage includes restored menu and HUD artwork, not the game. You need your own original Pusu: Uyanış media. The game and its media belong to their respective owners. This project is not affiliated with or endorsed by them.
 
 ## Download
 
-Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). The 0.1.12 AppImage includes the UI pack but uses Ubuntu 24.04 system libraries. The graphical launcher needs SDL3 in addition to the game's SDL2 libraries. See the release notes for dependencies.
+Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Version 0.1.13 includes libmsi, libgcab, SDL2, SDL3, SDL2_image, SDL2_mixer, FFmpeg 6, GLEW and libsquish. You don't need to install these separately.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Pusu-Linux-0.1.12-x86_64.AppImage
-./Pusu-Linux-0.1.12-x86_64.AppImage
+chmod +x Pusu-Linux-0.1.13-x86_64.AppImage
+./Pusu-Linux-0.1.13-x86_64.AppImage
 ```
 
-**Reinstalling after a case collision** — use the 0.1.12 installer with your original CUE or BIN. It preserves unowned entries when an installer-owned directory changes capitalization. If two files still conflict, the installer reports the path and refuses to overwrite them.
+**Already installed?** Run `./Pusu-Linux-0.1.13-x86_64.AppImage --setup` with the original CUE or BIN to install the new libraries. Otherwise the image opens your existing launcher. Use a fresh directory and keep the previous installation until you've tested the new one.
 
-Install 0.1.12 manually into a fresh directory if your existing installation uses bundled libraries. The versioned image is not an automatic update for those installations. Keep the earlier installation until you have verified that the new one runs.
+If FUSE is unavailable, prefix the command with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
 ## Requirements
 
-- x86-64 Linux with an **x86-64-v3** CPU and **glibc 2.44 or newer** for the older 0.1.1 AppImage. Older distributions need a source build against their own libraries.
-- A graphical desktop session.
+- x86-64 Linux with an Ubuntu 24.04 or compatible user space and a graphical desktop. The AppImage still uses the host's GTK 3, audio and window system, libarchive, libcurl, OpenSSL 3, json-c and graphics drivers. See the release notes for the Ubuntu packages.
 - **OpenGL:** a driver with OpenGL 3.3 core.
 - **Vulkan:** a Vulkan 1.2 device with descriptor indexing and buffer device addresses.
 - **Vulkan ray tracing:** additionally acceleration-structure, ray-query and deferred-host-operation support. On a GPU without it, turn ray tracing off in the launcher (`ray_tracing=0`) before playing; the game stops with an error instead of silently falling back.
@@ -42,7 +41,7 @@ HDR tonemapping produces SDR output. No minimum CPU speed is established.
 
 ## Usage
 
-Starting the 0.1.12 AppImage opens the launcher directly when it finds an existing native installation. Use `--setup` to reinstall or choose a different folder. After installation, **Open launcher** replaces the installer window.
+After installation, **Open launcher** replaces the installer window. On subsequent starts the AppImage opens the launcher directly.
 
 Original keeps the 4:3 composition. Enhanced extends the menu and loading pictures beyond the original frame. Menu controls keep their original proportions and click targets. Health and inventory follow the bottom corners. Both modes draw the original square marker in display pixels, without scaling it a second time with the HUD.
 

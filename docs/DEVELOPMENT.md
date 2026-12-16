@@ -177,6 +177,19 @@ The public AppImage is rebuilt separately from the older private local images. I
 
 ## Packaging source
 
+For 0.1.13, the shared libraries, notices and corresponding sources travel inside the image. Extract it with `--appimage-extract`. See `squashfs-root/usr/share/licenses/libraries/REPLACING.txt` for rebuilding and replacing individual libraries. Their terms remain separate from the engine license. The AppImage runtime's source and relink kit are under `usr/share/licenses/appimage-runtime`.
+
+On Ubuntu 24.04, use the same authenticated binary and source package indexes for the build. Supply `UPSTREAM/<source-package>/` with the matching Ubuntu source files, including the `.dsc` and Debian tarball, plus `UPSTREAM/ffmpeg/ffmpeg-6.1.7.tar.xz` and `UPSTREAM/sdl3/SDL3-3.4.18.tar.gz`. Save the [ICU 74.2 license](https://raw.githubusercontent.com/unicode-org/icu/release-74-2/LICENSE) as `UPSTREAM/icu/LICENSE-74.2`; the upstream tarball has a broken link. Stage the three release binaries in `AppDir/usr/bin` and the approved UI manifest in `AppDir/usr/share/pusu`. Leave `AppDir/usr/lib` empty.
+
+```sh
+bash packaging/build_media.sh UPSTREAM media-build
+python3 packaging/bundle_noble.py AppDir/usr --stage UPSTREAM media-build
+python3 packaging/bundle_noble.py squashfs-root/usr --verify
+python3 packaging/bundle_noble.py "$INSTALL_ROOT" --installed
+```
+
+Run the last two checks after extraction and installation respectively, with `LD_LIBRARY_PATH` unset. They reject missing libraries even if the build host has the same ABI installed.
+
 `packaging/build_appimage.py`, `license_bundle.py`, `check_packaging.py` and `pusu.desktop` are retained as authored packaging sources. The AppImage recipe consumes the directory containing the three executables (`build/bin`, not `build`) and accepts an explicit provenance manifest. It also requires separately supplied runtime, dependency and license/source evidence.
 
 The reviewed `packaging/public-provenance.json`, native producer recipe and selected authored runtime/library rebuild controls are published. Machine-private `packaging/provenance.json`, bulk upstream sources/notices/build evidence and generated packages remain excluded from Git. The matched release companions carry the required bulk materials, including the static runtime's recipient rebuild/relink kit; the checkout alone is not that complete material bundle. Recorded original source paths identify production inputs, not a promise that a clean checkout reproduces their filesystem layout or historical bytes. Do not bypass evidence checks or treat `--redistributable` as a license grant.

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pusu_linux VERSION 0.1.12 LANGUAGES CXX)
+project(pusu_linux VERSION 0.1.13 LANGUAGES CXX)
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)

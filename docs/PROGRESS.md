@@ -4,6 +4,8 @@ The original game media stays on the player's machine. These results describe se
 
 ## What changed
 
+- **0.1.13** fixes startup on systems without `libmsi-1.0.so.0` and other Ubuntu-specific library versions. The installer carries its own disc readers and installs the launcher and game with their matching media libraries. Use `--setup` to replace an earlier installation.
+
 - **0.1.12** speeds up Vulkan ray tracing without reducing resolution, samples or bounces. At 4K output, Quality rose from 24.5 to 37.1 FPS in the chapter 2 walk without the virtual sun. All 136 comparison images matched 0.1.11 byte for byte. See [GPU times with and without the virtual sun](GPU_PERFORMANCE.md#gpu-time-in-0112).
 
 - **0.1.11** improves frame rates on CPU-limited Vulkan systems. In the chapter 2 walk at 4K output, Performance and Balanced both went from about 91 to 101 FPS. Quality stayed near 24.5 FPS. See [frame times and test conditions](GPU_PERFORMANCE.md#frame-times-in-0111).
