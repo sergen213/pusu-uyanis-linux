@@ -78,7 +78,10 @@ constexpr float motor_stiffness = 6, motor_damping = .04f;
 constexpr float root_frequency = 1.5f;    // Hz.
 constexpr float root_force = .5f;         // Of the body's weight, at full strength.
 constexpr float root_torque = 1.0f;       // Body weight times one metre, at full strength.
-constexpr unsigned hit_steps = 18;        // A hit part goes weak for 0.3 s.
+constexpr unsigned hit_steps = 30;        // A hit part goes weak for 0.5 s.
+// A dying body is still braced by its muscles; the round is given more push so
+// that the part visibly gives way against them.
+constexpr float dying_hit = 1.5f;
 constexpr unsigned stagger_steps = 36;    // A blast weakens the whole body for 0.6 s.
 
 constexpr ObjectLayer layer_level = 0, layer_prop = 1, layer_corpse = 2;
@@ -477,6 +480,7 @@ struct Corpse {
     V3 previous_target{};           // The clip's pelvis one step earlier.
     std::vector<unsigned> weak;     // Per part: steps of a hit still weakening its joint.
     unsigned hit{}, stagger{};      // Steps of a hit anywhere, and of a blast.
+    bool trunk{};                   // The last hit was in the pelvis, spine or chest: the whole body gives way.
 };
 
 struct Prop {
@@ -758,7 +762,13 @@ struct RagdollWorld::State {
         float power = strength(corpse.progress);
         float root = power * power;
         if (corpse.stagger) { --corpse.stagger; power *= .2f; root = 0; }
-        if (corpse.hit) { --corpse.hit; root *= .3f; }
+        if (corpse.hit) {
+            // A round in the trunk staggers the whole body; one in a limb only lets the body sway.
+            const float back = 1 - static_cast<float>(corpse.hit) / hit_steps;
+            if (corpse.trunk) { power *= .35f + .65f * back * back; root = 0; }
+            else root *= .3f;
+            --corpse.hit;
+        }
         const float scale = corpse.mass / 75.0f;
         for (std::size_t p = 0; p != count; ++p) {
             if (corpse.joint[p] < 0) continue;
@@ -1423,7 +1433,7 @@ bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance,
     Corpse* corpse = s.find(static_cast<std::uint32_t>(interface.GetUserData(hit.mBodyID)));
     if (!corpse || !corpse->simulated) return false;
     s.wake(*corpse);
-    interface.AddImpulse(hit.mBodyID, along * impulse, ray.GetPointOnRay(hit.mFraction));
+    interface.AddImpulse(hit.mBodyID, along * (impulse * (corpse->powered ? dying_hit : 1.0f)), ray.GetPointOnRay(hit.mFraction));
     if (corpse->powered) {
         // The part that is hit and the joint above it give way, then the clip pulls them back.
         const auto part = static_cast<std::size_t>(std::find(corpse->bodies.begin(), corpse->bodies.end(), hit.mBodyID) - corpse->bodies.begin());
@@ -1432,9 +1442,16 @@ bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance,
             if (const int parent = corpse->model->parts[part].parent; parent >= 0)
                 corpse->weak[static_cast<std::size_t>(parent)] = std::max(corpse->weak[static_cast<std::size_t>(parent)], hit_steps * 2 / 3);
             corpse->hit = hit_steps;
+            const Role role = corpse->model->parts[part].role;
+            corpse->trunk = role == Role::pelvis || role == Role::spine || role == Role::chest;
         }
     }
-    if (s.log) std::fprintf(stderr, "ragdoll: %u shot%s, %.0f kg m/s\n", corpse->owner, corpse->powered ? " while dying" : "", impulse);
+    if (s.log) {
+        const auto part = static_cast<std::size_t>(std::find(corpse->bodies.begin(), corpse->bodies.end(), hit.mBodyID) - corpse->bodies.begin());
+        const auto& bone = corpse->model->mesh->bones[static_cast<std::size_t>(corpse->model->parts[part].bone)].name;
+        std::fprintf(stderr, "ragdoll: %u shot%s in %s, %.0f kg m/s\n", corpse->owner, corpse->powered ? " while dying" : "",
+                     bone.c_str(), impulse);
+    }
     return true;
 }
 

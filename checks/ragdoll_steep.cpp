@@ -235,7 +235,8 @@ struct RagdollViewProbe {
             if (const char* shot = std::getenv("RAGDOLL_SHOT")) {
                 int at = 0; char bone[64]{};
                 if (std::sscanf(shot, "%d:%63[^\n]", &at, bone) == 2 && index == at)
-                    std::printf("  shot at frame %d %s: %s\n", index, bone, fire(g, bot, bone, .5f, false) ? "hit" : "missed");
+                    std::printf("  shot at frame %d %s: %s\n", index, bone,
+                                fire(g, bot, bone, std::getenv("RAGDOLL_YAW") ? float(std::atof(std::getenv("RAGDOLL_YAW"))) : .5f, false) ? "hit" : "missed");
             }
             if (std::getenv("RAGDOLL_BONES")) {
                 std::printf("  bones %d", index);
