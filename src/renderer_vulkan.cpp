@@ -926,7 +926,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
         ao_history.camera=camera;
         ao_history.projection=view_projection;
         ao_history.tick=tick_milliseconds;
-        if(receiver_pass||fsr_active)ao_history.phase=gpu_frame.ao[2]+1;
+        if(receiver_pass||fsr_active)ao_history.phase=gpu_frame.ao[2];
     }
     if(fsr_active)commit_fsr_inputs();
 }

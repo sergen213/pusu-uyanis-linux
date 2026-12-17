@@ -862,7 +862,9 @@ void VulkanRenderer::State::draw_instance(VkCommandBuffer command,std::uint32_t 
         const bool receiver=active_target==&ao_history.targets[ao_history.write];
         auto key=material_key(*active_target,g,p,interface,gpu_frame.flags[0],
                               rt_enabled&&!interface&&capture_mode==CaptureMode::ordinary);
-        if(receiver&&!receiver_key(key))continue;
+        // Physical path: blended glass must not hide the wall behind it from
+        // its own history, or that wall shimmers with one fresh sample a frame.
+        if(receiver&&(key.blend&&settings.rt_quality!=0||!receiver_key(key)))continue;
         key.physical=key.rays&&settings.rt_quality!=0&&active_target!=&fsr_inputs_target;
         if(key.physical&&ordinal==1&&gpu_instances[instance_id].ranges[2]==id)continue;
         select_transport(key,p,receiver,gpu_frame);

@@ -642,8 +642,15 @@ void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
         if(images.size()>=image_descriptor_capacity)
             throw std::runtime_error("Temporal AO needs one additional sampled image descriptor");
         const bool valid=receiver_history_valid();
+        // A frozen simulation seen from a frozen camera (pause, same-pose
+        // captures) must repeat its last image exactly: the physical receiver
+        // then keeps its stored estimate instead of adding a new sample.
+        const bool still=valid&&settings.rt_quality&&ao_history.tick==tick_milliseconds&&
+            ao_history.projection==view_projection;
         gpu_frame.ao_previous_projection=ao_history.projection;
-        gpu_frame.ao={std::uint32_t(images.size()),valid?1u:0u,valid?ao_history.phase:0u,0u};
+        // Each new frame takes the next ray pattern; a repeated frozen frame
+        // reuses the pattern of the frame it repeats, also for direct traces.
+        gpu_frame.ao={std::uint32_t(images.size()),valid?(still?3u:1u):0u,valid?ao_history.phase+(still?0u:1u):0u,0u};
         gpu_frame.flags[1]|=32u;
     }
     // The physical path recovers lamps from the bake instead (update_level_lights):

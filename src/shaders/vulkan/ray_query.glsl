@@ -278,6 +278,17 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     if(dot(normal,frame.camera_time.xyz-position)<0.0)normal=-normal;
     vec3 diffuse;
 #ifdef PUSU_PHYSICAL
+    // A repeated frozen frame keeps this pixel's stored estimate bit for bit.
+    // Only its age grows, so a still image never changes and no rays are spent.
+    if((frame.ao.y&2u)!=0u&&(instances[draw.instance].metadata.w&16u)==0u) {
+        ivec2 size=textureSize(images[frame.ao.x],0),pixel=ivec2(gl_FragCoord.xy);
+        vec4 old;vec3 unused;
+        if(pusu_ao_tap(pixel,size,normal,1.0/gl_FragCoord.w,old,unused)) {
+            vec4 stored=texelFetch(images[frame.ao.x],pixel,0);
+            if(floor(old.x)<30.0)stored.x+=frame.ao.w!=0u?2048.0:1.0;
+            return stored;
+        }
+    }
     // Keep the same strata across camera cuts, motion and rest. Newly
     // exposed pixels still trace fresh paths; they never borrow invalid taps.
     if(frame.ao.w!=0u&&frame.transport.x<=3u&&

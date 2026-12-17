@@ -39,9 +39,15 @@ DRIVER = r"""
             }
             if (!scene.level || !game.controlled_player()) throw std::runtime_error("Lost gameplay during the capture walk");
             ++frame;
+            static std::uint32_t settled_ms{};
+            bool frozen = false;
             auto draw = [&](const auto& cfg, const std::string& name) {
                 renderer.apply_settings(cfg);
-                renderer.render(scene, interface.draw_data());
+                // A frozen tick repeats the stored lighting exactly. Time passing at a
+                // frozen pose, like a player standing still, lets it accumulate.
+                auto view = scene;
+                if (frozen) view.tick_milliseconds += settled_ms += 33;
+                renderer.render(view, interface.draw_data());
                 if (!vk->frame_ready()) throw std::runtime_error("Missing capture frame");
                 if (!name.empty()) {
                     auto path = screenshot(window, vk);
@@ -90,6 +96,7 @@ DRIVER = r"""
                 change(cfg);
                 for (int k = 0; k < settle; ++k) draw(cfg, k + 1 == settle ? name : "");
             };
+            frozen = true;
             capture("full", [](auto&) {});
             capture("repeat", [](auto&) {});
             capture("shadows_off", [](auto& c) { c.ray_caster_shadows = false; });
