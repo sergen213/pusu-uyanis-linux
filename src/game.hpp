@@ -174,6 +174,9 @@ private:
             Matrix world{identity_matrix()}, owner{identity_matrix()};
             // Draw and culling frames at the hand-off; later frames only add the body's travel.
             Matrix start_world{identity_matrix()}, start_owner{identity_matrix()};
+            // Draw frames of attached models (weapons, gear) carried by the body. Draws keep
+            // pointers to them for culling until the next frame, as to Model::world otherwise.
+            std::vector<Matrix> attached;
         } ragdoll;
     };
     struct TimedEvent { std::string name; double deadline{}; std::uint64_t serial{}; };

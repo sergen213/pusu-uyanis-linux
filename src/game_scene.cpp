@@ -168,7 +168,7 @@ void Game::rebuild_frame() {
     // `ragdoll` replaces only what is drawn: the bones of one part and the
     // transform they hang from. Saved model state keeps the animated values.
     const auto emit=[&](auto&& self,Entity::Model& model,const Matrix& world,const Matrix& owner,bool culling_enabled,bool visible,
-                        const Entity::Ragdoll* ragdoll=nullptr)->void {
+                        const Entity::Ragdoll* ragdoll=nullptr,std::vector<Matrix>* carried_frames=nullptr)->void {
         model.world=world;visible=visible&&model.visible;
         const Matrix& shown=ragdoll?ragdoll->world:world;
         const auto bones=[&](const Entity::Part& part)->const std::vector<Matrix>& {
@@ -199,7 +199,8 @@ void Game::rebuild_frame() {
                 self(self,child,linked_world,child.world,true,visible);
                 continue;
             }
-            // Attached models are drawn on the ragdoll and culled with its body.
+            // Attached models are drawn on the ragdoll and culled where they are drawn,
+            // as the original culls them at their own frame.
             Entity::Ragdoll carried;
             carried.world=shown;
             if(child.attachment) {
@@ -209,7 +210,8 @@ void Game::rebuild_frame() {
                 } else if(child.attachment->transform) carried.world=multiply(shown,*child.attachment->transform);
             }
             carried.part=child.parts.size(); // No part of an attached model is ragdolled itself.
-            self(self,child,linked_world,owner,false,visible,&carried);
+            carried_frames->push_back(carried.world); // Reserved: the address stays valid for the draws.
+            self(self,child,linked_world,carried_frames->back(),true,visible,&carried,carried_frames);
         }
     };
     for(auto& e:entities_) if(e.alive && e.kind!=3) {
@@ -226,8 +228,16 @@ void Game::rebuild_frame() {
         }
         update_actor_projection(e,&draw_random);
         const Matrix world=(e.kind==1 || e.kind==2)?actors_.frame(e.handle,1):e.orientation;
-        if(e.ragdoll.state==Entity::Ragdoll::State::active)
-            emit(emit,e.model,world,e.ragdoll.owner,culling_enabled,visible,&e.ragdoll);
+        if(e.ragdoll.state==Entity::Ragdoll::State::active) {
+            const auto attached=[](auto&& count,const Entity::Model& model)->std::size_t {
+                std::size_t n=model.linked.size();
+                for(const auto& child:model.linked)n+=count(count,child);
+                return n;
+            };
+            e.ragdoll.attached.clear();
+            e.ragdoll.attached.reserve(attached(attached,e.model));
+            emit(emit,e.model,world,e.ragdoll.owner,culling_enabled,visible,&e.ragdoll,&e.ragdoll.attached);
+        }
         else emit(emit,e.model,world,*owner,culling_enabled,visible);
     }
     update_camera_scene();
