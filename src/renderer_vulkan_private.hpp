@@ -157,6 +157,7 @@ struct PreparedInstance {
     std::uint64_t lighting_id{};std::uint32_t frame_ordinal{};
     Bounds root_bounds{},part_bounds{};Matrix culling_transform{render_identity};
     bool has_root{},has_culling{},culling_enabled{},frustum_cull{},visible{},world{},particle{},interface{};
+    bool skinned{};
 };
 struct ObjectLighting {
     const Mesh* mesh{};std::uint64_t geometry_generation{},prepared{},pose_revision{};

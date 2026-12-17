@@ -176,6 +176,11 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
             gi.ranges[2]=i.first_pass+1;
     }
     if(i.world&&!g.dynamic&&!g.sky&&!g.overlay&&!g.camera_dependent)gi.metadata[3]|=8u;
+    // Physical path: unskinned props (ship hulls, containers, doors) keep lighting
+    // history too, so they gather bounce like the level instead of keeping only
+    // the light grid. A prop that moves fails reprojection and simply restarts.
+    if(s.settings.rt_quality&&!i.world&&!i.particle&&!i.interface&&!i.skinned&&m.deforms.empty()&&
+       !g.sky&&!g.overlay&&!g.camera_dependent)gi.metadata[3]|=8u;
     if((s.fsr_inputs_target.framebuffer||((s.previous_scene.framebuffer||(s.settings.rt_quality&&s.settings.ray_ao_filter))&&(gi.metadata[3]&8u)))&&std::any_of(m.passes.begin(),m.passes.end(),[](const auto& p) {
         // A static scale or transform does not move the texture; treating it as
         // animated denied those surfaces any lighting history (warning stripes
@@ -714,7 +719,7 @@ void VulkanRenderer::State::prepare_frame_geometry(const RenderScene& scene) {
             }
             deform_owned(*this,g,m,object.transform);
         }
-        publish_geometry(*this,g);PreparedInstance i;i.geometry=geometry_id;i.material=material_id;i.model=object.transform;i.color=object.color;i.visible=true;i.lighting_id=object.lighting_id;i.frame_ordinal=ordinal;i.lightmap=0;i.part_bounds=object.mesh->bones.empty()?object.mesh->bounds:Bounds{{-11,-49.08399963378906f,-11},{11,49.08399963378906f,11}};i.has_culling=object.culling_transform!=nullptr;if(i.has_culling)i.culling_transform=*object.culling_transform;i.has_root=object.root_bounds!=nullptr;if(i.has_root)i.root_bounds=*object.root_bounds;i.culling_enabled=object.culling_enabled;i.frustum_cull=object.frustum_cull;append_instance(*this,i,grid);
+        publish_geometry(*this,g);PreparedInstance i;i.geometry=geometry_id;i.material=material_id;i.model=object.transform;i.color=object.color;i.visible=true;i.lighting_id=object.lighting_id;i.frame_ordinal=ordinal;i.lightmap=0;i.part_bounds=object.mesh->bones.empty()?object.mesh->bounds:Bounds{{-11,-49.08399963378906f,-11},{11,49.08399963378906f,11}};i.has_culling=object.culling_transform!=nullptr;if(i.has_culling)i.culling_transform=*object.culling_transform;i.has_root=object.root_bounds!=nullptr;if(i.has_root)i.root_bounds=*object.root_bounds;i.culling_enabled=object.culling_enabled;i.frustum_cull=object.frustum_cull;i.skinned=!object.bones.empty();append_instance(*this,i,grid);
     }
     auto axes=inverse_rigid(camera.view);auto quad=unit_quad();static constexpr std::uint32_t quad_indices[]{0,1,2,0,2,3},triangle_indices[]{0,1,2};
     for(unsigned ordinal=0;ordinal<scene.particles.size();++ordinal){auto& p=scene.particles[ordinal];if(!p.triangle&&(p.size.x<=0||p.size.y<=0))continue;GeometryIdentity identity;identity.generation=generation;identity.transient=true;identity.object=0;identity.part=ordinal;identity.surface=invalid_id-1;std::uint32_t material_id=prepared_material(*this,p.material);std::uint32_t id;Matrix model=render_identity;
