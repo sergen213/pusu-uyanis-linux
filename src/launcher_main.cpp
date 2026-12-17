@@ -195,6 +195,7 @@ struct Launcher {
     double update_fraction{};
     std::string update_message;
     GtkWidget *window{}, *grid{}, *status{}, *game_ui{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
+    GtkWidget *ragdolls{};
     std::vector<pusu::DisplayInfo> displays;
     std::vector<pusu::DisplayMode> exclusive;
     GtkWidget *fsr_upscale{}, *fsr_quality{}, *fsr_frame_generation{};
@@ -304,6 +305,7 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.refresh_hz = mode >= 2 ? ui.exclusive.at(mode - 2).refresh_hz : 0;
     settings.gamepad = checked(ui.gamepad);
     settings.buffer_use = checked(ui.buffer_use);
+    settings.ragdolls = checked(ui.ragdolls);
     settings.vsync = checked(ui.vsync);
     settings.reference_fov = static_cast<float>(value(ui.fov));
     settings.mouse_sensitivity = static_cast<float>(value(ui.sensitivity));
@@ -574,6 +576,8 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
         settings.hdr_tonemapping = enhanced && backend->hdr_tonemapping;
         settings.exposure_ev = 0;
         settings.virtual_light_enabled = false;
+        // The original freezes a body in its last dying frame.
+        settings.ragdolls = enhanced;
         settings.ray_tracing = settings.ray_shadows = settings.ray_reflections = false;
         settings.ray_ao = settings.ray_ao_filter = settings.ray_contacts = false;
         settings.ray_gi = settings.ray_gi_second_bounce = settings.ray_gi_filter = false;
@@ -600,6 +604,7 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
     set(ui.fsr_upscale, settings.fsr_upscale);
     set(ui.fsr_frame_generation, settings.fsr_frame_generation);
     set(ui.light, settings.virtual_light_enabled);
+    set(ui.ragdolls, settings.ragdolls);
     ui.updating = false;
     update_backend(ui);
 }
@@ -931,6 +936,10 @@ int graphical_launcher(Launcher& ui) {
     gtk_grid_insert_row(GTK_GRID(ui.grid), 9);
     ui.buffer_use = toggle(ui, 9, "Buffer short Use taps", ui.settings.buffer_use,
         "Remember Use presses between movement updates. The action still occurs on release.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 10);
+    ui.ragdolls = toggle(ui, 10, "Ragdoll bodies", ui.settings.ragdolls,
+        "Dead enemies fall as physical bodies after their dying animation, slide off stairs and react to shots. "
+        "Off keeps the original frozen pose.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 0);
     auto* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     attach(ui, 0, "Graphics presets", presets, "Apply a starting point, adjust individual controls, then Save or Play.");

@@ -421,6 +421,18 @@ def package(args):
         amd.mkdir()
         for name in ("LICENSE.txt", "SOURCE.txt"):
             shutil.copyfile(HERE.parent / "third_party/fidelityfx" / name, amd / name)
+        # Jolt Physics (MIT) is linked statically into pusu-game for the corpse ragdolls.
+        # cmake/Jolt.cmake writes its licence and the pinned source record to
+        # <build>/share/licenses/JoltPhysics; --build-dir is <build>/bin.
+        jolt = appdir / "usr/share/licenses/JoltPhysics"
+        jolt.mkdir()
+        for name in ("LICENSE", "SOURCE.txt"):
+            notice = args.build_dir.resolve().parent / "share/licenses/JoltPhysics" / name
+            if not notice.is_file() or not notice.stat().st_size:
+                raise ValueError(f"Missing Jolt Physics notice from the build: {notice}")
+            shutil.copyfile(notice, jolt / name)
+        if "Permission is hereby granted, free of charge" not in (jolt / "LICENSE").read_text(encoding="utf-8"):
+            raise ValueError("Jolt Physics LICENSE is not the expected MIT text")
         companions = (build_source_companions(appdir, notices, Path(directory), source_prefix)
                       if source_prefix else [])
         schemas = package_schemas(appdir)
@@ -453,6 +465,7 @@ def package(args):
             "runtime_data": [{"source": str(thai_dictionary), "packaged": str(thai_target.relative_to(appdir)),
                               "sha256": thai_dictionary_hash}],
             "optional_fidelityfx_notices": {str(file.relative_to(appdir)): digest(file) for file in sorted(amd.iterdir())},
+            "static_jolt_notices": {str(file.relative_to(appdir)): digest(file) for file in sorted(jolt.iterdir())},
             "artwork": art_record, "game_assets": "Not bundled; extracted from the user's own disc image.",
             "build_tools": {
                 "patchelf": {"path": str(Path(patchelf).resolve()), "version": run(patchelf, "--version"),

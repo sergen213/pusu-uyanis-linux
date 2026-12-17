@@ -265,6 +265,176 @@ void game_shake_check(Game& game,const std::filesystem::path& snapshot) {
     assert(matched && "camera shake depends on presentation rate");
 }
 
+void game_ragdoll_check(Game& game,const std::filesystem::path& temporary) {
+    // Imported level, imported enemy models and their own dying clips.
+    using State=Game::Entity::Ragdoll::State;
+    const auto bytes=[](const std::filesystem::path& path) {
+        std::ifstream stream(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream),{});
+    };
+    const auto advance=[&] {
+        game.media_.update(1.f/60);
+        game.update(1.f/60,{});
+    };
+    const bool configured=game.settings_.ragdolls;
+    struct Restore {Settings& settings;bool value;~Restore(){settings.ragdolls=value;}} restore{game.settings_,configured};
+    unsigned checked=0;
+    for(const char* chapter:{"2","4","9"}) {
+        game.settings_.ragdolls=true;
+        game.start_chapter(chapter);
+        game.update(0,{});
+        for(int i=0;i<180*60 && !game.controlled_player();++i)advance();
+        if(!game.controlled_player())continue;
+        std::vector<std::uint32_t> bots;
+        for(const auto& e:game.entities_) {
+            const auto* actor=e.alive && e.kind==1 ? game.actors_.find(e.handle) : nullptr;
+            if(actor && actor->alive && actor->combat_state==0 && bots.size()<3)bots.push_back(e.handle);
+        }
+        if(bots.empty())continue;
+        const auto snapshot=temporary/"ragdoll-before.psv";
+        game.save(snapshot);
+        // The same deaths with and without ragdolls: game state must not differ by one byte.
+        // Everything game logic owns: clock, random stream, every entity, model, animated bone and actor.
+        // (Whole save files also carry live audio positions, which differ between any two runs.)
+        const auto state=[&] {
+            std::string out;
+            const auto put=[&](const auto& value){out.append(reinterpret_cast<const char*>(&value),sizeof value);};
+            put(game.game_tick_);put(game.actors_.random_state());put(game.events_.size());put(game.camera_.view);
+            for(const auto& e:game.entities_) {
+                put(e.alive);put(e.visible);put(e.position);put(e.orientation);
+                const auto model=[&](auto&& self,const Game::Entity::Model& m)->void {
+                    put(m.world);put(m.visible);put(m.frustum_cull);put(m.bounds);
+                    for(const auto& part:m.parts) {
+                        put(part.visible);put(part.trace_mask);
+                        for(const auto& bone:part.pose)put(bone);
+                    }
+                    for(const auto& child:m.linked)self(self,child);
+                };
+                model(model,e.model);
+                if(const auto* actor=game.actors_.find(e.handle)) {
+                    put(actor->position);put(actor->orientation);put(actor->combat_state);put(actor->health);
+                }
+            }
+            return out;
+        };
+        std::string final_state;
+        const auto play=[&](bool ragdolls,const std::filesystem::path& result,unsigned limit) {
+            game.settings_.ragdolls=ragdolls;
+            game.load(snapshot);
+            game.update(0,{});
+            assert(static_cast<bool>(game.ragdolls_)==ragdolls);
+            for(const auto bot:bots)game.actors_.hurt(bot,100000,game.player_);
+            unsigned frames=0;
+            const auto settled=[&] {
+                for(const auto bot:bots)if(game.actors_.find(bot)->combat_state!=5)return false;
+                return !ragdolls || game.ragdolls_->stats().awake==0;
+            };
+            for(;frames<limit && (limit!=25*60 || !settled());++frames)advance();
+            assert(settled() && "enemy corpses come to rest");
+            for(int i=0;i<30;++i)advance();
+            game.save(result);
+            final_state=state();
+            return frames;
+        };
+        const auto off=temporary/"ragdoll-off.psv",on=temporary/"ragdoll-on.psv",again=temporary/"ragdoll-again.psv";
+        const auto differing=[&](const std::filesystem::path& a,const std::filesystem::path& b) {
+            const auto x=bytes(a),y=bytes(b);
+            std::size_t count=x.size()==y.size()?0:1,first=0;
+            for(std::size_t i=0;i<std::min(x.size(),y.size());++i)if(x[i]!=y[i] && !count++)first=i;
+            if(count)std::cout<<"  saves differ in "<<count<<" bytes from offset "<<first<<" of "<<x.size()<<"/"<<y.size()<<std::endl;
+            return count;
+        };
+        const auto frames=play(true,again,25*60);
+        play(false,off,frames);
+        const auto without=final_state;
+        for(const auto bot:bots)assert(game.entity(bot).ragdoll.state==State::none);
+        play(true,on,frames);
+        assert(final_state==without && "ragdolls changed game state");
+        std::cout<<"Ragdoll "<<game.level_name_<<" bots "<<bots.size()<<" at rest after "<<frames
+                 <<" frames; game state identical with ragdolls off ("<<without.size()<<" bytes compared)"<<std::endl;
+        differing(on,again); // Informational: audio positions differ between any two runs.
+        differing(on,off);
+        const auto stats=game.ragdolls_->stats();
+        assert(stats.corpses==bots.size() && stats.awake==0 && stats.level_hulls>100);
+        const auto scene=game.frame();
+        std::vector<std::vector<Matrix>> rest;
+        for(const auto bot:bots) {
+            const auto& e=game.entity(bot);
+            const auto& ragdoll=e.ragdoll;
+            assert(ragdoll.state==State::active && "enemy corpse became a ragdoll");
+            const auto& part=e.model.parts.at(ragdoll.part);
+            const auto* actor=game.actors_.find(bot);
+            // Game logic keeps the animated pose and the actor where the original leaves them.
+            assert(part.pose.size()==ragdoll.pose.size() && part.pose.data()!=ragdoll.pose.data());
+            const auto draw=std::ranges::find_if(scene.objects,[&](const RenderObject& object){
+                return object.bones.data()==ragdoll.pose.data();
+            });
+            assert(draw!=scene.objects.end() && draw->transform==ragdoll.world && "renderers receive the ragdoll bones");
+            assert(std::ranges::none_of(scene.objects,[&](const RenderObject& object){return object.bones.data()==part.pose.data();}));
+            const auto pelvis=std::ranges::find(part.mesh->bones,"Bip01 Pelvis",&Bone::name)-part.mesh->bones.begin();
+            // Height of every joint above the solid surface straight below it, for the
+            // ragdoll and for the original frozen pose. Negative is inside the floor.
+            Vec3 hip{};
+            float sunk=1e9f,frozen_sunk=1e9f;
+            std::string_view deepest;
+            const auto clearance=[&](const Matrix& world) {
+                const Vec3 joint{world[12],world[13],world[14]};
+                const auto below=game.collision_->trace_ray(joint+Vec3{0,0,14},{0,0,-1},600,{},0x200);
+                return below.hit ? below.distance-14 : 600.f;
+            };
+            const auto actor_world=game.actors_.frame(bot,1);
+            for(std::size_t j=0;j<ragdoll.pose.size();++j) {
+                const auto world=multiply(ragdoll.world,ragdoll.pose[j]);
+                for(const float value:world)assert(std::isfinite(value));
+                if(static_cast<std::ptrdiff_t>(j)==pelvis)hip={world[12],world[13],world[14]};
+                if(part.mesh->bones[j].vertices.empty())continue; // Helper bones carry no skin.
+                const float height=clearance(world);
+                if(height<sunk){sunk=height;deepest=part.mesh->bones[j].name;}
+                frozen_sunk=std::min(frozen_sunk,clearance(multiply(actor_world,part.pose[j])));
+            }
+            const auto ground=game.collision_->trace_ray(hip+Vec3{0,0,14},{0,0,-1},600,{},0x200);
+            const auto animated=multiply(actor_world,part.pose[static_cast<std::size_t>(pelvis)]);
+            const Vec3 frozen{animated[12],animated[13],animated[14]};
+            std::cout<<"  "<<e.name<<" "<<part.mesh_name<<" clip "<<actor->animation<<" pelvis moved "<<length(hip-frozen)
+                     <<" (dz "<<hip.z-frozen.z<<"), pelvis "<<(ground.hit?ground.distance-14:-1)<<" above ground, lowest joint "
+                     <<sunk<<" ("<<deepest<<"), frozen original lowest "<<frozen_sunk<<std::endl;
+            assert(ground.hit && ground.distance-14<30 && "ragdoll rests near the ground");
+            assert(sunk>-6 && "no joint sinks into the floor");
+            rest.push_back(ragdoll.pose);
+            ++checked;
+        }
+        std::cout<<"  level hulls "<<stats.level_hulls<<" built in "<<stats.level_build_ms<<" ms, props "<<stats.props
+                 <<", steps "<<stats.steps<<", worst step "<<stats.worst_step_ms<<" ms"<<std::endl;
+        // Loading the save settles every corpse again, the same way each time.
+        std::vector<std::vector<Matrix>> first;
+        for(int pass=0;pass<2;++pass) {
+            game.load(on);
+            assert(game.ragdolls_ && game.ragdolls_->stats().awake==0 && game.ragdolls_->stats().corpses==bots.size());
+            for(std::size_t i=0;i<bots.size();++i) {
+                const auto& ragdoll=game.entity(bots[i]).ragdoll;
+                assert(ragdoll.state==State::active);
+                if(pass==0)first.push_back(ragdoll.pose);
+                else assert(first[i]==ragdoll.pose && "a loaded save shows the same bodies every time");
+            }
+            const auto loaded=game.frame();
+            assert(std::ranges::any_of(loaded.objects,[&](const RenderObject& object){
+                return object.bones.data()==game.entity(bots[0]).ragdoll.pose.data();}));
+        }
+        // Off after a load: the original frozen pose, drawn from the animated bones.
+        game.settings_.ragdolls=false;
+        game.load(on);
+        assert(!game.ragdolls_);
+        const auto original=game.frame();
+        for(const auto bot:bots) {
+            const auto& e=game.entity(bot);
+            assert(e.ragdoll.state==State::none);
+            assert(std::ranges::any_of(original.objects,[&](const RenderObject& object){
+                return object.bones.data()==e.model.parts.front().pose.data();}));
+        }
+    }
+    assert(checked && "no imported chapter offered an enemy to check");
+}
+
 void game_pickup_check(Game& game,const std::filesystem::path& temporary) {
     // Exercise both shipped _on_taken handlers through the level's collision geometry.
     const auto advance=[&] {
@@ -753,6 +923,7 @@ int main(int argc,char** argv) {
         }
         pusu::game_save_check(game); // The guarded helper owns boot/new_game/first update.
         pusu::game_pickup_check(game,temporary);
+        pusu::game_ragdoll_check(game,temporary);
         // Follow the helicopter script through its fullscreen movie and scene handoff.
         game.start_chapter("14");
         constexpr auto movie="textures/3te_white_room/shd_dm_islemi_3";

@@ -12,6 +12,7 @@ Install development headers/libraries and tools matching `CMakeLists.txt`. Distr
 - `glslangValidator` or `glslang` for build-time Vulkan shader compilation.
 - libsquish: `squish.h` and the `squish` library.
 - Native libmsi: `libmsi.h` and `msi-1.0`; native libgcab: `libgcab.h` and `gcab-1.0`.
+- Jolt Physics 5.3.0 source for the [ragdoll bodies](RAGDOLLS.md). `cmake/Jolt.cmake` downloads the release tarball from GitHub at configure time and checks its SHA-256. For a build without network, pass `-DPUSU_JOLT_ARCHIVE=/path/to/JoltPhysics-5.3.0.tar.gz` with a local copy of the same file. The AppImage recipe copies Jolt's licence and source record from `build/share/licenses/JoltPhysics`.
 - Python 3 interpreter when `BUILD_TESTING=ON` (the default).
 
 Both renderer stacks and the GTK/importer dependencies are required by the current build, even if you intend to use only OpenGL. Compiling does not require the original game asset library; the two retained installer/launcher PNGs are build inputs.
@@ -105,7 +106,7 @@ Use Ninja for checkout paths containing `:`: CMake's Unix Makefiles generator em
 
 The optional prefix-copy block currently names `libmsi-1.0.so.0.0.0` and `libgcab-1.0.so.0.3.0` under the prefix's `lib/`; other layouts/versioned filenames are not validated here. The commands above describe the source configuration, not a guarantee of a clean-clone build on every distribution.
 
-Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamepad test with SDL2 2.0.14 or newer. `build/bin/check_interface` is also built, but is not registered with CTest and requires an original asset root:
+Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamepad test with SDL2 2.0.14 or newer. The `ragdoll` check and the imported-data ragdoll run in `check_interface` are described in [RAGDOLLS.md](RAGDOLLS.md#checks). `build/bin/check_interface` is also built, but is not registered with CTest and requires an original asset root:
 
 ```sh
 build/bin/check_interface "$ASSET_ROOT"

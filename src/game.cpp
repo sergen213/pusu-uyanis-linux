@@ -104,6 +104,11 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
                 if(hit.entity) damage_entity(hit.entity,damage,source,hit);
             };
             hooks.corpse=[this](std::uint32_t id){configure_corpse(entity(id));};
+            hooks.corpse_shot=[this](Vec3 origin,Vec3 direction,float distance,float damage){
+                // Body damage is .15 (M4) to .6 (magnum) per round: 25 to 57 kg m/s on the
+                // part that is hit, enough to see a limb jerk. Shotgun pellets add up.
+                if(ragdolls_) ragdolls_->shot(origin,direction,distance,15+70*damage);
+            };
             hooks.impact=[this](const ActorHit& hit,Vec3 incoming,int){
                 // 004174e2 supplies an empty event name for every ammunition type.
                 const PhysicalImpact impact{PhysicalImpactKind::ammunition,hit.shader,"",
@@ -330,6 +335,8 @@ std::uint32_t Game::host_position_address(std::uint32_t handle) {
 }
 void Game::host_set_position(std::uint32_t handle,Vec3 position) {
     auto& e=entity(handle);
+    // A script that moves a corpse gets the original frozen body back.
+    if(e.ragdoll.state==Entity::Ragdoll::State::active) drop_ragdoll(handle,true);
     if(actors_.find(handle)) {
         actors_.set_position(handle,position);
         e.orientation=actors_.find(handle)->orientation;e.position=matrix_position(e.orientation);
@@ -337,6 +344,7 @@ void Game::host_set_position(std::uint32_t handle,Vec3 position) {
 }
 void Game::host_rotate(std::uint32_t handle,int axis,float degrees,bool world) {
     auto& e=entity(handle);const auto position=host_position(handle);
+    if(e.ragdoll.state==Entity::Ragdoll::State::active) drop_ragdoll(handle,true);
     if(const auto* actor=actors_.find(handle)) e.orientation=actor->orientation;
     Vec3 angles{};
     if(axis==0) angles.y=degrees;
@@ -349,6 +357,7 @@ void Game::host_rotate(std::uint32_t handle,int axis,float degrees,bool world) {
 }
 void Game::host_delete_entity(std::uint32_t handle) {
     auto& e=entity(handle);
+    drop_ragdoll(handle,false);
     e.alive=false;refresh_membership(e);
     std::erase_if(explosions_,[handle](const auto& explosion){return explosion.entity==handle;});
     if(e.position_address) { runtime_.unbind_words(e.position_address);e.position_address=0; }
@@ -528,6 +537,7 @@ void Game::load_level(std::string_view name,bool) {
     entities_.clear();explosions_.clear();explosion_candidates_.clear();
     character_playbacks_.clear();keyframe_playbacks_.clear();events_.clear();sounds_.clear();
     draws_.clear();particles_.clear();clear_membership();
+    ragdolls_.reset();ragdoll_props_.clear();
     collision_.reset();level_.reset();meshes_.clear();objects_.clear();animations_.clear();keyframes_.clear();
     materials_.clear_runtime_masks(); // 0042f260 ->0040ea60 ends the old constructor epoch.
     player_=main_camera_=selected_camera_=0;next_entity_=1;bsp_path_.clear();
@@ -718,6 +728,7 @@ void Game::update(float seconds,const GameInput& supplied) {
         // Preserve draw-time skeletal sampling after script changes.
         advance_character_controllers();
         for(auto& e:entities_)if(e.alive)evaluate_character_model(e.model,e.handle);
+        update_ragdolls();
         if(player_&&!selected_camera_) {
             camera_=actors_.camera(live_camera());
             entity(main_camera_).orientation=camera_.frame0;

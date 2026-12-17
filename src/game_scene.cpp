@@ -43,6 +43,7 @@ void Game::load_bsp(std::string_view name) {
     }
     auto collision=std::make_unique<CollisionWorld>(*loaded,materials_);
     collision_=std::move(collision);level_=std::move(loaded);
+    begin_ragdolls(); // Static collision is built on a worker while the level keeps loading.
     clear_membership();
     bsp_path_=path;physical_materials_.set_level(level_.get());
     reset_trigger_state(triggers_,*level_);
@@ -164,10 +165,18 @@ void Game::rebuild_frame() {
     auto draw_random=actors_.random_state();
     const auto* previous_draws=draws_.data();
     draws_.clear();particles_.clear();
-    const auto emit=[&](auto&& self,Entity::Model& model,const Matrix& world,const Matrix& owner,bool culling_enabled,bool visible)->void {
+    // `ragdoll` replaces only what is drawn: the bones of one part and the
+    // transform they hang from. Saved model state keeps the animated values.
+    const auto emit=[&](auto&& self,Entity::Model& model,const Matrix& world,const Matrix& owner,bool culling_enabled,bool visible,
+                        const Entity::Ragdoll* ragdoll=nullptr,std::vector<Matrix>* carried_frames=nullptr)->void {
         model.world=world;visible=visible&&model.visible;
+        const Matrix& shown=ragdoll?ragdoll->world:world;
+        const auto bones=[&](const Entity::Part& part)->const std::vector<Matrix>& {
+            return ragdoll && ragdoll->part<model.parts.size() && &part==&model.parts[ragdoll->part] ?
+                ragdoll->pose : part.pose;
+        };
         if(model.renderable) for(const auto& part:model.parts) {
-            draws_.push_back({part.mesh,part.shader,world,part.pose,{1,1,1,1},visible&&part.visible});
+            draws_.push_back({part.mesh,part.shader,shown,bones(part),{1,1,1,1},visible&&part.visible});
             auto& draw=draws_.back();
             draw.material_override=part.runtime_material?&*part.runtime_material:&materials_.construct(part.shader,0,0,true);
             draw.lighting_id=part.lighting_id;
@@ -186,7 +195,23 @@ void Game::rebuild_frame() {
                     linked_world=attachment_transform(world,*part.mesh,part.pose,*child.attachment);
                 } else if(child.attachment->transform) linked_world=multiply(world,*child.attachment->transform);
             }
-            self(self,child,linked_world,child.world,true,visible);
+            if(!ragdoll) {
+                self(self,child,linked_world,child.world,true,visible);
+                continue;
+            }
+            // Attached models are drawn on the ragdoll and culled where they are drawn,
+            // as the original culls them at their own frame.
+            Entity::Ragdoll carried;
+            carried.world=shown;
+            if(child.attachment) {
+                if(child.attachment->bone) {
+                    const auto& part=model.parts.at(child.attachment_part);
+                    carried.world=attachment_transform(shown,*part.mesh,bones(part),*child.attachment);
+                } else if(child.attachment->transform) carried.world=multiply(shown,*child.attachment->transform);
+            }
+            carried.part=child.parts.size(); // No part of an attached model is ragdolled itself.
+            carried_frames->push_back(carried.world); // Reserved: the address stays valid for the draws.
+            self(self,child,linked_world,carried_frames->back(),true,visible,&carried,carried_frames);
         }
     };
     for(auto& e:entities_) if(e.alive && e.kind!=3) {
@@ -203,7 +228,17 @@ void Game::rebuild_frame() {
         }
         update_actor_projection(e,&draw_random);
         const Matrix world=(e.kind==1 || e.kind==2)?actors_.frame(e.handle,1):e.orientation;
-        emit(emit,e.model,world,*owner,culling_enabled,visible);
+        if(e.ragdoll.state==Entity::Ragdoll::State::active) {
+            const auto attached=[](auto&& count,const Entity::Model& model)->std::size_t {
+                std::size_t n=model.linked.size();
+                for(const auto& child:model.linked)n+=count(count,child);
+                return n;
+            };
+            e.ragdoll.attached.clear();
+            e.ragdoll.attached.reserve(attached(attached,e.model));
+            emit(emit,e.model,world,e.ragdoll.owner,culling_enabled,visible,&e.ragdoll,&e.ragdoll.attached);
+        }
+        else emit(emit,e.model,world,*owner,culling_enabled,visible);
     }
     update_camera_scene();
     const auto objects=effects_.objects();draws_.insert(draws_.end(),objects.begin(),objects.end());
@@ -328,6 +363,7 @@ void Game::host_character(std::string_view name,std::string_view animation,bool 
         for(auto& playback:character_playbacks_) if(playback.entity==e->handle)
             reset_animation_controller(playback);
         actors_.script_animation(e->handle);
+        drop_ragdoll(e->handle,false); // A scripted animation owns the body again.
         for(std::size_t i=0;i<e->projection_geometry.active_batches;++i) {
             auto& batch=e->projection_geometry.batches[i];
             batch.mesh.positions.clear();batch.mesh.texcoords.clear();
@@ -360,6 +396,14 @@ const std::pair<const std::string,Animation>* Game::character_animation(
     const auto* result=animation==animations_.end() ? nullptr : &*animation;
     model.character_clips.emplace(std::string(clip),result);
     return result;
+}
+
+const Animation* Game::loaded_animation(const Entity::Model& model,std::string_view clip) const {
+    if(!model.definition) return nullptr;
+    const auto set=scene_key(model.definition->animation_set ?
+        std::string_view(*model.definition->animation_set) : std::string_view(model.name));
+    const auto found=animations_.find("object/anim/pa/"+set+"/"+scene_key(clip)+".pa");
+    return found==animations_.end() ? nullptr : &found->second;
 }
 
 Game::CharacterPlayback* Game::character_controller(std::uint32_t handle,int channel) noexcept {

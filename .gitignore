@@ -22,6 +22,7 @@
 !/docs/GPU_PERFORMANCE.md
 !/docs/LIGHTING_VALIDATION.md
 !/docs/RENDERING_KNOWN_ISSUES.md
+!/docs/RAGDOLLS.md
 !/LICENSE
 !/CMakeLists.txt
 !/tools/
@@ -71,11 +72,13 @@
 !/checks/loading_clock.py
 !/checks/checkpoint_compare.py
 !/checks/baba_evi.py
+!/checks/ragdoll_view.py
 
 !/cmake/
 !/cmake/source-revision.txt
 !/cmake/embed_spirv.cmake
 !/cmake/write_activity_marker.cmake
+!/cmake/Jolt.cmake
 
 !/packaging/
 !/packaging/build_appimage.py

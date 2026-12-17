@@ -2340,6 +2340,7 @@ void Game::swap_saved_state(Game& other) noexcept {
     using std::swap;
     actors_.swap_state(other.actors_);effects_.swap_state(other.effects_);
     physical_materials_.swap_state(other.physical_materials_);
+    swap(ragdolls_,other.ragdolls_);ragdoll_props_.clear(); // Follows the level; never saved.
     swap(level_,other.level_);swap(collision_,other.collision_);
     meshes_.swap(other.meshes_);objects_.swap(other.objects_);
     animations_.swap(other.animations_);keyframes_.swap(other.keyframes_);
@@ -2451,6 +2452,7 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
         scratch.next_tick_=0;scratch.scheduler_ready_=false;
     }
     scratch.viewport_width_=viewport_width_;scratch.viewport_height_=viewport_height_;
+    scratch.restore_ragdolls();
     scratch.rebuild_frame();
     scratch.clear_membership();
     for(auto& e:scratch.entities_)scratch.refresh_membership(e);

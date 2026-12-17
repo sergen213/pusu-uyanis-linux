@@ -200,6 +200,7 @@ def check(args):
         assert original["ray_caster_shadows"] == original["ray_dynamic_lights"] == "0"
         assert original["restore_opening_dialogue"] == "1"
         assert original["buffer_use"] == "1"
+        assert restored["ragdolls"] == "1" and original["ragdolls"] == "0"
         assert original["enhanced_ui"] == "1"
         if ui_available:
             assert game_ui.select_child(0)
@@ -212,6 +213,7 @@ def check(args):
         enhanced = save("enhanced")
         assert enhanced["restore_opening_dialogue"] == "0"
         assert enhanced["buffer_use"] == "1"
+        assert enhanced["ragdolls"] == "1"
         assert enhanced["enhanced_ui"] == ("0" if ui_available else "1")
         if ui_available:
             assert game_ui.select_child(1)
@@ -242,6 +244,7 @@ def check(args):
             traced = save("traced")
             features = best["features"]
             assert traced["renderer"] == "vulkan" and traced["ray_tracing"] == "1"
+            assert traced["ragdolls"] == "1"
             assert traced["virtual_light_enabled"] == "0"
             # The preset is the Balanced lighting tier of the physical pipeline.
             assert traced["rt_quality"] == "2" and traced["rt_samples"] == "2" and traced["rt_volume"] == "0"
