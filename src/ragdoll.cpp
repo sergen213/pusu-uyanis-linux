@@ -1,0 +1,1210 @@
+#include "ragdoll.hpp"
+
+#include <Jolt/Jolt.h>
+#include <Jolt/Core/Factory.h>
+#include <Jolt/Core/JobSystemSingleThreaded.h>
+#include <Jolt/Core/TempAllocator.h>
+#include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyLockInterface.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayerInterfaceTable.h>
+#include <Jolt/Physics/Collision/BroadPhase/ObjectVsBroadPhaseLayerFilterTable.h>
+#include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/GroupFilterTable.h>
+#include <Jolt/Physics/Collision/ObjectLayerPairFilterTable.h>
+#include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
+#include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
+#include <Jolt/Physics/Collision/CollidePointResult.h>
+#include <Jolt/Physics/Collision/ShapeFilter.h>
+#include <Jolt/Physics/Collision/SimShapeFilter.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
+#include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/RegisterTypes.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cfloat>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+namespace pusu {
+namespace {
+using namespace JPH;
+using V3 = JPH::Vec3; // pusu::Vec3 is the plain game vector.
+
+// The character hull is 98.168 game units tall; treat that as a 1.75 m person so
+// the solver's tolerances (given in metres) fit the bodies.
+constexpr float unit = 1.75f / 98.168f;
+// The reverse-engineered character mover falls at 800 units/s^2; corpses match it.
+constexpr float gravity = 800.0f * unit;
+constexpr float step_seconds = 1.0f / RagdollWorld::steps_per_second;
+constexpr unsigned settle_steps = 3 * RagdollWorld::steps_per_second;
+constexpr unsigned ease_steps = 12;
+constexpr float max_lift = 48; // Game units: a little under half a body height.
+constexpr float degrees = JPH_PI / 180.0f;
+
+constexpr ObjectLayer layer_level = 0, layer_prop = 1, layer_corpse = 2;
+constexpr BroadPhaseLayer broad_static(0), broad_moving(1);
+
+void trace(const char* format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    std::vfprintf(stderr, format, arguments);
+    va_end(arguments);
+    std::fputc('\n', stderr);
+}
+
+// Process-wide library registration, shared by every world.
+struct Runtime {
+    Runtime() {
+        RegisterDefaultAllocator();
+        Trace = trace;
+        Factory::sInstance = new Factory;
+        RegisterTypes();
+    }
+    ~Runtime() {
+        UnregisterTypes();
+        delete Factory::sInstance;
+        Factory::sInstance = nullptr;
+    }
+};
+void runtime() { static Runtime instance; }
+
+struct Layers {
+    BroadPhaseLayerInterfaceTable broad{3, 2};
+    ObjectLayerPairFilterTable pairs{3};
+    Layers() {
+        broad.MapObjectToBroadPhaseLayer(layer_level, broad_static);
+        broad.MapObjectToBroadPhaseLayer(layer_prop, broad_moving);
+        broad.MapObjectToBroadPhaseLayer(layer_corpse, broad_moving);
+        pairs.EnableCollision(layer_corpse, layer_level);
+        pairs.EnableCollision(layer_corpse, layer_prop);
+        pairs.EnableCollision(layer_corpse, layer_corpse);
+    }
+};
+
+Mat44 matrix(const Matrix& m) {
+    return Mat44(Vec4(m[0], m[1], m[2], m[3]), Vec4(m[4], m[5], m[6], m[7]),
+                 Vec4(m[8], m[9], m[10], m[11]), Vec4(m[12], m[13], m[14], m[15]));
+}
+Matrix matrix(Mat44Arg m) {
+    Matrix out;
+    for (unsigned column = 0; column != 4; ++column) {
+        const Vec4 value = m.GetColumn4(column);
+        out[column * 4] = value.GetX(); out[column * 4 + 1] = value.GetY();
+        out[column * 4 + 2] = value.GetZ(); out[column * 4 + 3] = value.GetW();
+    }
+    return out;
+}
+bool finite(Mat44Arg m) {
+    for (unsigned column = 0; column != 4; ++column)
+        if (m.GetColumn4(column).IsNaN()) return false;
+    const V3 t = m.GetTranslation();
+    return std::abs(t.GetX()) < 1e7f && std::abs(t.GetY()) < 1e7f && std::abs(t.GetZ()) < 1e7f;
+}
+// Nearest rotation plus translation of an animated bone matrix. Blended or
+// unnormalised animation keys can leave a little scale and skew in it.
+bool rigid(Mat44Arg m, Mat44& out) {
+    if (!finite(m)) return false;
+    V3 x = m.GetAxisX(), y = m.GetAxisY();
+    if (x.LengthSq() < 1e-8f || y.LengthSq() < 1e-8f) return false;
+    x = x.Normalized();
+    y = y - x * x.Dot(y);
+    if (y.LengthSq() < 1e-8f) return false;
+    y = y.Normalized();
+    const V3 z = x.Cross(y);
+    if (z.Dot(m.GetAxisZ()) <= 0) return false; // Mirrored bones cannot be rigid bodies.
+    out = Mat44(Vec4(x, 0), Vec4(y, 0), Vec4(z, 0), Vec4(m.GetTranslation(), 1));
+    return true;
+}
+V3 perpendicular(Vec3Arg value, Vec3Arg axis, Vec3Arg fallback) {
+    V3 result = value - axis * axis.Dot(value);
+    if (result.LengthSq() < 1e-6f) result = fallback - axis * axis.Dot(fallback);
+    if (result.LengthSq() < 1e-6f) result = axis.GetNormalizedPerpendicular();
+    return result.Normalized();
+}
+
+enum class Role { pelvis, spine, chest, head, upper_arm, forearm, hand, thigh, calf, foot };
+struct Slot {
+    std::string_view bone;
+    Role role;
+    int parent;             // Index into `slots`.
+    std::string_view tip;   // Bone whose origin ends this part.
+    bool required;
+    float share;            // Fraction of the body mass.
+};
+// 3ds Max Biped names shared by every character model of the game.
+constexpr std::array<Slot, 16> slots{{
+    {"Bip01 Pelvis", Role::pelvis, -1, "Bip01 Spine", true, .14f},
+    {"Bip01 Spine", Role::spine, 0, "Bip01 Spine1", true, .14f},
+    {"Bip01 Spine1", Role::chest, 1, "Bip01 Head", true, .20f},
+    {"Bip01 Head", Role::head, 2, "", true, .07f},
+    {"Bip01 L UpperArm", Role::upper_arm, 2, "Bip01 L Forearm", true, .03f},
+    {"Bip01 L Forearm", Role::forearm, 4, "Bip01 L Hand", true, .02f},
+    {"Bip01 L Hand", Role::hand, 5, "Bip01 L Finger0", false, .01f},
+    {"Bip01 R UpperArm", Role::upper_arm, 2, "Bip01 R Forearm", true, .03f},
+    {"Bip01 R Forearm", Role::forearm, 7, "Bip01 R Hand", true, .02f},
+    {"Bip01 R Hand", Role::hand, 8, "Bip01 R Finger0", false, .01f},
+    {"Bip01 L Thigh", Role::thigh, 0, "Bip01 L Calf", true, .10f},
+    {"Bip01 L Calf", Role::calf, 10, "Bip01 L Foot", true, .05f},
+    {"Bip01 L Foot", Role::foot, 11, "Bip01 L Toe0", false, .02f},
+    {"Bip01 R Thigh", Role::thigh, 0, "Bip01 R Calf", true, .10f},
+    {"Bip01 R Calf", Role::calf, 13, "Bip01 R Foot", true, .05f},
+    {"Bip01 R Foot", Role::foot, 14, "Bip01 R Toe0", false, .02f},
+}};
+
+struct Joint {
+    bool hinge{};
+    // Hinge: axis and normal. Swing-twist: twist and plane axis. In bone space.
+    V3 axis_parent, side_parent, axis_child, side_child;
+    float minimum{}, maximum{};           // Hinge angle or twist, radians.
+    float normal_cone{}, plane_cone{};    // Swing half angles, radians.
+    float friction{};                     // N m.
+};
+struct Part {
+    int bone{}, parent{-1};
+    Role role{};
+    RefConst<Shape> shape;
+    float mass{};
+    Joint joint;
+};
+struct Template {
+    const Mesh* mesh{};
+    std::vector<Part> parts;
+    std::vector<int> bone_part;     // Mesh bone -> part that carries it.
+    std::vector<std::uint8_t> apart; // [a * parts + b], a < b: the two parts may collide with each other.
+    bool valid{};
+};
+
+// True when the shapes of two parts overlap with their bones at the given frames (game units).
+bool touching(const Part& a, Mat44Arg frame_a, const Part& b, Mat44Arg frame_b) {
+    const auto centre = [](const Part& part, Mat44Arg frame) {
+        return Mat44::sRotationTranslation(frame.GetQuaternion().Normalized(), frame.GetTranslation() * unit) *
+               Mat44::sTranslation(part.shape->GetCenterOfMass());
+    };
+    const CollideShapeSettings settings;
+    AnyHitCollisionCollector<CollideShapeCollector> collector;
+    CollisionDispatch::sCollideShapeVsShape(a.shape, b.shape, V3::sReplicate(1), V3::sReplicate(1), centre(a, frame_a),
+                                            centre(b, frame_b), SubShapeIDCreator(), SubShapeIDCreator(), settings, collector);
+    return collector.HadHit();
+}
+
+int bone_index(const Mesh& mesh, std::string_view name) {
+    for (std::size_t i = 0; i != mesh.bones.size(); ++i)
+        if (mesh.bones[i].name == name) return static_cast<int>(i);
+    return -1;
+}
+
+struct Limits { float normal, plane, twist, friction; };
+Limits limits(Role role) {
+    switch (role) {
+    case Role::spine: return {22, 18, 12, 8};
+    case Role::chest: return {22, 18, 15, 8};
+    case Role::head: return {35, 30, 50, 2};
+    case Role::upper_arm: return {85, 85, 75, 3};
+    case Role::thigh: return {62, 32, 25, 6};
+    case Role::hand: return {50, 25, 15, .3f};
+    case Role::foot: return {35, 15, 15, .8f};
+    default: return {30, 30, 20, 2};
+    }
+}
+
+// Builds the bodies, shapes and joints of one character model from its own
+// skeleton and skinned vertices in the standing reference pose.
+Template build_template(const Mesh& mesh, std::span<const Matrix> reference) {
+    Template result;
+    result.mesh = &mesh;
+    const std::size_t bones = mesh.bones.size();
+    if (bones == 0 || (!reference.empty() && reference.size() != bones)) return result;
+    std::vector<Mat44> pose(bones), frame(bones);
+    for (std::size_t i = 0; i != bones; ++i) {
+        pose[i] = matrix(reference.empty() ? mesh.bones[i].global_bind : reference[i]);
+        if (!rigid(pose[i], frame[i])) return result;
+    }
+    std::array<int, slots.size()> slot_part;
+    slot_part.fill(-1);
+    for (std::size_t s = 0; s != slots.size(); ++s) {
+        const int bone = bone_index(mesh, slots[s].bone);
+        if (bone < 0) {
+            if (slots[s].required) return result;
+            continue;
+        }
+        Part part;
+        part.bone = bone;
+        part.role = slots[s].role;
+        int parent = slots[s].parent;
+        while (parent >= 0 && slot_part[static_cast<std::size_t>(parent)] < 0)
+            parent = slots[static_cast<std::size_t>(parent)].parent;
+        part.parent = parent < 0 ? -1 : slot_part[static_cast<std::size_t>(parent)];
+        slot_part[s] = static_cast<int>(result.parts.size());
+        result.parts.push_back(std::move(part));
+    }
+    auto& parts = result.parts;
+    // Every other bone rides on the nearest part above it, or on the pelvis.
+    result.bone_part.assign(bones, 0);
+    std::vector<int> part_of_bone(bones, -1);
+    for (std::size_t p = 0; p != parts.size(); ++p) part_of_bone[static_cast<std::size_t>(parts[p].bone)] = static_cast<int>(p);
+    for (std::size_t j = 0; j != bones; ++j) {
+        int current = static_cast<int>(j), guard = static_cast<int>(bones) + 1;
+        while (current >= 0 && part_of_bone[static_cast<std::size_t>(current)] < 0 && guard--)
+            current = mesh.bones[static_cast<std::size_t>(current)].parent;
+        result.bone_part[j] = current >= 0 && guard > 0 ? part_of_bone[static_cast<std::size_t>(current)] : 0;
+    }
+
+    // Body axes of the standing figure: up, the way the toes point, and its left.
+    const V3 up = V3::sAxisZ();
+    V3 forward = V3::sZero();
+    for (const char* side : {"L", "R"}) {
+        const int foot = bone_index(mesh, std::string("Bip01 ") + side + " Foot");
+        const int toe = bone_index(mesh, std::string("Bip01 ") + side + " Toe0");
+        if (foot >= 0 && toe >= 0)
+            forward += pose[static_cast<std::size_t>(toe)].GetTranslation() - pose[static_cast<std::size_t>(foot)].GetTranslation();
+    }
+    forward -= up * up.Dot(forward);
+    forward = forward.LengthSq() > 1e-4f ? forward.Normalized() : V3(0, -1, 0);
+    const V3 left = up.Cross(forward).Normalized();
+
+    // Fit one shape per part around the vertices it carries.
+    float volume = 0;
+    std::vector<float> volumes(parts.size());
+    for (std::size_t p = 0; p != parts.size(); ++p) {
+        const Mat44 to_part = frame[static_cast<std::size_t>(parts[p].bone)].InversedRotationTranslation();
+        V3 low = V3::sReplicate(FLT_MAX), high = V3::sReplicate(-FLT_MAX);
+        bool any = false;
+        for (std::size_t j = 0; j != bones; ++j) {
+            if (result.bone_part[j] != static_cast<int>(p)) continue;
+            const Mat44 skin = to_part * pose[j] * matrix(mesh.bones[j].inverse_bind);
+            for (const auto vertex : mesh.bones[j].vertices) {
+                if (vertex >= mesh.positions.size()) continue;
+                const auto& source = mesh.positions[vertex];
+                if (!std::isfinite(source.x) || !std::isfinite(source.y) || !std::isfinite(source.z)) continue;
+                const V3 point = skin * V3(source.x, source.y, source.z);
+                low = V3::sMin(low, point); high = V3::sMax(high, point);
+                any = true;
+            }
+        }
+        const auto slot = static_cast<std::size_t>(std::find(slot_part.begin(), slot_part.end(), static_cast<int>(p)) - slot_part.begin());
+        if (!any) {
+            // A part without skin: a thin capsule along the bone to its tip.
+            const int tip = bone_index(mesh, slots[slot].tip);
+            float length = 6;
+            if (tip >= 0) length = std::max(2.0f, (pose[static_cast<std::size_t>(tip)].GetTranslation() -
+                pose[static_cast<std::size_t>(parts[p].bone)].GetTranslation()).Length());
+            low = V3(0, -length * .15f, -length * .15f);
+            high = V3(length, length * .15f, length * .15f);
+        }
+        const V3 center = (low + high) * .5f * unit;
+        V3 half = (high - low) * .5f * unit;
+        const Role role = parts[p].role;
+        const bool limb = role == Role::upper_arm || role == Role::forearm || role == Role::thigh || role == Role::calf;
+        RefConst<Shape> inner;
+        Quat rotation = Quat::sIdentity();
+        if (limb) {
+            const int axis = half.GetHighestComponentIndex();
+            const float other = (half.GetX() + half.GetY() + half.GetZ() - half[static_cast<uint>(axis)]) * .5f;
+            const float radius = std::max(.012f, other * .8f);
+            const float half_height = std::max(.005f, half[static_cast<uint>(axis)] - radius);
+            inner = new CapsuleShape(half_height, radius);
+            if (axis == 0) rotation = Quat::sRotation(V3::sAxisZ(), -.5f * JPH_PI);
+            else if (axis == 2) rotation = Quat::sRotation(V3::sAxisX(), .5f * JPH_PI);
+            volumes[p] = JPH_PI * radius * radius * (2 * half_height + 4.0f / 3.0f * radius);
+        } else {
+            // Slightly inside the skin, so the visible body lies on the ground.
+            half = V3::sMax(half * .88f, V3::sReplicate(.012f));
+            const float edge = std::min(.03f, half.ReduceMin() * .3f);
+            inner = new BoxShape(half, edge);
+            volumes[p] = 8 * half.GetX() * half.GetY() * half.GetZ();
+        }
+        volume += volumes[p];
+        parts[p].shape = new RotatedTranslatedShape(center, rotation, inner);
+    }
+    // About the density of a person, with the game's usual build as a floor and a ceiling.
+    const float mass = std::clamp(volume * 800.0f, 55.0f, 115.0f);
+    float shares = 0;
+    for (std::size_t s = 0; s != slots.size(); ++s) if (slot_part[s] >= 0) shares += slots[s].share;
+    for (std::size_t s = 0; s != slots.size(); ++s)
+        if (slot_part[s] >= 0) parts[static_cast<std::size_t>(slot_part[s])].mass = mass * slots[s].share / shares;
+
+    // Joints, described in the standing pose and stored in each bone's own space.
+    for (std::size_t s = 0; s != slots.size(); ++s) {
+        if (slot_part[s] < 0) continue;
+        auto& part = parts[static_cast<std::size_t>(slot_part[s])];
+        if (part.parent < 0) continue;
+        const auto& parent = parts[static_cast<std::size_t>(part.parent)];
+        const Mat44& child_frame = frame[static_cast<std::size_t>(part.bone)];
+        const Mat44& parent_frame = frame[static_cast<std::size_t>(parent.bone)];
+        const V3 origin = child_frame.GetTranslation();
+        const V3 parent_origin = parent_frame.GetTranslation();
+        const int tip = bone_index(mesh, slots[s].tip);
+        // Direction of this part, and of the part it hangs from.
+        V3 along = tip >= 0 ? pose[static_cast<std::size_t>(tip)].GetTranslation() - origin : origin - parent_origin;
+        along = along.LengthSq() > 1e-4f ? along.Normalized() : child_frame.GetAxisX();
+        V3 above = origin - parent_origin;
+        above = above.LengthSq() > 1e-4f ? above.Normalized() : along;
+        const auto to_parent = [&](Vec3Arg v) { return parent_frame.Multiply3x3Transposed(v); };
+        const auto to_child = [&](Vec3Arg v) { return child_frame.Multiply3x3Transposed(v); };
+        Joint joint;
+        if (part.role == Role::calf || part.role == Role::forearm) {
+            // One-way hinge. A knee folds the shin backwards, an elbow lifts the forearm forwards.
+            const V3 toward = part.role == Role::calf ? -forward : forward;
+            V3 hinge = above.Cross(toward);
+            if (hinge.LengthSq() < 1e-4f) hinge = part.role == Role::calf ? left : -left;
+            hinge = hinge.Normalized();
+            joint.hinge = true;
+            joint.axis_parent = to_parent(hinge);
+            joint.side_parent = to_parent(perpendicular(above, hinge, toward));
+            joint.axis_child = to_child(hinge);
+            joint.side_child = to_child(perpendicular(along, hinge, toward));
+            joint.minimum = -3 * degrees;
+            joint.maximum = (part.role == Role::calf ? 140 : 140) * degrees;
+            joint.friction = part.role == Role::calf ? 3.0f : 1.5f;
+        } else {
+            const Limits limit = limits(part.role);
+            // Wrists and ankles twist about the limb they end, not about the hand or foot.
+            const V3 twist = part.role == Role::hand || part.role == Role::foot ? above : along;
+            const V3 plane = perpendicular(left, twist, forward);
+            V3 centre = twist;
+            if (part.role == Role::thigh) {
+                // A hip swings far forwards and little backwards.
+                centre = (twist * std::cos(28 * degrees) + perpendicular(forward, twist, up) * std::sin(28 * degrees)).Normalized();
+            } else if (part.role == Role::upper_arm) {
+                // A shoulder reaches out and forwards more than across the chest or behind the back.
+                const float outward = left.Dot(origin - parent_origin) >= 0 ? 1.0f : -1.0f;
+                centre = (twist + left * (.6f * outward) + forward * .45f).Normalized();
+            }
+            const Quat offset = Quat::sFromTo(twist, centre);
+            joint.axis_parent = to_parent(centre);
+            joint.side_parent = to_parent(offset * plane);
+            joint.axis_child = to_child(twist);
+            joint.side_child = to_child(plane);
+            joint.normal_cone = limit.normal * degrees;
+            joint.plane_cone = limit.plane * degrees;
+            joint.minimum = -limit.twist * degrees;
+            joint.maximum = limit.twist * degrees;
+            joint.friction = limit.friction;
+        }
+        part.joint = joint;
+    }
+
+    // Jointed parts never collide with each other. Neither do parts that already
+    // touch in the standing pose, such as the two thighs or a hand beside a hip.
+    result.apart.assign(parts.size() * parts.size(), 0);
+    for (std::size_t a = 0; a != parts.size(); ++a)
+        for (std::size_t b = a + 1; b != parts.size(); ++b)
+            result.apart[a * parts.size() + b] =
+                parts[a].parent != static_cast<int>(b) && parts[b].parent != static_cast<int>(a) &&
+                !touching(parts[a], frame[static_cast<std::size_t>(parts[a].bone)], parts[b], frame[static_cast<std::size_t>(parts[b].bone)]);
+    result.valid = true;
+    return result;
+}
+
+struct Corpse {
+    std::uint32_t owner{};
+    const Template* model{};
+    std::vector<BodyID> bodies;
+    std::vector<Ref<Constraint>> joints;
+    // Body transforms at the last two steps, in game units, for drawing between steps.
+    std::vector<V3> previous_position, position;
+    std::vector<Quat> previous_rotation, rotation;
+    std::vector<Mat44> attached;   // Per mesh bone, relative to its part.
+    V3 start{};                  // Pelvis position at the hand-off.
+    std::uint64_t serial{};
+    unsigned awake_steps{};
+    std::vector<BodyID> passable;  // Props the body started inside; they never push it.
+    float raised{};                // Height added at the hand-off to clear the ground.
+    unsigned ease_steps{};         // Steps left until the drawn body has caught up with it.
+    bool simulated{}, awake{};
+};
+
+struct Prop {
+    BodyID body;
+    Matrix world{};
+    Bounds bounds{};
+    V3 half{};
+    std::uint64_t stamp{};
+    bool moving{};
+};
+
+struct LevelJob {
+    std::thread thread;
+    std::atomic<bool> cancel{false};
+    Ref<Shape> shape;
+    unsigned hulls{}, skipped_sides{}, skipped_points{}, skipped_hull{};
+    double milliseconds{};
+};
+
+// Corner points of one convex brush, from the intersections of its planes.
+void brush_points(std::span<const std::array<double, 4>> planes, Array<V3>& points) {
+    points.clear();
+    const auto cross = [](const double* a, const double* b, double* out) {
+        out[0] = a[1] * b[2] - a[2] * b[1]; out[1] = a[2] * b[0] - a[0] * b[2]; out[2] = a[0] * b[1] - a[1] * b[0];
+    };
+    for (std::size_t i = 0; i < planes.size(); ++i) {
+        for (std::size_t j = i + 1; j < planes.size(); ++j) {
+            double ij[3];
+            cross(planes[i].data(), planes[j].data(), ij);
+            if (ij[0] * ij[0] + ij[1] * ij[1] + ij[2] * ij[2] < 1e-10) continue;
+            for (std::size_t k = j + 1; k < planes.size(); ++k) {
+                const double determinant = ij[0] * planes[k][0] + ij[1] * planes[k][1] + ij[2] * planes[k][2];
+                if (std::abs(determinant) < 1e-7) continue;
+                double jk[3], ki[3];
+                cross(planes[j].data(), planes[k].data(), jk);
+                cross(planes[k].data(), planes[i].data(), ki);
+                double point[3];
+                for (int c = 0; c != 3; ++c)
+                    point[c] = (planes[i][3] * jk[c] + planes[j][3] * ki[c] + planes[k][3] * ij[c]) / determinant;
+                bool inside = true;
+                for (const auto& plane : planes)
+                    if (plane[0] * point[0] + plane[1] * point[1] + plane[2] * point[2] - plane[3] > .05) { inside = false; break; }
+                if (!inside) continue;
+                const V3 corner(static_cast<float>(point[0] * unit), static_cast<float>(point[1] * unit), static_cast<float>(point[2] * unit));
+                bool known = false;
+                for (const V3& existing : points)
+                    if ((existing - corner).LengthSq() < 1e-8f) { known = true; break; }
+                if (!known) points.push_back(corner);
+            }
+        }
+    }
+}
+} // namespace
+
+struct RagdollWorld::State {
+    Layers layers;
+    ObjectVsBroadPhaseLayerFilterTable broad_filter{layers.broad, 2, layers.pairs, 3};
+    TempAllocatorImplWithMallocFallback temporary{8 * 1024 * 1024};
+    JobSystemSingleThreaded jobs{cMaxPhysicsJobs};
+    PhysicsSystem physics;
+    LevelJob level;
+    BodyID level_body;
+    RefConst<Shape> level_shape;
+    // The game's sweeps are only stopped on the way into a brush. Some maps wrap
+    // whole rooms in a brush whose shader counts as solid; everything in the room
+    // is inside it and moves freely. A hull that holds a standing actor is such a
+    // volume: it is open space, never an obstacle.
+    std::vector<const Shape*> open;
+    bool is_open(const Shape* shape) const { return std::find(open.begin(), open.end(), shape) != open.end(); }
+    struct OpenInSimulation final : SimShapeFilter {
+        const State* state{};
+        bool ShouldCollide(const Body& first, const Shape* first_shape, const SubShapeID&,
+                           const Body& second, const Shape* second_shape, const SubShapeID&) const override {
+            if (state->open.empty()) return true;
+            if (first.GetID() == state->level_body) return !state->is_open(first_shape);
+            if (second.GetID() == state->level_body) return !state->is_open(second_shape);
+            return true;
+        }
+    } open_simulation;
+    struct OpenInQueries final : ShapeFilter {
+        const State* state{};
+        bool ShouldCollide(const Shape* shape, const SubShapeID&) const override { return !state->is_open(shape); }
+        bool ShouldCollide(const Shape*, const SubShapeID&, const Shape* shape, const SubShapeID&) const override {
+            return !state->is_open(shape);
+        }
+    } open_queries;
+    std::vector<std::unique_ptr<Template>> templates;
+    std::vector<Corpse> corpses;
+    std::unordered_map<std::uint64_t, Prop> props;
+    std::uint64_t prop_stamp{}, serial{};
+    std::uint32_t origin_tick{}, last_tick{};
+    std::uint64_t steps_done{};
+    bool clock_started{};
+    float alpha{1};
+    unsigned pending_prop_steps{1};
+    // Runs inside physics.Update on this thread (the job system is single-threaded).
+    struct Contacts final : ContactListener {
+        State* state{};
+        ValidateResult OnContactValidate(const Body& first, const Body& second, RVec3Arg, const CollideShapeResult&) override {
+            const Body* corpse = first.GetObjectLayer() == layer_corpse ? &first : &second;
+            const Body* prop = first.GetObjectLayer() == layer_prop ? &first : &second;
+            if (corpse != prop && corpse->GetObjectLayer() == layer_corpse && prop->GetObjectLayer() == layer_prop)
+                if (const Corpse* owner = state->find(static_cast<std::uint32_t>(corpse->GetUserData())))
+                    if (std::find(owner->passable.begin(), owner->passable.end(), prop->GetID()) != owner->passable.end())
+                        return ValidateResult::RejectAllContactsForThisBodyPair;
+            return ValidateResult::AcceptAllContactsForThisBodyPair;
+        }
+    } contacts;
+    RagdollStats stats;
+    bool log{};
+
+    State() {
+        physics.Init(16384, 0, 16384, 8192, layers.broad, broad_filter, layers.pairs);
+        physics.SetGravity(V3(0, 0, -gravity));
+        PhysicsSettings settings = physics.GetPhysicsSettings();
+        // A bounded solver that settles: no resting bounce, gentle push-out of
+        // limbs that start inside a wall or stair, and an earlier sleep.
+        settings.mNumVelocitySteps = 12;
+        settings.mNumPositionSteps = 3;
+        settings.mBaumgarte = .15f;
+        settings.mPenetrationSlop = .01f;
+        settings.mMaxPenetrationDistance = .12f;
+        settings.mPointVelocitySleepThreshold = .07f;
+        settings.mTimeBeforeSleep = .4f;
+        settings.mMinVelocityForRestitution = 100;
+        settings.mDeterministicSimulation = true;
+        physics.SetPhysicsSettings(settings);
+        contacts.state = this;
+        physics.SetContactListener(&contacts);
+        open_simulation.state = open_queries.state = this;
+        physics.SetSimShapeFilter(&open_simulation);
+        const char* value = std::getenv("PUSU_RAGDOLL_LOG");
+        log = value && *value && *value != '0';
+    }
+
+    BodyInterface& bodies() { return physics.GetBodyInterfaceNoLock(); }
+
+    void finish_level() {
+        if (!level.thread.joinable()) return;
+        level.thread.join();
+        stats.level_hulls = level.hulls;
+        stats.level_build_ms = level.milliseconds;
+        if (!level.shape) return;
+        BodyCreationSettings settings(level.shape, RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layer_level);
+        settings.mFriction = .5f;
+        settings.mRestitution = 0;
+        level_body = bodies().CreateAndAddBody(settings, EActivation::DontActivate);
+        level_shape = level.shape;
+        level.shape = nullptr;
+        if (log) std::fprintf(stderr, "ragdoll: level collision %u hulls in %.1f ms (skipped: %u sides, %u points, %u hull)\n", stats.level_hulls, stats.level_build_ms, level.skipped_sides, level.skipped_points, level.skipped_hull);
+    }
+
+    Corpse* find(std::uint32_t owner) {
+        for (auto& corpse : corpses) if (corpse.owner == owner) return &corpse;
+        return nullptr;
+    }
+    const Template* model(const Mesh* mesh) const {
+        for (const auto& known : templates) if (known->mesh == mesh) return known.get();
+        return nullptr;
+    }
+
+    void read(Corpse& corpse) {
+        auto& interface = bodies();
+        for (std::size_t i = 0; i != corpse.bodies.size(); ++i) {
+            RVec3 position; Quat rotation;
+            interface.GetPositionAndRotation(corpse.bodies[i], position, rotation);
+            corpse.position[i] = V3(position) / unit;
+            corpse.rotation[i] = rotation;
+        }
+    }
+    // Takes a corpse out of the simulation for good. It keeps its last pose.
+    void retire(Corpse& corpse) {
+        if (!corpse.simulated) return;
+        auto& interface = bodies();
+        for (auto& joint : corpse.joints) physics.RemoveConstraint(joint);
+        corpse.joints.clear();
+        for (const BodyID body : corpse.bodies) { interface.RemoveBody(body); interface.DestroyBody(body); }
+        corpse.bodies.clear();
+        corpse.previous_position = corpse.position;
+        corpse.previous_rotation = corpse.rotation;
+        corpse.simulated = corpse.awake = false;
+    }
+    void rest(Corpse& corpse) {
+        auto& interface = bodies();
+        for (const BodyID body : corpse.bodies) {
+            interface.SetLinearAndAngularVelocity(body, V3::sZero(), V3::sZero());
+            interface.DeactivateBody(body);
+        }
+        corpse.previous_position = corpse.position;
+        corpse.previous_rotation = corpse.rotation;
+        corpse.awake = false;
+    }
+    void wake(Corpse& corpse) {
+        auto& interface = bodies();
+        for (const BodyID body : corpse.bodies) interface.ActivateBody(body);
+        corpse.awake = true;
+        corpse.awake_steps = 0;
+        corpse.serial = ++serial;
+    }
+
+    void step(unsigned count) {
+        const auto begin = std::chrono::steady_clock::now();
+        for (unsigned index = 0; index != count; ++index) {
+            physics.Update(step_seconds, 1, &temporary, &jobs);
+            ++stats.steps;
+            auto& interface = bodies();
+            unsigned awake = 0;
+            for (auto& corpse : corpses) {
+                if (!corpse.simulated) continue;
+                bool active = false;
+                for (const BodyID body : corpse.bodies) if (interface.IsActive(body)) { active = true; break; }
+                if (!active) {
+                    if (corpse.awake) {
+                        read(corpse);
+                        corpse.previous_position = corpse.position;
+                        corpse.previous_rotation = corpse.rotation;
+                        corpse.awake = false;
+                        if (log) std::fprintf(stderr, "ragdoll: %u asleep after %u steps\n", corpse.owner, corpse.awake_steps);
+                    }
+                    continue;
+                }
+                corpse.previous_position = corpse.position;
+                corpse.previous_rotation = corpse.rotation;
+                read(corpse);
+                corpse.awake = true;
+                ++corpse.awake_steps;
+                if (corpse.ease_steps) --corpse.ease_steps;
+                if (corpse.awake_steps > settle_steps) {
+                    // Still twitching after a few seconds but going nowhere: calm it
+                    // down so it can fall asleep. A body that is falling or sliding is left alone.
+                    float fastest = 0;
+                    for (const BodyID body : corpse.bodies)
+                        fastest = std::max(fastest, interface.GetLinearVelocity(body).LengthSq());
+                    if (fastest < 1.0f)
+                        for (const BodyID body : corpse.bodies)
+                            interface.SetLinearAndAngularVelocity(body, interface.GetLinearVelocity(body) * .9f,
+                                                                  interface.GetAngularVelocity(body) * .9f);
+                }
+                if (corpse.awake_steps == max_awake_steps) {
+                    rest(corpse);   // Time cap: a body that never settles is put to rest.
+                    if (log) std::fprintf(stderr, "ragdoll: %u put to rest at the time cap\n", corpse.owner);
+                } else if (corpse.awake_steps > max_awake_steps + steps_per_second) {
+                    retire(corpse); // It keeps getting disturbed without a new hit: freeze it.
+                } else ++awake;
+            }
+            while (awake > max_awake) {
+                Corpse* oldest = nullptr;
+                for (auto& corpse : corpses)
+                    if (corpse.simulated && corpse.awake && (!oldest || corpse.serial < oldest->serial)) oldest = &corpse;
+                if (!oldest) break;
+                rest(*oldest);
+                --awake;
+            }
+        }
+        const double elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        stats.last_step_ms = count ? elapsed / count : 0;
+        stats.worst_step_ms = std::max(stats.worst_step_ms, stats.last_step_ms);
+    }
+    bool busy() const { return physics.GetNumActiveBodies(EBodyType::RigidBody) != 0; }
+};
+
+RagdollWorld::RagdollWorld() {
+    runtime();
+    state_ = std::make_unique<State>();
+}
+
+RagdollWorld::~RagdollWorld() {
+    auto& s = *state_;
+    s.level.cancel = true; // A level left before its collision was needed.
+    if (s.level.thread.joinable()) s.level.thread.join();
+    for (auto& corpse : s.corpses) s.retire(corpse);
+    auto& interface = s.bodies();
+    for (auto& [id, prop] : s.props) { interface.RemoveBody(prop.body); interface.DestroyBody(prop.body); }
+    if (!s.level_body.IsInvalid()) { interface.RemoveBody(s.level_body); interface.DestroyBody(s.level_body); }
+}
+
+void RagdollWorld::load_level(const Level& level, std::span<const std::uint32_t> solid_brushes) {
+    auto& s = *state_;
+    if (s.level.thread.joinable() || !s.level_body.IsInvalid())
+        throw std::logic_error("ragdoll world already has a level");
+    // Copy the planes so the worker never touches the level again.
+    std::vector<std::array<double, 4>> planes;
+    std::vector<std::uint32_t> first;
+    first.reserve(solid_brushes.size() + 1);
+    for (const auto index : solid_brushes) {
+        const auto& brush = level.brushes.at(index);
+        first.push_back(static_cast<std::uint32_t>(planes.size()));
+        for (std::uint32_t side = 0; side != brush.side_count; ++side) {
+            const auto& plane = level.planes.at(level.brush_sides.at(brush.first_side + side).plane);
+            const std::array<double, 4> value{plane.normal.x, plane.normal.y, plane.normal.z, plane.distance};
+            if (std::isfinite(value[0]) && std::isfinite(value[1]) && std::isfinite(value[2]) && std::isfinite(value[3]) &&
+                std::find(planes.begin() + first.back(), planes.end(), value) == planes.end())
+                planes.push_back(value);
+        }
+    }
+    first.push_back(static_cast<std::uint32_t>(planes.size()));
+    s.level.thread = std::thread([job = &s.level, planes = std::move(planes), first = std::move(first)] {
+        const auto begin = std::chrono::steady_clock::now();
+        StaticCompoundShapeSettings compound;
+        Array<V3> points;
+        Ref<Shape> single;
+        for (std::size_t brush = 0; brush + 1 < first.size(); ++brush) {
+            const std::span<const std::array<double, 4>> sides(planes.data() + first[brush], first[brush + 1] - first[brush]);
+            if (job->cancel.load(std::memory_order_relaxed)) return;
+            if (sides.size() < 4 || sides.size() > 96) { ++job->skipped_sides; continue; }
+            brush_points(sides, points);
+            if (points.size() < 4) { ++job->skipped_points; continue; }
+            // Many-sided rock brushes need a looser hull tolerance than a box does.
+            Ref<Shape> built;
+            for (const float tolerance : {1.0e-3f, 2.0e-2f, 6.0e-2f}) {
+                ConvexHullShapeSettings hull(points, .02f);
+                hull.mHullTolerance = tolerance;
+                const auto created = hull.Create();
+                if (created.HasError()) continue;
+                built = created.Get();
+                break;
+            }
+            if (!built) { ++job->skipped_hull; continue; } // Flat or open brushes have no volume to rest on.
+            single = built;
+            compound.AddShape(V3::sZero(), Quat::sIdentity(), single);
+            ++job->hulls;
+        }
+        if (job->hulls == 1) job->shape = single;
+        else if (job->hulls > 1) {
+            const auto created = compound.Create();
+            if (!created.HasError()) job->shape = created.Get();
+        }
+        job->milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    });
+}
+
+bool RagdollWorld::knows(const Mesh* mesh) const noexcept { return state_->model(mesh) != nullptr; }
+bool RagdollWorld::contains(std::uint32_t owner) const noexcept { return state_->find(owner) != nullptr; }
+
+bool RagdollWorld::needs_props() const noexcept {
+    for (const auto& corpse : state_->corpses) if (corpse.simulated) return true;
+    return false;
+}
+
+void RagdollWorld::remove(std::uint32_t owner) {
+    auto& s = *state_;
+    for (auto corpse = s.corpses.begin(); corpse != s.corpses.end(); ++corpse) {
+        if (corpse->owner != owner) continue;
+        s.retire(*corpse);
+        s.corpses.erase(corpse);
+        return;
+    }
+}
+
+bool RagdollWorld::spawn(const RagdollSpawn& request) {
+    auto& s = *state_;
+    if (!request.mesh || request.pose.size() != request.mesh->bones.size()) return false;
+    s.finish_level();
+    const Template* model = s.model(request.mesh);
+    if (!model) {
+        s.templates.push_back(std::make_unique<Template>(build_template(*request.mesh, request.reference)));
+        model = s.templates.back().get();
+        if (s.log) std::fprintf(stderr, "ragdoll: model with %zu bones -> %zu parts%s\n", request.mesh->bones.size(),
+                                model->parts.size(), model->valid ? "" : " (unsupported skeleton)");
+    }
+    if (!model->valid) return false;
+    Mat44 world;
+    if (!rigid(matrix(request.world), world)) return false;
+    const std::size_t parts = model->parts.size(), bones = request.mesh->bones.size();
+    const bool moving = request.interval > 1e-4f && request.previous.size() == bones;
+    std::vector<Mat44> now(parts), before(parts);
+    for (std::size_t p = 0; p != parts; ++p) {
+        const auto bone = static_cast<std::size_t>(model->parts[p].bone);
+        if (!rigid(world * matrix(request.pose[bone]), now[p])) return false;
+        if (!moving || !rigid(world * matrix(request.previous[bone]), before[p])) before[p] = now[p];
+    }
+    remove(request.owner);
+    // A dying clip is authored for flat ground. Where the ground rises (a step, a
+    // curb, a chair) parts of the final pose lie inside it. Start the bodies just
+    // high enough to be free and let them come down onto the real surface; the
+    // drawn body eases from the animated pose to the simulated one (see pose()).
+    // The game's own sweeps start inside a prop's box without being stopped, so a
+    // dying clip can end inside a chair, a crate or a large hollow model. A solid
+    // box would squeeze the body out through the floor. Such props stay passable
+    // for this corpse, as they are for the original frozen body.
+    if (request.standing && s.level_shape) {
+        const SpecifiedObjectLayerFilter level(layer_level);
+        for (const float height : {0.0f, 30.0f, -30.0f}) {
+            const V3 point = V3(request.standing->x, request.standing->y, request.standing->z + height) * unit;
+            AllHitCollisionCollector<CollidePointCollector> collector;
+            s.physics.GetNarrowPhaseQuery().CollidePoint(RVec3(point), collector, {}, level);
+            for (const auto& hit : collector.mHits) {
+                SubShapeID remainder;
+                const Shape* hull = s.level_shape->GetLeafShape(hit.mSubShapeID2, remainder);
+                if (hull && !s.is_open(hull)) {
+                    s.open.push_back(hull);
+                    if (s.log) std::fprintf(stderr, "ragdoll: a level brush around actor %u is open space\n", request.owner);
+                }
+            }
+        }
+    }
+    std::vector<BodyID> passable;
+    {
+        const SpecifiedObjectLayerFilter props(layer_prop);
+        const CollideShapeSettings settings;
+        for (std::size_t p = 0; p != parts; ++p) {
+            const auto& shape = model->parts[p].shape;
+            const RMat44 centre = Mat44::sRotationTranslation(now[p].GetQuaternion().Normalized(), now[p].GetTranslation() * unit) *
+                                  Mat44::sTranslation(shape->GetCenterOfMass());
+            AllHitCollisionCollector<CollideShapeCollector> collector;
+            s.physics.GetNarrowPhaseQuery().CollideShape(shape, V3::sReplicate(1), centre, settings, RVec3::sZero(), collector, {}, props);
+            for (const auto& hit : collector.mHits)
+                if (hit.mPenetrationDepth > 2.5f * unit && std::find(passable.begin(), passable.end(), hit.mBodyID2) == passable.end())
+                    passable.push_back(hit.mBodyID2);
+        }
+    }
+    float lift = 0;
+    {
+        const SpecifiedObjectLayerFilter solid(layer_level);
+        const CollideShapeSettings settings;
+        const auto deepest = [&](float raised) {
+            float worst = 0;
+            for (std::size_t p = 0; p != parts; ++p) {
+                const auto& shape = model->parts[p].shape;
+                const RMat44 centre = Mat44::sRotationTranslation(now[p].GetQuaternion().Normalized(),
+                    (now[p].GetTranslation() + V3(0, 0, raised)) * unit) * Mat44::sTranslation(shape->GetCenterOfMass());
+                ClosestHitCollisionCollector<CollideShapeCollector> collector;
+                s.physics.GetNarrowPhaseQuery().CollideShape(shape, V3::sReplicate(1), centre, settings, RVec3::sZero(),
+                                                             collector, {}, solid, {}, s.open_queries);
+                if (collector.HadHit()) worst = std::max(worst, collector.mHit.mPenetrationDepth);
+            }
+            return worst;
+        };
+        const float tolerance = 1.5f * unit;
+        if (deepest(0) > tolerance) {
+            for (lift = 2; lift <= max_lift; lift += 2)
+                if (deepest(lift) <= tolerance) break;
+            if (lift > max_lift) lift = 0; // Inside a wall rather than a floor: the solver pushes it out sideways.
+        }
+        if (lift > 0) {
+            const V3 raise(0, 0, lift);
+            world.SetTranslation(world.GetTranslation() + raise);
+            for (std::size_t p = 0; p != parts; ++p) {
+                now[p].SetTranslation(now[p].GetTranslation() + raise);
+                before[p].SetTranslation(before[p].GetTranslation() + raise);
+            }
+        }
+    }
+    // Keep the simulation bounded: the corpse at rest the longest keeps its pose and leaves.
+    unsigned simulated = 0;
+    for (const auto& corpse : s.corpses) simulated += corpse.simulated;
+    while (simulated >= max_simulated) {
+        Corpse* oldest = nullptr;
+        for (auto& corpse : s.corpses)
+            if (corpse.simulated && (!oldest || corpse.serial < oldest->serial)) oldest = &corpse;
+        if (!oldest) break;
+        s.retire(*oldest);
+        --simulated;
+    }
+
+    // Jointed parts never collide with each other. Neither do parts that touch in
+    // the standing pose (the two thighs, a hand beside a hip) or in the pose the
+    // animation ended in (an arm under the back): pushing those apart would throw
+    // the body about or press it into the floor.
+    Ref<GroupFilterTable> filter = new GroupFilterTable(static_cast<uint>(parts));
+    for (std::size_t a = 0; a != parts; ++a)
+        for (std::size_t b = a + 1; b != parts; ++b)
+            if (!model->apart[a * parts + b] || touching(model->parts[a], now[a], model->parts[b], now[b]))
+                filter->DisableCollision(static_cast<uint>(a), static_cast<uint>(b));
+    Corpse corpse;
+    corpse.owner = request.owner;
+    corpse.model = model;
+    corpse.serial = ++s.serial;
+    corpse.bodies.reserve(parts);
+    corpse.position.resize(parts); corpse.rotation.resize(parts);
+    auto& interface = s.bodies();
+    const auto& lock = s.physics.GetBodyLockInterfaceNoLock();
+    for (std::size_t p = 0; p != parts; ++p) {
+        const auto& part = model->parts[p];
+        const Quat rotation = now[p].GetQuaternion().Normalized();
+        BodyCreationSettings settings(part.shape, RVec3(now[p].GetTranslation() * unit), rotation, EMotionType::Dynamic, layer_corpse);
+        settings.mMotionQuality = EMotionQuality::LinearCast;   // Thin limbs must not pass through floors.
+        settings.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
+        settings.mMassPropertiesOverride.mMass = part.mass;
+        settings.mFriction = .5f;
+        settings.mRestitution = 0;
+        settings.mLinearDamping = .15f;
+        settings.mAngularDamping = .55f;
+        settings.mMaxLinearVelocity = 25;
+        settings.mMaxAngularVelocity = 20;
+        settings.mCollisionGroup = CollisionGroup(filter, request.owner, static_cast<CollisionGroup::SubGroupID>(p));
+        settings.mUserData = request.owner;
+        const BodyID body = interface.CreateAndAddBody(settings, EActivation::Activate);
+        if (body.IsInvalid()) {
+            for (const BodyID created : corpse.bodies) { interface.RemoveBody(created); interface.DestroyBody(created); }
+            return false;
+        }
+        corpse.bodies.push_back(body);
+        corpse.position[p] = now[p].GetTranslation();
+        corpse.rotation[p] = rotation;
+        if (moving) {
+            // Carry the motion of the last animation frames into the body.
+            const Quat previous = before[p].GetQuaternion().Normalized();
+            Quat delta = rotation * previous.Conjugated();
+            if (delta.GetW() < 0) delta = -delta;
+            V3 axis; float angle;
+            delta.GetAxisAngle(axis, angle);
+            V3 angular = axis * (angle / request.interval);
+            if (angular.Length() > 12) angular = angular.Normalized() * 12;
+            V3 linear = (now[p].GetTranslation() - before[p].GetTranslation()) * (unit / request.interval);
+            linear += angular.Cross(rotation * part.shape->GetCenterOfMass());
+            if (linear.Length() > 8) linear = linear.Normalized() * 8;
+            if (!linear.IsNaN() && !angular.IsNaN()) interface.SetLinearAndAngularVelocity(body, linear, angular);
+        }
+    }
+    for (std::size_t p = 0; p != parts; ++p) {
+        const auto& part = model->parts[p];
+        if (part.parent < 0) continue;
+        const auto parent = static_cast<std::size_t>(part.parent);
+        Body* first = lock.TryGetBody(corpse.bodies[parent]);
+        Body* second = lock.TryGetBody(corpse.bodies[p]);
+        const auto& joint = part.joint;
+        const RVec3 anchor(now[p].GetTranslation() * unit);
+        const V3 axis1 = now[parent].Multiply3x3(joint.axis_parent), side1 = now[parent].Multiply3x3(joint.side_parent);
+        const V3 axis2 = now[p].Multiply3x3(joint.axis_child), side2 = now[p].Multiply3x3(joint.side_child);
+        Ref<Constraint> constraint;
+        // Limits are widened to hold the pose the animation ended in, so that a
+        // limb beyond its usual range is not snapped back at the hand-off.
+        if (joint.hinge) {
+            HingeConstraintSettings settings;
+            settings.mSpace = EConstraintSpace::WorldSpace;
+            settings.mPoint1 = settings.mPoint2 = anchor;
+            settings.mHingeAxis1 = axis1; settings.mNormalAxis1 = side1;
+            settings.mHingeAxis2 = axis2; settings.mNormalAxis2 = side2;
+            const float angle = std::atan2(side1.Cross(side2).Dot(axis1), side1.Dot(side2));
+            settings.mLimitsMin = std::clamp(std::min(joint.minimum, angle - 2 * degrees), -JPH_PI, 0.0f);
+            settings.mLimitsMax = std::clamp(std::max(joint.maximum, angle + 2 * degrees), 0.0f, JPH_PI);
+            settings.mMaxFrictionTorque = joint.friction;
+            constraint = settings.Create(*first, *second);
+        } else {
+            SwingTwistConstraintSettings settings;
+            settings.mSpace = EConstraintSpace::WorldSpace;
+            settings.mPosition1 = settings.mPosition2 = anchor;
+            settings.mTwistAxis1 = axis1; settings.mPlaneAxis1 = side1;
+            settings.mTwistAxis2 = axis2; settings.mPlaneAxis2 = side2;
+            const auto frame = [](Vec3Arg twist, Vec3Arg plane) {
+                return Mat44(Vec4(twist, 0), Vec4(plane.Cross(twist), 0), Vec4(plane, 0), Vec4(0, 0, 0, 1)).GetQuaternion();
+            };
+            Quat relative = frame(axis1, side1).Conjugated() * frame(axis2, side2);
+            if (relative.GetW() < 0) relative = -relative;
+            Quat swing, twist;
+            relative.GetSwingTwist(swing, twist);
+            float normal = joint.normal_cone, plane = joint.plane_cone;
+            const float sine_plane = std::sin(plane * .5f), sine_normal = std::sin(normal * .5f);
+            const float reach = std::sqrt(Square(swing.GetY() / sine_plane) + Square(swing.GetZ() / sine_normal));
+            if (reach > .97f) {
+                const float grow = reach / .97f;
+                plane = 2 * std::asin(std::min(.9995f, sine_plane * grow));
+                normal = 2 * std::asin(std::min(.9995f, sine_normal * grow));
+            }
+            const float turned = 2 * std::atan2(twist.GetX(), twist.GetW());
+            settings.mNormalHalfConeAngle = normal;
+            settings.mPlaneHalfConeAngle = plane;
+            settings.mTwistMinAngle = std::clamp(std::min(joint.minimum, turned - 3 * degrees), -JPH_PI, 0.0f);
+            settings.mTwistMaxAngle = std::clamp(std::max(joint.maximum, turned + 3 * degrees), 0.0f, JPH_PI);
+            settings.mMaxFrictionTorque = joint.friction;
+            constraint = settings.Create(*first, *second);
+        }
+        s.physics.AddConstraint(constraint);
+        corpse.joints.push_back(std::move(constraint));
+    }
+    corpse.previous_position = corpse.position;
+    corpse.previous_rotation = corpse.rotation;
+    // Bones keep their exact animated shape relative to the body that carries them.
+    corpse.attached.resize(bones);
+    for (std::size_t j = 0; j != bones; ++j) {
+        const auto part = static_cast<std::size_t>(model->bone_part[j]);
+        corpse.attached[j] = now[part].InversedRotationTranslation() * (world * matrix(request.pose[j]));
+    }
+    corpse.start = now[0].GetTranslation() - V3(0, 0, lift);
+    corpse.raised = lift;
+    corpse.passable = std::move(passable);
+    corpse.ease_steps = lift > 0 ? ease_steps : 0;
+    corpse.simulated = corpse.awake = true;
+    s.corpses.push_back(std::move(corpse));
+    if (s.log) std::fprintf(stderr, "ragdoll: %u started with %zu bodies\n", request.owner, parts);
+    return true;
+}
+
+void RagdollWorld::set_props(std::span<const RagdollProp> props) {
+    auto& s = *state_;
+    auto& interface = s.bodies();
+    ++s.prop_stamp;
+    const float seconds = step_seconds * static_cast<float>(std::max(1u, s.pending_prop_steps));
+    for (const auto& source : props) {
+        Mat44 frame = matrix(source.world);
+        if (!finite(frame)) continue;
+        const V3 scale(frame.GetAxisX().Length(), frame.GetAxisY().Length(), frame.GetAxisZ().Length());
+        Mat44 rotation;
+        if (!rigid(frame, rotation)) continue;
+        const V3 low(source.bounds.minimum.x, source.bounds.minimum.y, source.bounds.minimum.z);
+        const V3 high(source.bounds.maximum.x, source.bounds.maximum.y, source.bounds.maximum.z);
+        if (low.IsNaN() || high.IsNaN()) continue;
+        const V3 half = V3::sMax((high - low) * .5f * scale * unit, V3::sReplicate(.01f));
+        const RVec3 position((frame * ((low + high) * .5f)) * unit);
+        const Quat turn = rotation.GetQuaternion().Normalized();
+        auto found = s.props.find(source.id);
+        if (found == s.props.end()) {
+            if (s.props.size() >= 12000) continue;
+            BodyCreationSettings settings(new BoxShape(half, std::min(.02f, half.ReduceMin() * .5f)), position, turn,
+                                          EMotionType::Kinematic, layer_prop);
+            settings.mFriction = .5f;
+            settings.mRestitution = 0;
+            Prop prop;
+            prop.body = interface.CreateAndAddBody(settings, EActivation::DontActivate);
+            if (prop.body.IsInvalid()) continue;
+            prop.world = source.world; prop.bounds = source.bounds; prop.half = half; prop.stamp = s.prop_stamp;
+            s.props.emplace(source.id, prop);
+            continue;
+        }
+        auto& prop = found->second;
+        prop.stamp = s.prop_stamp;
+        if (!half.IsClose(prop.half, 1e-8f)) {
+            interface.SetShape(prop.body, new BoxShape(half, std::min(.02f, half.ReduceMin() * .5f)), false, EActivation::DontActivate);
+            prop.half = half;
+        }
+        if (prop.world != source.world || std::memcmp(&prop.bounds, &source.bounds, sizeof(Bounds)) != 0) {
+            const RVec3 current = interface.GetPosition(prop.body);
+            // A door sweeps bodies along; a teleported object just appears.
+            if ((V3(position - current)).Length() < 1.5f) {
+                interface.MoveKinematic(prop.body, position, turn, seconds);
+                prop.moving = true;
+            } else {
+                interface.SetPositionAndRotation(prop.body, position, turn, EActivation::DontActivate);
+                interface.SetLinearAndAngularVelocity(prop.body, V3::sZero(), V3::sZero());
+                prop.moving = false;
+            }
+            prop.world = source.world; prop.bounds = source.bounds;
+        } else if (prop.moving) {
+            interface.SetLinearAndAngularVelocity(prop.body, V3::sZero(), V3::sZero());
+            prop.moving = false;
+        }
+    }
+    for (auto prop = s.props.begin(); prop != s.props.end();) {
+        if (prop->second.stamp == s.prop_stamp) { ++prop; continue; }
+        interface.RemoveBody(prop->second.body);
+        interface.DestroyBody(prop->second.body);
+        prop = s.props.erase(prop);
+    }
+    s.stats.props = static_cast<unsigned>(s.props.size());
+}
+
+bool RagdollWorld::due(std::uint32_t tick_ms) const noexcept {
+    const auto& s = *state_;
+    if (!s.clock_started || tick_ms < s.last_tick) return true;
+    return std::uint64_t(tick_ms - s.origin_tick) * steps_per_second / 1000 != s.steps_done;
+}
+
+unsigned RagdollWorld::advance(std::uint32_t tick_ms) {
+    auto& s = *state_;
+    if (!s.clock_started || tick_ms < s.last_tick) {
+        s.clock_started = true;
+        s.origin_tick = tick_ms;
+        s.steps_done = 0;
+    }
+    s.last_tick = tick_ms;
+    const std::uint64_t elapsed = std::uint64_t(tick_ms - s.origin_tick) * steps_per_second;
+    const std::uint64_t due = elapsed / 1000;
+    s.alpha = static_cast<float>(elapsed % 1000) * .001f;
+    std::uint64_t run = due - s.steps_done;
+    s.steps_done = due;
+    if (run == 0) return 0;
+    // After a long stall, do not replay the lost time.
+    const unsigned count = static_cast<unsigned>(std::min<std::uint64_t>(run, 4));
+    s.pending_prop_steps = count;
+    if (!s.busy()) return 0;
+    s.finish_level();
+    s.step(count);
+    return count;
+}
+
+void RagdollWorld::settle() {
+    auto& s = *state_;
+    s.finish_level();
+    for (unsigned index = 0; index != max_awake_steps && s.busy(); ++index) s.step(1);
+    for (auto& corpse : s.corpses) {
+        if (corpse.simulated && corpse.awake) s.rest(corpse);
+        corpse.previous_position = corpse.position;
+        corpse.previous_rotation = corpse.rotation;
+        corpse.awake_steps = 0;
+        corpse.ease_steps = 0;
+    }
+    s.alpha = 1;
+}
+
+bool RagdollWorld::pose(std::uint32_t owner, const Matrix& actor_world, std::span<Matrix> model_pose,
+                        Matrix& draw_world, pusu::Vec3& travel) {
+    auto& s = *state_;
+    Corpse* corpse = s.find(owner);
+    if (!corpse || model_pose.size() != corpse->attached.size()) return false;
+    const float alpha = corpse->awake ? s.alpha : 1.0f;
+    const auto place = [&](std::size_t part) {
+        const V3 position = corpse->previous_position[part] + (corpse->position[part] - corpse->previous_position[part]) * alpha;
+        Quat to = corpse->rotation[part];
+        if (corpse->previous_rotation[part].Dot(to) < 0) to = -to;
+        const Quat rotation = (corpse->previous_rotation[part] + (to - corpse->previous_rotation[part]) * alpha).Normalized();
+        // The lift given at the hand-off fades in over a moment instead of popping.
+        const float eased = corpse->awake && corpse->ease_steps ?
+            std::clamp((static_cast<float>(corpse->ease_steps) - alpha) / ease_steps, 0.0f, 1.0f) : 0.0f;
+        return Mat44::sRotationTranslation(rotation, position - V3(0, 0, corpse->raised * eased * eased));
+    };
+    const V3 moved = place(0).GetTranslation() - corpse->start;
+    travel = {moved.GetX(), moved.GetY(), moved.GetZ()};
+    draw_world = actor_world;
+    draw_world[12] += travel.x; draw_world[13] += travel.y; draw_world[14] += travel.z;
+    Mat44 frame;
+    if (!rigid(matrix(draw_world), frame)) return false;
+    const Mat44 to_model = frame.InversedRotationTranslation();
+    const auto& bone_part = corpse->model->bone_part;
+    std::array<Mat44, slots.size()> placed;
+    for (std::size_t part = 0; part != corpse->position.size(); ++part) placed[part] = to_model * place(part);
+    for (std::size_t j = 0; j != model_pose.size(); ++j)
+        model_pose[j] = matrix(placed[static_cast<std::size_t>(bone_part[j])] * corpse->attached[j]);
+    return true;
+}
+
+bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance, float impulse) {
+    auto& s = *state_;
+    if (!needs_props() || !(distance > 0) || !std::isfinite(distance)) return false;
+    V3 along(direction.x, direction.y, direction.z);
+    if (along.IsNaN() || along.LengthSq() < 1e-8f) return false;
+    along = along.Normalized();
+    const float reach = std::min(distance, 20000.0f) * unit;
+    const RRayCast ray(RVec3(V3(origin.x, origin.y, origin.z) * unit), along * reach);
+    RayCastResult hit;
+    if (!s.physics.GetNarrowPhaseQuery().CastRay(ray, hit, SpecifiedBroadPhaseLayerFilter(broad_moving),
+                                                 SpecifiedObjectLayerFilter(layer_corpse)))
+        return false;
+    auto& interface = s.bodies();
+    Corpse* corpse = s.find(static_cast<std::uint32_t>(interface.GetUserData(hit.mBodyID)));
+    if (!corpse || !corpse->simulated) return false;
+    s.wake(*corpse);
+    interface.AddImpulse(hit.mBodyID, along * impulse, ray.GetPointOnRay(hit.mFraction));
+    return true;
+}
+
+void RagdollWorld::blast(pusu::Vec3 center, float radius, float speed) {
+    auto& s = *state_;
+    if (!(radius > 0) || !std::isfinite(radius) || !std::isfinite(speed)) return;
+    auto& interface = s.bodies();
+    const V3 middle = V3(center.x, center.y, center.z) * unit;
+    const float reach = radius * unit;
+    for (auto& corpse : s.corpses) {
+        if (!corpse.simulated) continue;
+        bool pushed = false;
+        for (std::size_t part = 0; part != corpse.bodies.size(); ++part) {
+            const BodyID body = corpse.bodies[part];
+            const V3 offset = V3(interface.GetCenterOfMassPosition(body)) - middle;
+            const float range = offset.Length();
+            if (range >= reach) continue;
+            if (!pushed) { s.wake(corpse); pushed = true; }
+            // The same change of speed for every part: the body is thrown, not torn.
+            const V3 away = (offset.NormalizedOr(V3::sAxisZ()) + V3(0, 0, .35f)).Normalized();
+            interface.AddImpulse(body, away * (speed * (1 - range / reach) * corpse.model->parts[part].mass));
+        }
+    }
+}
+
+RagdollStats RagdollWorld::stats() const {
+    auto result = state_->stats;
+    result.corpses = static_cast<unsigned>(state_->corpses.size());
+    result.simulated = result.awake = result.bodies = 0;
+    for (const auto& corpse : state_->corpses) {
+        result.simulated += corpse.simulated;
+        result.awake += corpse.simulated && corpse.awake;
+        result.bodies += static_cast<unsigned>(corpse.bodies.size());
+    }
+    return result;
+}
+
+} // namespace pusu

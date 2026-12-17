@@ -117,6 +117,8 @@ void Game::process_explosion(const QueuedExplosion& explosion) {
     if (entities_[explosion.entity - 1].alive) host_delete_entity(explosion.entity);
     // 0041bb90 also removes every queued payload naming the removed entity.
     std::erase_if(explosions_, [&](const QueuedExplosion& item) { return item.entity == explosion.entity; });
+    // Native enhancement: a blast throws ragdolled corpses. No game state is involved.
+    if (ragdolls_) ragdolls_->blast(explosion.position, explosion.radius, std::clamp(3 + 4 * explosion.damage, 3.0f, 9.0f));
     collect_explosion_entities(explosion.position, explosion.radius, explosion_candidates_);
     for (const auto handle : explosion_candidates_) {
         auto& e = entities_[handle - 1];

@@ -32,7 +32,9 @@ int main() {
     assert(!missing.restore_opening_dialogue);
     assert(!missing.enhanced_ui);
     assert(!missing.buffer_use);
+    assert(missing.ragdolls);
     auto expected = missing;
+    expected.ragdolls = false;
     expected.restore_opening_dialogue = true;
     expected.enhanced_ui = true;
     expected.buffer_use = true;
@@ -68,6 +70,7 @@ int main() {
     const auto actual = pusu::read_settings(file);
     assert(actual.restore_opening_dialogue);
     assert(actual.buffer_use);
+    assert(!actual.ragdolls);
     assert(actual.renderer == expected.renderer && actual.width == expected.width && actual.height == expected.height);
     assert(actual.display_index == 1 && actual.refresh_hz == 144 && !actual.gamepad);
     assert(actual.fullscreen == expected.fullscreen && actual.vsync == expected.vsync);
@@ -132,7 +135,7 @@ int main() {
     pusu::write_settings(file, expected);
     struct stat status{};
     assert(::stat(file.c_str(), &status) == 0 && (status.st_mode & 0777) == 0600);
-    for (const auto& bad : {"display_index=-2\n", "refresh_hz=-1\n", "gamepad=2\n", "buffer_use=2\n", "width=319\n", "height=not-a-number\n", "fullscreen=true\n", "gamma=nan\n",
+    for (const auto& bad : {"display_index=-2\n", "refresh_hz=-1\n", "gamepad=2\n", "buffer_use=2\n", "ragdolls=2\n", "ragdolls=on\n", "width=319\n", "height=not-a-number\n", "fullscreen=true\n", "gamma=nan\n",
                             "msaa=3\n", "anisotropy=0\n", "master_volume=1.1\n", "renderer=pretend\n",
                             "mouse_sensitivity=-100.01\n", "mouse_sensitivity=100.01\n",
                             "lighting_preset=unknown\n", "lighting_preset=original\nlighting_preset=quality\n",
@@ -147,6 +150,7 @@ int main() {
     { std::ofstream stream(file); stream << "renderer=opengl\nray_tracing=0\n"; }
     const auto legacy = pusu::read_settings(file);
     assert(legacy.display_index == -1 && legacy.refresh_hz == 0 && legacy.gamepad);
+    assert(legacy.ragdolls); // Existing configurations gain the default.
     assert(legacy.renderer == "opengl" && !legacy.ray_tracing);
     assert(!legacy.enhanced_ui);
     assert(legacy.ray_shadows && legacy.ray_reflections && legacy.hdr_tonemapping && legacy.exposure_ev == 0);

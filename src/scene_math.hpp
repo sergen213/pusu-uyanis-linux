@@ -166,6 +166,10 @@ public:
     explicit CollisionWorld(const Level& level);
     CollisionWorld(const Level& level, const MaterialLibrary& materials);
     const Level& level() const noexcept { return level_; }
+    // Runtime trace mask of a brush's shader, as tested by trace_leaf.
+    std::uint32_t brush_trace_mask(std::uint32_t brush) const {
+        return shader_flags_.at(level_.brushes.at(brush).shader);
+    }
     Trace trace(Vec3 start, Vec3 end, Bounds hull, std::uint32_t shader_mask = 0x200);
     Trace trace_ray(Vec3 start, Vec3 direction, float distance, Bounds hull,
                     std::uint32_t shader_mask = 0x200);

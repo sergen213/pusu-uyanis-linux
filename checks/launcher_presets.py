@@ -188,6 +188,7 @@ def check(args):
         original = save("original")
         assert original["restore_opening_dialogue"] == "1"
         assert original["buffer_use"] == "1"
+        assert restored["ragdolls"] == "1" and original["ragdolls"] == "0"
         assert original["enhanced_ui"] == "1"
         if ui_available:
             assert game_ui.select_child(0)
@@ -200,6 +201,7 @@ def check(args):
         enhanced = save("enhanced")
         assert enhanced["restore_opening_dialogue"] == "0"
         assert enhanced["buffer_use"] == "1"
+        assert enhanced["ragdolls"] == "1"
         assert enhanced["enhanced_ui"] == ("0" if ui_available else "1")
         if ui_available:
             assert game_ui.select_child(1)
@@ -225,6 +227,7 @@ def check(args):
             click("3 Ray-Traced")
             traced = save("traced")
             assert traced["renderer"] == "vulkan" and traced["ray_tracing"] == "1"
+            assert traced["ragdolls"] == "1"
             assert traced["virtual_light_enabled"] == "0"
             for key in ("ray_shadows", "ray_reflections", "ray_ao", "ray_contacts", "ray_gi", "ray_area_lights"):
                 assert int(traced[key]) == best["features"][key], key

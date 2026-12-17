@@ -1197,6 +1197,8 @@ bool ActorRuntime::fire(ActorState& actor, CollisionWorld*) {
         point = point - preliminary.normal * (dot(point, preliminary.normal) - preliminary.plane_distance);
         const auto direction = normalized(point - origin);
         const auto hit = combat_.trace(origin, origin + direction * 10000000.0f, actor.entity, 0x400, 7, false);
+        if (combat_.corpse_shot)
+            combat_.corpse_shot(origin, direction, hit.hit ? hit.distance : 10000000.0f, descriptor.field_a8_b0[1]);
         if (!hit.hit) continue;
         auto* victim = find(hit.entity);
         // 00416d50 trace+54/+1d9 gates only linked physical proxies, not root actors.

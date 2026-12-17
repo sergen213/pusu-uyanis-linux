@@ -92,7 +92,7 @@ add_library(pusu_runtime STATIC
     src/gamepad.cpp src/game.cpp src/game_hosts.cpp src/game_scene.cpp src/game_save.cpp
     src/game_actors.cpp src/game_audio.cpp src/game_effects.cpp
     src/game_materials.cpp src/game_props.cpp src/game_menu.cpp
-    src/game_spatial.cpp src/game_triggers.cpp src/game_interactions.cpp
+    src/game_spatial.cpp src/game_triggers.cpp src/game_interactions.cpp src/game_ragdoll.cpp
     src/renderer.cpp src/renderer_shared.cpp src/renderer_cube_cache.cpp
     src/renderer_vulkan.cpp src/renderer_vulkan_raster.cpp
     src/renderer_vulkan_quality.cpp src/renderer_vulkan_rt.cpp
@@ -101,6 +101,14 @@ add_dependencies(pusu_runtime pusu_vulkan_shaders)
 target_include_directories(pusu_runtime PRIVATE "${PUSU_SHADER_BINARY}")
 target_link_libraries(pusu_runtime PUBLIC pusu_core pusu_settings
     PkgConfig::SDL PkgConfig::FFMPEG GLEW::GLEW OpenGL::GL Vulkan::Vulkan pusu_squish Threads::Threads)
+# Corpse ragdolls. Jolt stays private to this one library so its headers and
+# floating-point options never reach the reverse-engineered game code.
+include(cmake/Jolt.cmake)
+add_library(pusu_ragdoll STATIC src/ragdoll.cpp)
+target_compile_features(pusu_ragdoll PUBLIC cxx_std_20)
+target_include_directories(pusu_ragdoll PUBLIC src)
+target_link_libraries(pusu_ragdoll PRIVATE Jolt::Jolt Threads::Threads)
+target_link_libraries(pusu_runtime PRIVATE pusu_ragdoll)
 find_program(PUSU_DXC NAMES dxc)
 set(fsr_default OFF)
 if(PUSU_DXC)
@@ -299,11 +307,11 @@ if(BUILD_TESTING)
         target_link_libraries(check_gamepad PRIVATE pusu_runtime)
         add_test(NAME gamepad COMMAND check_gamepad)
     endif()
-    foreach(check physical_material physical_lights)
+    foreach(check physical_material physical_lights ragdoll)
         add_executable(check_${check} checks/${check}.cpp)
         target_link_libraries(check_${check} PRIVATE pusu_runtime)
     endforeach()
-    foreach(check display_catalog assets script_vm resources settings importer updater scene_math game_triggers renderer physical_material physical_lights)
+    foreach(check display_catalog assets script_vm resources settings importer updater scene_math game_triggers renderer physical_material physical_lights ragdoll)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(check_${check} PRIVATE -UNDEBUG)
         endif()

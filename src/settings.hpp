@@ -16,6 +16,9 @@ struct Settings {
     int display_index{-1}, refresh_hz{};
     bool gamepad{true};
     bool buffer_use{};
+    // Dead enemies fall as physical bodies after their dying animation.
+    // Off keeps the original frozen last frame.
+    bool ragdolls{true};
     // Horizontal FOV at 4:3; preserve its vertical FOV as the viewport widens.
     float reference_fov{90.0f};
     // Original -100..100 slider; the controller applies its piecewise mapping.

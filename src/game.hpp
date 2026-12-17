@@ -6,6 +6,7 @@
 #include "game_materials.hpp"
 #include "interface.hpp"
 #include "media.hpp"
+#include "ragdoll.hpp"
 #include "renderer.hpp"
 #include "scene_math.hpp"
 #include "script_vm.hpp"
@@ -163,6 +164,17 @@ private:
         WorldProjection projection_geometry;
         std::uint64_t projection_scene{};
         std::array<float,10> projection_inputs{};
+        // Drawn corpse pose only. Never saved and never read by game logic:
+        // the actor, its animated pose and its position stay as the original leaves them.
+        struct Ragdoll {
+            enum class State : std::uint8_t { none, active, declined };
+            State state{};
+            std::size_t part{};
+            std::vector<Matrix> pose; // Bones of `part`, relative to `world`.
+            Matrix world{identity_matrix()}, owner{identity_matrix()};
+            // Draw and culling frames at the hand-off; later frames only add the body's travel.
+            Matrix start_world{identity_matrix()}, start_owner{identity_matrix()};
+        } ragdoll;
     };
     struct TimedEvent { std::string name; double deadline{}; std::uint64_t serial{}; };
     struct CharacterPlayback : AnimationControllerState {
@@ -216,6 +228,9 @@ private:
     ActorRuntime actors_;
     ParticleRuntime effects_;
     PhysicalMaterials physical_materials_;
+    std::unique_ptr<RagdollWorld> ragdolls_;
+    std::vector<RagdollProp> ragdoll_props_;
+    std::vector<Matrix> ragdoll_previous_,ragdoll_reference_;
     std::vector<ActorEvent> actor_events_;
     std::unique_ptr<Level> level_;
     std::unique_ptr<CollisionWorld> collision_;
@@ -309,10 +324,13 @@ private:
     friend void game_death_check(Game&,const std::filesystem::path&);
     friend void game_shake_check(Game&,const std::filesystem::path&);
     friend void game_pickup_check(Game&,const std::filesystem::path&);
+    friend void game_ragdoll_check(Game&,const std::filesystem::path&);
     Matrix attachment_world(std::uint32_t handle, std::string_view attachment);
     bool has_attachment(std::uint32_t handle, std::string_view attachment) const;
     double animation_duration(std::uint32_t handle, std::string_view clip);
     const std::pair<const std::string,Animation>* character_animation(Entity::Model&,std::string_view);
+    // Lookup only: never loads a clip or touches the model's clip cache.
+    const Animation* loaded_animation(const Entity::Model&,std::string_view) const;
     ActorHit trace_scene(Vec3 start, Vec3 end, std::uint32_t source,
                          std::uint32_t shader_mask, std::uint32_t scene_mask, bool pickups);
     ActorHit trace_scene(Vec3 start,Vec3 end,std::uint32_t source);
@@ -380,6 +398,12 @@ private:
     void build_model(Entity::Model& model, std::string_view name);
     void configure_actor_model(Entity& entity);
     void configure_corpse(Entity&);
+    void begin_ragdolls();
+    void update_ragdolls();
+    void restore_ragdolls();
+    bool start_ragdoll(Entity&,float interval);
+    void drop_ragdoll(std::uint32_t handle,bool decline);
+    void collect_ragdoll_props();
     void rebuild_frame();
     void update_player(float seconds, const GameInput& input);
     enum class EventPass { all, explosions, scripts };
