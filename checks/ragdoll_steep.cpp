@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -324,6 +325,34 @@ int main(int argc, char** argv) {
     if (std::string_view(argv[3]) == "--scan") { Probe::scan(game); return 0; }
     const auto snapshot = temporary / "start.psv";
     game.save(snapshot);
+    if (std::string_view(argv[3]) == "--crowd") {
+        // The first N living enemies die at the same moment; physics step time while they die.
+        const std::size_t count = argc > 4 ? std::size_t(std::atoi(argv[4])) : 8;
+        std::vector<std::uint32_t> bots;
+        for (const auto& e : game.entities_) {
+            auto* a = e.alive && e.kind == 1 && e.handle != game.player_ ? game.actors_.find(e.handle) : nullptr;
+            if (a) a->ai.enabled = false;
+            if (a && a->alive && a->combat_state == 0 && bots.size() < count) bots.push_back(e.handle);
+        }
+        const float health = game.actors_.player()->health;
+        for (const auto bot : bots) game.actors_.hurt(bot, 100000, game.player_);
+        std::map<unsigned, std::pair<double, unsigned>> by_powered;
+        double worst = 0;
+        for (int i = 0; i != 8 * 60; ++i) {
+            game.actors_.player()->health = health;
+            const auto steps = game.ragdolls_->stats().steps;
+            Probe::advance(game);
+            const auto st = game.ragdolls_->stats();
+            if (st.steps == steps) continue;
+            auto& slot = by_powered[st.powered];
+            slot.first += st.last_step_ms; ++slot.second;
+            if (st.powered) worst = std::max(worst, st.last_step_ms);
+        }
+        for (const auto& [powered, sum] : by_powered)
+            std::printf("crowd %zu: %u powered: mean step %.3f ms over %u updates\n", bots.size(), powered, sum.first / sum.second, sum.second);
+        std::printf("crowd %zu: worst step while dying %.3f ms\n", bots.size(), worst);
+        return 0;
+    }
     if (std::string_view(argv[3]) == "--all") {
         // Every living enemy dies where it stands, each from the same snapshot.
         std::vector<std::uint32_t> bots;

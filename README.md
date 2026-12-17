@@ -81,7 +81,7 @@ Choose 1 through 14 or a native level ID. Chapter starts read your settings and 
 
 For an automated check of the ending, [run the chapter 14 replay](docs/DEVELOPMENT.md#chapter-14-replay). It starts at the helicopter scene and checks that the credits scroll.
 
-Dead enemies become [ragdoll bodies](docs/RAGDOLLS.md) after their dying animation: they slide down stairs and slopes, and bullets and explosions move them. The original froze them in the last animation frame. The launcher option **Ragdoll bodies** and the "1 Original" preset turn this off. It uses [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically; its licence is installed as `share/doc/pusu/JoltPhysics-LICENSE.txt`.
+Dead enemies become [ragdoll bodies](docs/RAGDOLLS.md) the moment they die: the dying animation plays on a physical body that takes each hit where it lands, falls onto stairs and slopes instead of flying off them, and goes limp as the animation ends. Bullets and explosions keep moving the bodies afterwards. The original froze them in the last animation frame. The launcher option **Ragdoll bodies** and the "1 Original" preset turn this off. It uses [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically; its licence is installed as `share/doc/pusu/JoltPhysics-LICENSE.txt`.
 
 ## Build from source
 
