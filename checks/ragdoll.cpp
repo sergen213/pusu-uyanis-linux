@@ -134,9 +134,10 @@ struct Build {
 struct Run {
     std::unique_ptr<RagdollWorld> world = std::make_unique<RagdollWorld>();
     std::uint32_t tick = 1000;
+    RagdollDriver* driver{};
     explicit Run(const Build& build) { world->load_level(build.level, build.solid); }
     void simulate(unsigned milliseconds, unsigned frame = 16) {
-        for (unsigned elapsed = 0; elapsed < milliseconds; elapsed += frame) { tick += frame; world->advance(tick); }
+        for (unsigned elapsed = 0; elapsed < milliseconds; elapsed += frame) { tick += frame; world->advance(tick, driver); }
     }
     // World-space bone matrices as the renderers would draw them.
     std::vector<Matrix> drawn(std::uint32_t owner, const Matrix& start, std::size_t bones, Vec3* travel = nullptr) {
@@ -177,6 +178,33 @@ void lengths_hold(const std::vector<Matrix>& pose, const Mesh& mesh, const char*
                                              std::to_string(now - rest));
     }
 }
+// Turn about the model Y axis through `pivot`: positive tips the head towards +X.
+Matrix rotation_y(float degrees, Vec3 pivot) {
+    const float r = degrees * 3.14159265f / 180, c = std::cos(r), s = std::sin(r);
+    Matrix turn = identity_matrix();
+    turn[0] = c; turn[2] = -s; turn[8] = s; turn[10] = c;
+    return multiply(translation(pivot), multiply(turn, translation({-pivot.x, -pivot.y, -pivot.z})));
+}
+// A dying clip authored for flat ground: the standing figure topples forwards
+// (+X) about its feet over 1.2 s and lies still until the clip ends at 2.5 s.
+struct ToppleClip final : RagdollDriver {
+    const std::vector<Matrix>& standing;
+    Matrix world;
+    double start_ms;
+    static constexpr double seconds = 2.5;
+    ToppleClip(const std::vector<Matrix>& pose, const Matrix& at, double start) : standing(pose), world(at), start_ms(start) {}
+    Matrix frame(double time_ms) const {
+        const float t = std::clamp(static_cast<float>((time_ms - start_ms) / 1200), 0.0f, 1.0f);
+        return rotation_y(88 * t * t * (3 - 2 * t), {0, 0, -49});
+    }
+    bool target(std::uint32_t, double time_ms, std::span<Matrix> pose, Matrix& out, float& progress) override {
+        const Matrix turn = frame(time_ms);
+        for (std::size_t j = 0; j != pose.size(); ++j) pose[j] = multiply(turn, standing[j]);
+        out = world;
+        progress = static_cast<float>(std::clamp((time_ms - start_ms) / (seconds * 1000), 0.0, 1.0));
+        return true;
+    }
+};
 RagdollSpawn request(std::uint32_t owner, const Mesh& mesh, const std::vector<Matrix>& pose, const Matrix& world) {
     RagdollSpawn spawn;
     spawn.owner = owner; spawn.mesh = &mesh; spawn.reference = pose; spawn.pose = pose; spawn.world = world;
@@ -404,6 +432,146 @@ int main() try {
         for (auto& b : stick.bones) b.global_bind = b.local_bind = b.inverse_bind = identity_matrix();
         require(!run.world->spawn(request(900, stick, bind_pose(stick), identity_matrix())), "unsupported skeleton is refused");
         require(!run.world->contains(900), "refused corpse is not kept");
+    }
+
+    // 8. A dying body: joint motors follow the clip from its first frame and let go as it ends.
+    {
+        Run run(flat);
+        const Matrix start = identity_matrix();
+        ToppleClip clip(standing, start, run.tick);
+        run.driver = &clip;
+        RagdollSpawn dying = request(20, mesh, standing, start);
+        dying.standing = Vec3{0, 0, -5};
+        dying.hull = {{-16, -16, -50}, {16, 16, 50}};
+        dying.powered = true;
+        require(run.world->spawn(dying) && run.world->powered(20), "powered spawn");
+        const auto first = run.drawn(20, start, bones);
+        require(std::memcmp(first.data(), standing.data(), bones * sizeof(Matrix)) == 0, "a dying body starts in the clip's pose");
+        float worst = 0;
+        for (unsigned frame = 0; frame != 45; ++frame) {
+            run.simulate(16);
+            const Vec3 want = transform_point(multiply(clip.frame(run.tick), standing[pelvis]), {});
+            worst = std::max(worst, length(origin(run.drawn(20, start, bones)[pelvis]) - want));
+        }
+        require(worst < 12, "a dying body follows its clip while the motors are strong, off by " + std::to_string(worst));
+        run.simulate(2000);
+        require(run.world->stats().awake == 1, "a dying body never falls asleep");
+        const auto before = run.drawn(20, start, bones);
+        run.world->release(20);
+        require(!run.world->powered(20), "released");
+        run.simulate(16);
+        const auto after = run.drawn(20, start, bones);
+        float jump = 0;
+        for (std::size_t j = 0; j != bones; ++j) jump = std::max(jump, length(origin(after[j]) - origin(before[j])));
+        require(jump < 2, "the hand-off at the clip's end does not move the body, moved " + std::to_string(jump));
+        run.simulate(12000);
+        require(run.world->stats().awake == 0, "a released body comes to rest");
+        const auto rest = run.drawn(20, start, bones);
+        lengths_hold(rest, mesh, "dying");
+        require(rest[pelvis][14] < -30 && rest[pelvis][14] > -56 && rest[pelvis][12] > 10,
+                "the body lies on the floor where the clip toppled it, pelvis at " + std::to_string(rest[pelvis][12]) + " " +
+                std::to_string(rest[pelvis][14]));
+        std::printf("dying: off the clip by %.1f at most in 0.75 s, hand-off moved %.2f, step %.3f ms worst %.3f ms\n", worst, jump,
+                    run.world->stats().last_step_ms, run.world->stats().worst_step_ms);
+    }
+    // 9. Steep ground: a body that dies on a 50 degree slope and topples downhill falls onto it and
+    //    slides; it never rises, and nothing throws it into the air when its clip ends.
+    {
+        Build slope;
+        const float c = std::cos(50 * 3.14159265f / 180), s = std::sin(50 * 3.14159265f / 180);
+        slope.brush({{{s, 0, c}, 0}, {{-1, 0, 0}, 300}, {{1, 0, 0}, 600}, {{0, 1, 0}, 300}, {{0, -1, 0}, 300}, {{0, 0, -1}, 900}});
+        slope.box({550, -300, -1100}, {2500, 300, -700});
+        const float tangent = s / c;
+        const auto surface = [&](float x) { return -x * tangent; };
+        // Standing on the slope: the downhill foot touches it, the uphill one is a little inside, as the mover leaves them.
+        const Matrix start = translation({0, 0, 51 - 5 * tangent});
+        for (const bool powered : {true, false}) {
+            Run run(slope);
+            ToppleClip clip(standing, start, run.tick);
+            run.driver = &clip;
+            RagdollSpawn dying = request(21, mesh, standing, start);
+            dying.standing = Vec3{0, 0, start[14] - 5};
+            dying.hull = {{-16, -16, -50}, {16, 16, 50}};
+            dying.powered = powered;
+            std::vector<Matrix> ended(bones);
+            if (!powered) {
+                // Without power (eight bodies already dying) the body starts from the clip's last frame.
+                for (std::size_t j = 0; j != bones; ++j) ended[j] = multiply(clip.frame(1e9), standing[j]);
+                dying.pose = ended;
+            }
+            require(run.world->spawn(dying), "slope death");
+            const float top = origin(run.drawn(21, start, bones)[pelvis]).z;
+            float highest = -1e9f, fastest_up = 0, previous = top;
+            Vec3 at_end{};
+            for (unsigned frame = 0; frame != 60 * 8; ++frame) {
+                if (powered && frame == 156) {
+                    at_end = origin(run.drawn(21, start, bones)[pelvis]);
+                    run.world->release(21);
+                }
+                run.simulate(16);
+                const Vec3 p = origin(run.drawn(21, start, bones)[pelvis]);
+                highest = std::max(highest, p.z);
+                fastest_up = std::max(fastest_up, (p.z - previous) / .016f);
+                previous = p.z;
+            }
+            require(highest < top + 3, std::string(powered ? "dying" : "late") + " body on a slope never rises, rose " +
+                    std::to_string(highest - top));
+            require(fastest_up < 40, std::string(powered ? "dying" : "late") + " body on a slope is never thrown up, at " +
+                    std::to_string(fastest_up) + " units/s");
+            if (powered) {
+                require(at_end.z - surface(at_end.x) < 45, "the dying body lies on the slope when its clip ends, " +
+                        std::to_string(at_end.z - surface(at_end.x)) + " above it");
+                std::printf("slope death: pelvis %.1f above the slope at the clip end, fastest rise %.1f units/s\n",
+                            at_end.z - surface(at_end.x), fastest_up);
+            }
+        }
+    }
+    // 10. A round that hits a dying body moves the part it hits most; 60 and 240 updates per second match.
+    {
+        const auto dying_run = [&](bool shoot, unsigned frame_ms) {
+            Run run(flat);
+            run.world->advance(run.tick); // The same step clock for every rate.
+            ToppleClip clip(standing, identity_matrix(), run.tick);
+            run.driver = &clip;
+            RagdollSpawn dying = request(22, mesh, standing, identity_matrix());
+            dying.standing = Vec3{0, 0, -5};
+            dying.hull = {{-16, -16, -50}, {16, 16, 50}};
+            dying.powered = true;
+            require(run.world->spawn(dying), "dying spawn");
+            run.simulate(400, frame_ms);
+            if (shoot) {
+                const Vec3 head = origin(run.drawn(22, identity_matrix(), bones)[bone(mesh, "Bip01 Head")]);
+                require(run.world->shot({head.x, head.y - 300, head.z + 3}, {0, 1, 0}, 600, 57), "round hits the dying head");
+            }
+            run.simulate(96, frame_ms);
+            return run.drawn(22, identity_matrix(), bones);
+        };
+        const auto calm = dying_run(false, 16), hit = dying_run(true, 16);
+        std::vector<float> moved(bones);
+        for (std::size_t j = 0; j != bones; ++j) moved[j] = length(origin(hit[j]) - origin(calm[j]));
+        const float head = moved[bone(mesh, "Bip01 Head")];
+        for (const char* other : {"Bip01 Pelvis", "Bip01 L Foot", "Bip01 R Foot", "Bip01 L Hand", "Bip01 R Hand"})
+            require(head > 1.4f * moved[bone(mesh, other)] + 1, std::string("the hit head moves more than ") + other + ": " +
+                    std::to_string(head) + " against " + std::to_string(moved[bone(mesh, other)]));
+        std::printf("dying hit: head %.1f, pelvis %.1f, feet %.1f units off the unhit body after 0.1 s\n", head,
+                    moved[bone(mesh, "Bip01 Pelvis")], moved[bone(mesh, "Bip01 L Foot")]);
+        const auto fast = dying_run(false, 4);
+        require(std::memcmp(fast.data(), calm.data(), bones * sizeof(Matrix)) == 0, "a dying body is the same at 60 and 240 updates per second");
+        // At most max_awake bodies are powered; the next one waits for its clip's end.
+        Run crowd(flat);
+        for (std::uint32_t i = 0; i != RagdollWorld::max_awake; ++i) {
+            RagdollSpawn many = request(200 + i, mesh, standing, translation({-900.0f + 150 * i, 0, 0}));
+            many.powered = true;
+            require(crowd.world->spawn(many), "powered crowd");
+        }
+        RagdollSpawn ninth = request(300, mesh, standing, translation({600, 400, 0}));
+        ninth.powered = true;
+        require(!crowd.world->can_power() && !crowd.world->spawn(ninth), "at most max_awake bodies are powered");
+        ninth.powered = false;
+        require(crowd.world->spawn(ninth), "a late body starts unpowered");
+        crowd.simulate(64);
+        require(crowd.world->stats().powered == RagdollWorld::max_awake && crowd.world->stats().awake <= RagdollWorld::max_awake + 1,
+                "powered bodies stay awake");
     }
     std::puts("ragdoll check passed");
     return 0;

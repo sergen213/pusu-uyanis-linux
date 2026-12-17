@@ -332,6 +332,12 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_cutscene_camera>")
     set_tests_properties(cutscene_camera PROPERTIES SKIP_RETURN_CODE 77)
+    # Imported-data ragdoll probe on steep ground (see docs/RAGDOLLS.md).
+    add_executable(check_ragdoll_steep checks/ragdoll_steep.cpp)
+    target_link_libraries(check_ragdoll_steep PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_ragdoll_steep PRIVATE -fno-access-control)
+    endif()
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)

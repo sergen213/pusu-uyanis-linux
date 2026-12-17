@@ -167,7 +167,8 @@ private:
         // Drawn corpse pose only. Never saved and never read by game logic:
         // the actor, its animated pose and its position stay as the original leaves them.
         struct Ragdoll {
-            enum class State : std::uint8_t { none, active, declined };
+            // waiting: no room for another dying body; it starts when the clip ends.
+            enum class State : std::uint8_t { none, active, declined, waiting };
             State state{};
             std::size_t part{};
             std::vector<Matrix> pose; // Bones of `part`, relative to `world`.
@@ -234,6 +235,12 @@ private:
     std::unique_ptr<RagdollWorld> ragdolls_;
     std::vector<RagdollProp> ragdoll_props_;
     std::vector<Matrix> ragdoll_previous_,ragdoll_reference_;
+    std::vector<BoneFrame> ragdoll_locals_;
+    std::vector<std::uint8_t> ragdoll_touched_;
+    // Rounds of this update that met no ragdoll: the one that kills an enemy is
+    // given to its body once it exists (see update_ragdolls).
+    struct RagdollShot { Vec3 origin, direction; float distance{}, impulse{}; std::uint32_t target{}; };
+    std::vector<RagdollShot> ragdoll_shots_;
     // Enhanced water: recent surface disturbances and this frame's standing bodies (renderer inputs only).
     WaterEvents water_events_;
     mutable std::array<WaterWader,64> water_waders_{};
@@ -409,7 +416,8 @@ private:
     void begin_ragdolls();
     void update_ragdolls();
     void restore_ragdolls();
-    bool start_ragdoll(Entity&,float interval);
+    bool start_ragdoll(Entity&,float interval,bool powered);
+    bool dying_target(std::uint32_t handle,double time_ms,std::span<Matrix> pose,Matrix& world,float& progress);
     void drop_ragdoll(std::uint32_t handle,bool decline);
     void collect_ragdoll_props();
     void rebuild_frame();

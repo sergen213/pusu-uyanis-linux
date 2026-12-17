@@ -54,6 +54,11 @@ struct RagdollViewProbe {
     static inline bool scan = false, shot = false, done = false, capture = false;
     static inline std::uint32_t frame = 0, every = 2, start_tick = 0, phase_tick = 0, rest_tick = 0;
     static inline std::uint32_t bot = 0, barrel = 0, fired = 0;
+    // RV_HIT=bone (or "none"): rounds from the player's gun at that bone while the enemy dies,
+    // RV_ROUNDS of them from RV_HIT_AT ms after the kill; RV_BLAST_AT: the barrel blows then.
+    static inline std::string hit_bone;
+    static inline bool hitting = false, calibrated = false, blasted = false;
+    static inline std::uint32_t hit_at = 500, rounds = 1, blast_at = 0, kill_tick = 0;
     static inline Vec3 site{}, camera{}, look{}, shooter{};
     static inline bool fixed_camera = false, has_shooter = false, look_given = false, follow = false;
     static inline Vec3 follow_offset{}, followed{};
@@ -211,6 +216,31 @@ struct RagdollViewProbe {
     }
     static Game::Entity* corpse(Game& g) { return bot ? &g.entities_[bot - 1] : nullptr; }
     // Drawn pelvis: the ragdoll's, or the frozen animated body without ragdolls.
+    // Drawn world position of a named bone of the staged enemy.
+    static bool bone_point(Game& g, const std::string& name, Vec3& out) {
+        const auto* e = corpse(g);
+        for (std::size_t p = 0; p != e->model.parts.size(); ++p) {
+            const auto& part = e->model.parts[p];
+            if (!part.mesh || part.pose.size() != part.mesh->bones.size()) continue;
+            const bool rag = e->ragdoll.state == State::active && e->ragdoll.part == p;
+            const auto at = [&](std::size_t b) {
+                return rag ? transform_point(multiply(e->ragdoll.world, e->ragdoll.pose[b]), {})
+                           : transform_point(multiply(g.actors_.frame(bot, 1), part.pose[b]), {});
+            };
+            for (std::size_t b = 0; b != part.mesh->bones.size(); ++b) {
+                if (part.mesh->bones[b].name != name) continue;
+                // The middle of the bone: halfway to its first child (a head bone starts at the neck).
+                out = at(b);
+                for (std::size_t c = 0; c != part.mesh->bones.size(); ++c)
+                    if (part.mesh->bones[c].parent == std::int32_t(b)) {
+                        out = (out + at(c)) * .5f;
+                        break;
+                    }
+                return true;
+            }
+        }
+        return false;
+    }
     static Vec3 body_point(Game& g) {
         const auto* e = corpse(g);
         if (e->ragdoll.state == State::active && e->ragdoll.pose.size() > 1)
@@ -259,6 +289,10 @@ struct RagdollViewProbe {
             player_health = player->health;
             scan = std::getenv("RV_SCAN") != nullptr;
             shot = std::getenv("RV_SHOT") != nullptr;
+            if (const char* n = std::getenv("RV_HIT")) { hit_bone = n; hitting = true; }
+            if (const char* n = std::getenv("RV_HIT_AT")) hit_at = std::uint32_t(std::atoi(n));
+            if (const char* n = std::getenv("RV_ROUNDS")) rounds = std::uint32_t(std::atoi(n));
+            if (const char* n = std::getenv("RV_BLAST_AT")) blast_at = std::uint32_t(std::atoi(n));
             if (const char* n = std::getenv("RV_EVERY")) every = std::max(1, std::atoi(n));
             bool ok;
             site = env3("RV_SITE", ok);
@@ -299,17 +333,53 @@ struct RagdollViewProbe {
             std::cerr << "RV staged " << bot << ' ' << g.entities_[bot - 1].name << " offset " << offset << " site " << site.x
                       << ',' << site.y << ',' << site.z << " camera " << camera.x << ',' << camera.y << ',' << camera.z << '\n';
             phase = placed; phase_tick = g.game_tick_;
+        } else if (phase == placed && hitting && !calibrated) {
+            // Stand the player on open ground in sight of the enemy and calibrate the mouse first.
+            if (!has_shooter) {
+                has_shooter = pick_shooter(g);
+                if (!has_shooter) throw std::runtime_error("No place to shoot from");
+                const float offset = player->position.z - ground(g, player->position, 0, 400);
+                g.actors_.set_position(g.player_, shooter + Vec3{0, 0, offset});
+                std::cerr << "RV shooter " << shooter.x << ',' << shooter.y << ',' << shooter.z << '\n';
+            }
+            if (since >= 400) calibrated = aim(g, input, body_point(g)) || aim_step > 60;
+            if (calibrated) phase_tick = g.game_tick_ - 400;
         } else if (phase == placed && since >= 400) {
+            // RV_REGION / RV_SEED pick the dying clip (hit region 9 is the frontal bank).
+            if (const char* n = std::getenv("RV_REGION")) g.actors_.find(bot)->hit_region = std::atoi(n);
+            if (const char* n = std::getenv("RV_SEED")) g.actors_.random_state_ = std::uint32_t(std::atoll(n));
             g.actors_.hurt(bot, 100000, g.player_);
+            std::cerr << "RV clip " << g.actors_.find(bot)->animation << '\n';
+            kill_tick = g.game_tick_;
             for (const auto other : others) g.actors_.hurt(other, 100000, g.player_);
             std::cerr << "RV killed " << bot << " and " << others.size() << " more at tick " << g.game_tick_ << '\n';
             phase = dying; phase_tick = g.game_tick_;
+        } else if (phase == dying && hitting && (g.game_tick_ - kill_tick < hit_at + 4000)) {
+            const std::uint32_t after = g.game_tick_ - kill_tick;
+            Vec3 target{};
+            if (hit_bone != "none" && bone_point(g, hit_bone, target)) {
+                // The round leaves the gun (combat_origin in game_actors.cpp: 49 units up, 20 ahead) towards the
+                // point the view meets the world. Aim the view at the world behind the bone on the
+                // gun's line through it, so the round passes through the bone.
+                const Vec3 gun = at(player->orientation) + Vec3{0, 0, player->fully_crouched ? 32.6735f : 49.084f} +
+                                 transform_vector(player->orientation, {0, 0, -1}) * 20.f;
+                const Vec3 line = normalized(target - gun);
+                const auto behind = g.collision_->trace(target, target + line * 5000.f, Bounds{}, 0x400);
+                const bool aimed = aim(g, input, behind.hit ? behind.end : target + line * 5000.f);
+                if (aimed && fired < rounds && after >= hit_at + fired * 250) {
+                    input.fire = true;
+                    ++fired;
+                    report(g, "round");
+                    std::cerr << "RV round " << fired << " at " << hit_bone << " " << after << " ms after the kill, tick " << g.game_tick_ << '\n';
+                }
+            }
+            if (blast_at && !blasted && after >= blast_at) { begin_blast(g); blasted = true; std::cerr << "RV blast tick " << g.game_tick_ << '\n'; }
         } else if (phase == dying) {
             const bool resting = corpses_down(g) && (!g.ragdolls_ || g.ragdolls_->stats().awake == 0);
             if (resting && !rest_tick) { rest_tick = g.game_tick_; std::cerr << "RV rest at tick " << g.game_tick_ << '\n'; }
             if ((rest_tick && g.game_tick_ - rest_tick >= rest_ms) || since >= 25000) {
                 if (shot && !has_shooter) has_shooter = pick_shooter(g);
-                phase = shot && has_shooter ? shooting : barrel ? blasting : finished;
+                phase = hitting ? finished : shot && has_shooter ? shooting : barrel ? blasting : finished;
                 phase_tick = g.game_tick_;
                 if (phase == shooting) {
                     std::cerr << "RV shooter " << shooter.x << ',' << shooter.y << ',' << shooter.z << '\n';
@@ -443,6 +513,25 @@ struct RagdollViewProbe {
         yaw_error = e;
         pitch_error = std::asin(std::clamp(v.z, -1.f, 1.f)) * 57.29578f - pitch;
     }
+    // Turns the player's view towards `target` through the real mouse path; true when it is on it.
+    static bool aim(Game& g, GameInput& input, Vec3 target) {
+        float ye, pe, yaw, pitch;
+        angles(g, target, ye, pe, yaw, pitch);
+        if (aim_step == 0) { yaw0 = yaw; pitch0 = pitch; }
+        if (aim_step < 10) { input.mouse_x = 20; input.mouse_y = 20; ++aim_step; return false; }
+        if (aim_step < 30) { ++aim_step; return false; }
+        if (aim_step == 30) {
+            float dy = yaw - yaw0; while (dy > 180) dy -= 360; while (dy < -180) dy += 360;
+            gain_x = dy / 200; gain_y = (pitch - pitch0) / 200;
+            std::cerr << "RV mouse gain " << gain_x << ' ' << gain_y << " deg/unit\n";
+            ++aim_step;
+        }
+        if (std::fabs(ye) < .4f && std::fabs(pe) < .4f) return true;
+        if (std::fabs(gain_x) > 1e-4f) input.mouse_x = std::clamp(ye / gain_x * .25f, -40.f, 40.f);
+        if (std::fabs(gain_y) > 1e-4f) input.mouse_y = std::clamp(pe / gain_y * .25f, -40.f, 40.f);
+        ++aim_step;
+        return false;
+    }
     static void aim_and_fire(Game& g, GameInput& input, std::uint32_t since) {
         const Vec3 target = body_point(g);
         float ye, pe, yaw, pitch;
@@ -535,7 +624,15 @@ struct RagdollViewProbe {
             else if (phase == dying && !rest_tick) followed = followed + (body - followed) * .2f;
             set_camera(scene.camera, followed + follow_offset, followed);
         } else set_camera(scene.camera, camera, look);
-        if (frame % every == 0 || phase == placed) {
+        // RV_WINDOW=from,to: every frame from `from` to `to` ms after the kill, otherwise every RV_EVERY-th.
+        static int window_from = -1, window_to = -1;
+        if (window_from < 0) {
+            window_from = 0;
+            if (const char* w = std::getenv("RV_WINDOW")) std::sscanf(w, "%d,%d", &window_from, &window_to);
+        }
+        const int after = kill_tick ? int(g.game_tick_ - kill_tick) : -1;
+        const bool dense = window_to > 0 && after >= window_from && after <= window_to;
+        if (frame % every == 0 || (phase == placed && !hitting) || dense) {
             capture = captured = true;
             report(g, phase == placed ? "placed" : phase == dying ? (rest_tick ? "rest" : "dying") :
                       phase == shooting ? "shooting" : phase == blasting ? "blast" : "end");
@@ -570,7 +667,8 @@ def build(build_dir, scratch):
     compile_args, = [row for row in rows if "-c" in row and str(main) in row]
     obj = compile_args[compile_args.index("-o") + 1]
     probe_obj = scratch / "probe.o"
-    subprocess.run(compile_args[:compile_args.index("-MD")] + ["-c", driver, "-o", probe_obj], cwd=build_dir, check=True)
+    subprocess.run(compile_args[:compile_args.index("-MD")] + ["-fno-access-control", "-c", driver, "-o", probe_obj],
+                   cwd=build_dir, check=True)
     link, = [row for row in rows if obj in row and "bin/pusu-game" in row]
     if link[:2] != [":", "&&"] or link[-2:] != ["&&", ":"]:
         raise RuntimeError("Unsupported Ninja link command")
@@ -590,7 +688,8 @@ def run(binary, data, out, chapter, preset, width, height, env_extra):
     settings = out / "settings.ini"
     settings.write_text(PRESETS[preset] + f"width={width}\nheight={height}\nvsync=0\nfullscreen=0\n")
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
-               XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", PUSU_RAGDOLL_LOG="1", **env_extra)
+               XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", **env_extra)
+    env.setdefault("PUSU_RAGDOLL_LOG", "1")
     if "RV_TIMING" in env_extra and "vulkan" in PRESETS[preset]:
         env["PUSU_GPU_CSV"] = str(out / "gpu.csv")  # Per-frame CPU and GPU stage times.
     log = out / "game.log"
@@ -653,6 +752,13 @@ if __name__ == "__main__":
     parser.add_argument("--profile", help="scan: x0,y0,x1,y1,z ground heights along a line")
     parser.add_argument("--yaw", help="turn the enemy by this many degrees before it dies (script rotation)")
     parser.add_argument("--every", type=int, default=2, help="capture every Nth 1/30 s frame")
+    parser.add_argument("--region", type=int, help="hit region before the kill (9: the frontal dying clips)")
+    parser.add_argument("--hit", help="bone the player's gun aims at while the enemy dies ('none': same staging, no rounds)")
+    parser.add_argument("--hit-at", type=int, default=500, help="ms after the kill of the first round")
+    parser.add_argument("--rounds", type=int, default=1)
+    parser.add_argument("--blast-at", type=int, help="ms after the kill when --barrel blows up")
+    parser.add_argument("--window", help="from,to: capture every frame this many ms after the kill")
+    parser.add_argument("--seed", type=int, help="random state before the kill (picks the dying clip)")
     parser.add_argument("--size", default="1280x720")
     parser.add_argument("--build-only", action="store_true", help="compile the probe into OUTPUT/probe and stop")
     parser.add_argument("--binary", type=Path, help="reuse a probe compiled with --build-only")
@@ -667,6 +773,12 @@ if __name__ == "__main__":
     if args.shooter or args.shot: extra["RV_SHOT"] = "1"
     if args.barrel: extra["RV_BARREL"] = str(args.barrel)
     if args.extra: extra["RV_EXTRA"] = args.extra
+    if args.region is not None: extra["RV_REGION"] = str(args.region)
+    if args.window: extra["RV_WINDOW"] = args.window
+    if args.hit:
+        extra.update(RV_HIT=args.hit, RV_HIT_AT=str(args.hit_at), RV_ROUNDS=str(args.rounds))
+        if args.blast_at is not None: extra["RV_BLAST_AT"] = str(args.blast_at)
+    if args.seed is not None: extra["RV_SEED"] = str(args.seed)
     if args.timing: extra.update(RV_TIMING="1", RV_REALTIME="1")
     extra["RV_REST_MS"] = str(args.rest_ms)
     if args.binary:
