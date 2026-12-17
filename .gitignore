@@ -59,6 +59,7 @@
 !/checks/lighting_lab.py
 !/checks/lighting_reference.py
 !/checks/lighting_replay.py
+!/checks/rt_visible.py
 !/checks/vulkan_compare.py
 !/checks/vulkan_cache.py
 !/checks/render_matrix.py

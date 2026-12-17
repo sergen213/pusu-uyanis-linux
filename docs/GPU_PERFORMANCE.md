@@ -2,6 +2,20 @@
 
 For 3840×2160 output on an RX 7900 XTX (RADV NAVI31, driver 109064194), start with `lighting_preset=balanced` and `rt_max_height=0`. It kept more detail than Performance at a similar frame rate on the chapter 2 street. Performance offers more GPU headroom. Quality adds a second bounce and ran above 30 FPS here with the virtual sun off. None of these scaled presets shades at native 4K.
 
+## Cost of object shadows, recovered lamps and effect lights
+
+Same machine class as below (Ryzen 5950X, RX 7900 XTX, RADV), 3840×2160 output, the fixed chapter 2 walk of `checks/lighting_replay.py --bench`, eight warm-up and 32 measured frames, no VSync, FSR, frame generation, validation or readback. "Before" is the previous commit built the same way; each value is the median of three runs (two for the Performance and Quality baselines).
+
+|Preset and internal size|FPS before → after|Frame ms after|Guide ms|World ms before → after|
+|---|---|---|---|---|
+|Performance, 1920×1080|128.0 → 126.3|7.92|1.97|about 1.9 → 2.52|
+|Balanced, 2573×1447|127.6 → 117.7|8.49|3.42|2.68 → 3.93|
+|Quality, 3187×1793|36.7 → 33.3|30.06|18.16|not recorded → 10.78|
+
+Balanced is the tier the launcher's Ray-Traced preset selects; it lost 7.8% here. The added time is in the world pass: one ray per recovered lamp and one toward the grid's light for every lit pixel, more only at shadow edges. Those rays use an acceleration structure that holds characters and props without the level, which cut the world pass from 8.2 to 3.9 ms against tracing the full scene with an instance mask. Rays toward a lamp stop short of its fixture; before that every lamp was shadowed by its own housing and the pass cost 5.0 ms.
+
+Bounce light is now accumulated over frames in the guide pass again. Its time is unchanged (3.41 → 3.42 ms on Balanced).
+
 ## GPU time in 0.1.12
 
 Compared with 0.1.11 on a Ryzen 9 9950X3D and RX 7900 XTX at 3840×2160 output. Each value is the median of three interleaved chapter 2 walks per build, eight warmup and 32 measured frames per walk. VSync, frame generation, FSR, validation and screenshots were off. These are short comparisons, not sustained gameplay figures.

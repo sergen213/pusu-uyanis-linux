@@ -88,14 +88,13 @@ DRIVER = r"""
                       << "\nLighting camera " << std::hexfloat << pos.x << ' ' << pos.y << ' ' << pos.z << std::defaultfloat << '\n';
             if (bench) break;
 
-            unsigned skies{}, emitter_quads{};
-            for (const auto& surface : scene.level->surfaces) {
-                const auto& m = materials.resolve(scene.level->shaders.at(surface.shader).name, false);
-                if (m.sky != pusu::MaterialSky::none) ++skies;
-                else if (m.surface_light > 0 && surface.lightmap >= 0 && surface.vertex_count == 4 &&
-                         surface.index_count == 6 && !m.passes.empty() && m.deforms.empty()) ++emitter_quads;
-            }
-            std::cerr << "Lighting sky_surfaces " << skies << "\nLighting emitter_candidates " << emitter_quads << '\n';
+            unsigned skies{};
+            for (const auto& surface : scene.level->surfaces)
+                if (materials.resolve(scene.level->shaders.at(surface.shader).name, false).sky != pusu::MaterialSky::none) ++skies;
+            // What the renderer recovered from the bake: lamps in range of the camera plus the sun.
+            const auto recovered = vk->level_lighting();
+            std::cerr << "Lighting sky_surfaces " << skies << "\nLighting emitter_candidates "
+                      << recovered.listed_lamps + (recovered.sun ? 1u : 0u) << "\nLighting sun " << recovered.sun << '\n';
             // No simulation, camera, input, exposure or UI updates inside this block.
             auto capture = [&](const std::string& name, auto change) {
                 auto cfg = settings;

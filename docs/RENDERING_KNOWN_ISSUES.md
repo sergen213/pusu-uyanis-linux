@@ -12,6 +12,16 @@ The chapter 2 street replay tests native physical lighting at a camera stop. It 
 
 - Synchronous readback changes GPU overlap and cannot certify display presentation. External Vulkan captures have sometimes been black. A black compositor image alone is not evidence of missing geometry. Conversely, a correct readback cannot rule out a presentation problem.
 
+## Object shadows, lamps and bounce: known limits
+
+- Shadow edges use a fixed per-pixel pattern. It is fine-grained at 4K but visible as a stipple at 720p. It does not crawl on a still image; under camera motion the pattern stays with the screen.
+- Bounce light and occlusion are blended over up to 24 frames. After a door opens or a flash ends they settle over a fraction of a second, and a little grain remains on dark walls next to bright ones.
+- A lamp is recovered only where the light grid points at a lamp-like object or surface. A baked light with no visible fixture is handled through the grid's single direction, so it gives one soft shadow instead of one per lamp.
+- Up to 40 lamps and six effect lights are listed per frame, nearest the camera first. Each pixel traces its strongest two to four.
+- Levels without a flat ambient floor get no added bounce on walls; their lightmaps already hold soft light.
+- Effect-light brightness is a calibrated guess from sprite size, colour and opacity, not authored data.
+- The level's own sun shadows stay baked and soft.
+
 ## Physical lighting: where to look
 
 1. **Grain on a moving shadow or reflection.** Compare `rt_debug=7` (direct), `10` (visibility) and `9` (specular) along the same path. Direct and specular samples are not temporally filtered by the lighting guide. Fixed patterns can repeat exactly at rest yet alias in motion. White visibility also means no contributing source; inspect [direct lighting](RAY_TRACED_SHADOWS.md) alongside it.

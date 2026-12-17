@@ -2,44 +2,39 @@
 
 Vulkan ray tracing with `rt_quality` above zero uses a physical material shader on eligible base passes. Rasterization still supplies the first visible surface. The shader evaluates direct lighting there and at secondary ray hits, using the same scene geometry and alpha coverage to test visibility. `ray_shadows` controls those visibility queries. The renderer keeps baked lighting as a source of scene information: a final indirect hit can include the authored shading. This is not a reconstruction of the original offline lights. OpenGL and legacy RT do not read the local light file.
 
-## Design: making ray tracing visible over the baked lighting
+## What ray tracing adds over the baked lighting
 
-Status: decided in December 2026 after reading the retail data and the original executable; the implementation follows this section. Until it lands, the rest of this page describes the current behaviour.
+Pick **3 Ray-Traced** in the launcher and press Play. That preset selects the physical pipeline at the Balanced tier; **Lighting quality** offers Performance, Balanced, Quality and Ultra. OpenGL, the Original preset and `rt_quality=0` render as before.
 
-### Why ray tracing was invisible
+### What the retail data holds
 
-- The launcher's "Ray-Traced" preset and the in-game menu never set `rt_quality`, so players only ever got the legacy path (traced cube replacement and a faint contact patch). The physical pipeline was reachable only by editing the settings file.
-- The physical pipeline keeps the full bake and adds almost nothing on top: no dynamic object casts a shadow, traced bounce replaces a fixed 22% of the bake and is clamped, direct light exists only for an opt-in sun and for panel emitters that most levels do not have (chapter 2 has none).
-
-### What the retail data really holds
-
-- **No lights and no entities.** A `.pl` level has geometry, 128×128 lightmaps, a light grid, visibility and triggers. The light entities of the map compiler were not shipped.
-- **No dynamic lights and no shadows in the original.** The executable's only lighting strings are `lightmap`, `$lightmap`, `lightgrid`, `lightingdiffuse` and `identitylighting`. Muzzle flashes and explosions are sprites (`sys_gun_light` uses the `particle_light_01` shader).
-- **The light grid is the best light record.** Every cell (16 or 32 units) stores ambient colour, directed colour and a direction. The two direction bytes are the map compiler's convention: byte 6 is the angle from straight up, byte 7 the compass angle. The original game (`0x4073d0`, `0x408030`–`0x4080b8`) reads byte 6 as elevation instead, so it lights characters from the wrong height. The Original renderer keeps that. Ray tracing uses the true direction `(sin b6 · cos b7, sin b6 · sin b7, cos b6)`.
-- **An authored sun exists in five levels.** `shd_sky_02_light` (`q3map_sun .15 .15 .1 80 0 60`) is used by `surlar_1`–`4`, `shd_sky_02_last_demo` (elevation 85) by `bitis_demosu_helikopter`. The grid confirms it: thousands of cells hold exactly that direction (bytes 21, 0) with directed colour 51, 51, 34 and ambient at 0.118 of directed. That ratio is the single-light minimum; a larger ratio means light arrives from a wider range of directions.
-- **The bake has direct light and a flat ambient floor, no bounce.** In `surlar_1`, `surlar_2`, `surlar_4` and `laboratuar` about a third of all lightmap texels hold one exact grey (10, 5, 5 and 1 of 255 before the ×4 gain). Shadowed areas are that constant, with no colour from nearby lit surfaces.
-- **Emitters.** `q3map_surfacelight` shaders (lamp panels, the lit window, the sky) were light sources for the bake, so their light is already in the lightmaps. Window glass is authored with an environment cube pass (`$cubemap … chrome_env2`), so the original already shows a reflection there; ray tracing swaps the cube for a traced one.
+- **No lights and no entities.** A `.pl` level has geometry, 128×128 lightmaps, a light grid, visibility and triggers. The original has no dynamic lights and no shadows: its only lighting strings are `lightmap`, `$lightmap`, `lightgrid`, `lightingdiffuse` and `identitylighting`.
+- **The light grid is the light record.** Every cell (16 or 32 units) stores ambient colour, directed colour and a direction. The direction bytes follow the map compiler: byte 6 is the angle from straight up, byte 7 the compass angle, and cell (0,0,0) sits at `ceil(minimum / spacing) × spacing`. The original game reads byte 6 as an elevation (`0x408030`–`0x4080b8`) and uses a shifted origin, so it lights characters from the wrong direction. The Original renderer keeps that. Ray tracing uses the compiler's reading, under which lamp objects line up with the stored directions (in `surlar_4` 89% of the directed light around a lamp points at it, against 13% with the game's origin).
+- **An authored sun exists in five levels** (`surlar_1`–`4`, `bitis_demosu_helikopter`). It shows as thousands of grid cells with one identical direction and the single-light ambient ratio of 0.118.
+- **Lamps are objects.** Fixtures such as `obj_covered_light_03` are placed by the level's object list. Where a baked light stands, the surrounding grid cells point at it; that test also gives its brightness (directed light × squared distance) and colour. Decorative or switched-off fixtures and the fire barrels fail it.
+- **Some levels have a flat ambient floor and no bounce.** In `surlar_1`, `surlar_2`, `surlar_4` and `laboratuar` about a third of all lightmap texels hold one exact grey. The other levels vary everywhere, which is what a bake with soft light of its own looks like.
 
 ### How each effect is combined with the bake
 
-All of this applies only to the Vulkan physical path (`rt_quality` 1–5). OpenGL, the Original preset and `rt_quality=0` are unchanged.
+1. **Shadows from characters and objects** (`ray_caster_shadows`). Lightmaps hold the shadows of the level only; props and characters are not in them. For a lit pixel the shader works out which lights put the light there: the recovered lamps in range, and for the remainder the grid's own direction (the sun where one exists). It traces toward each against characters and props only, held in their own small acceleration structure, and removes just that light's share: `lightmap' = floor + (lightmap − floor) × surviving share`. A shadow is therefore as dark as the level's own baked shadow beside it and never black. A lamp behind a wall is checked against the level first and takes nothing away. Edges soften with the lamp's size and with how wide the grid says the light is: sharp under the sun, soft under open sky.
+2. **Characters and props** are lit per pixel from the same sources: grid ambient, recovered lamps with rays against everything, and the grid's direction for what the lamps do not explain. Lamps never add more than the grid recorded at that point.
+3. **Lamps** (`ray_area_lights`). Up to 40 of the level's recovered lamps nearest the camera are listed each frame. Besides shadows they leave a highlight on glossy floors. They add no diffuse light to the level: that is already in the bake.
+4. **Effect lights** (`ray_dynamic_lights`). Muzzle flashes, explosions, sparks and fire are authored as glow sprites (`particle_light_01`, `particle_fire_01`, …). While such a sprite is alive it is also a point light, shadowed by everything. This light is new, so it is simply added.
+5. **Bounce light** (`ray_gi`, strength `lighting_bounce`). In a level with a flat floor the floor was the stand-in for bounce, so the two are never added: `light = (lightmap − floor) + max(floor, bounce) × occlusion`. In a level without one, bounce shows only where it exceeds everything the bake put there. A gathered ray that lands on a lamp face returns nothing, because that is the lamp's direct light, and sky is not gathered because sky light is baked as direct light. The estimate is accumulated over frames.
+6. **Ambient occlusion** (`ray_ao`) darkens only the ambient share: the floor or the bounce that replaced it, or a fixed 30% of the lightmap in levels without a floor. It never deepens a traced shadow.
+7. **Reflections** (`ray_reflections`). Window glass keeps the traced replacement of its authored cube pass on this path too. Roughness and Fresnel come from the [material table](MATERIAL_SYSTEM.md).
 
-1. **Shadows from characters and objects.** Lightmaps hold the shadows of the level only. For a lit pixel the shader reads the grid at that point, takes the true light direction and traces toward it against moving and placed objects only (characters, props, doors; not the level). The level already shadows itself in the bake, and a ray toward an unknown indoor lamp would always end in the ceiling. A hit removes only what that light contributed: `lightmap' = floor + (lightmap − floor) × (1 − blocked × directed share)`, where `floor` is the level's flat ambient value and the directed share is `directed × N·L / (ambient above the floor + directed × N·L)` from the grid. A character's shadow is therefore exactly as dark as the building's baked shadow beside it and never black. The shadow cone widens with the grid's ambient-to-directed ratio: sharp under the sun or a single lamp, soft under open sky. In the five sun levels the authored sun direction is used directly where the grid agrees with it.
-2. **Characters and props themselves.** They are lit per pixel from the same grid values, `ambient + directed × N·L × visibility`, with the true direction and the same object rays, so they shade consistently with the shadow they cast and shadow themselves and each other.
-3. **Bounce light.** The bake has none, so traced bounce is new light, not a second copy. One gathered ray per pixel reads what the hit surface looks like (texture × lightmap, plus unbaked glow) and the result is filtered over neighbours and frames. The flat floor was the artists' stand-in for bounce, so the two are never added: `light = (lightmap − floor) + max(floor × ambient occlusion, bounce × lighting_bounce)`. Shade next to a sunlit wall picks up that wall's colour; a sealed dark room keeps the authored floor. Sky is not gathered for lightmapped surfaces because sky light is already baked as direct light.
-4. **Glow.** Surfaces that the bake used as lights (`q3map_surfacelight`) add nothing at a gathered hit beyond their visible brightness. Bright unbaked surfaces (screens, fire, lit signs) do, which is how they start to light their surroundings.
-5. **New lights.** Muzzle flashes, explosions and fire become short-lived point lights taken from the authored light sprites. They are not in the bake, so they are simply added, with traced shadows from everything.
-6. **Reflections.** Unchanged in principle. Glass must keep the traced replacement of its authored cube pass on the physical path as it has on the legacy path. Rays that leave the level should see the level's own sky instead of a grey gradient.
+Not done on purpose: replacing the level's baked sun shadows with traced ones. There is no sun-free lightmap to add a sharp shadow to, and a traced edge beside a blurred baked edge would show both.
 
-Not done on purpose: replacing the baked sun shadows of the level with traced ones. There is no sun-free lightmap to add a sharp shadow to, and a traced edge beside a blurred baked edge would show both. Static lamps are not rebuilt as real-time lights either; their positions were not shipped and their light is already in the bake and the grid.
+### Checking it
 
-### Reaching it
+`checks/rt_visible.py` walks from a chapter start, optionally fires, freezes the scene and renders it once per switch, so each effect's contribution is the difference between two images of one pose. It also prints what was recovered (lamps, sun, floor). Run it on a private display:
 
-The launcher's "Ray-Traced" preset and the in-game ray tracing switch select the physical pipeline (`lighting_preset=balanced`) instead of the legacy path. New switches, all on in that preset: `ray_caster_shadows`, `ray_dynamic_lights`, and `lighting_bounce` (0–2, default 1) for the strength of bounce light.
-
-### How it will be checked
-
-Same-pose captures of chapter 2 (sun level), an interior level and a firefight, with each switch on and off; a debug view of the grid direction and directed share; traced sun visibility compared with lightmap brightness to confirm the direction convention on a whole level; frame times at 3840×2160 with `tools/lighting_stats.py`.
+```sh
+python3 checks/rt_visible.py --build build --data .work/native-import --out NEW_DIR --chapter 2 --pitch 160
+python3 checks/rt_visible.py --build build --data .work/native-import --out NEW_DIR --chapter 2 --fire --walk 30
+python3 checks/rt_visible.py --build build --data .work/native-import --out NEW_DIR --chapter 9 --walk 30 --validate
+```
 
 ## Trying it
 
@@ -54,7 +49,7 @@ Launch with `PUSU_LIGHTING_KEYS=1` on a physical profile for temporary overrides
 ## Sources and calibration
 
 - The virtual directional light is separate from local lamps. On axis its incident irradiance is `π × virtual_light_strength × light_color` in linear scene units. Increasing the angular diameter spreads the shadow boundary, not the total axial irradiance.
-- `ray_area_lights` enables the local light list. The renderer first extracts visible, static, prelit four-vertex emitters from level data. Invisible light compiler volumes and sky shaders do not become local lamps. Retail panel color comes from the material and its radiance scale is `min(surface_light / 50, 1)`. This is an authored scale, not a measurement in nits.
+- `ray_area_lights` enables the lamps recovered from the level (above) and the optional light file below. Only the legacy path (`rt_quality=0`) still extracts lit four-vertex panels and adds their light; on the physical path that would light a room twice.
 - A local point or spot contributes irradiance `I × cos(receiver angle) / distance²` before visibility and spot attenuation. For an ideal white Lambertian receiver on axis, intensity `π × S × r²` gives diffuse radiance `S` at range `r`. A rectangular lamp emits radiance `L` on its front side. Its far-field on-axis intensity approaches `L × area`; nearby surfaces see the angle subtended by the panel. Panel dimensions therefore affect both energy and shadow softness.
 
 Positions and distances use the original level coordinates, not meters. The data provides no absolute exposure or calibrated world scale. If a project measures `u` world units per meter and chooses `e` lux per scene irradiance unit, enter `candela × u² / e` for point or on-axis spot intensity, and `cd/m² / e` for panel radiance. Use the same calibration for the whole scene. Compare at fixed exposure, not by matching the brightness of tone-mapped pixels.
@@ -82,4 +77,4 @@ For example, in a **test scene** with a `hall` trigger, this spot points downwar
 trigger:hall spot 0 0 100 3000 31415.93 0 0 -1 20 35 pulse 1 0.25
 ```
 
-Malformed rows are skipped with file and line diagnostics. Selectors are resolved on level changes. Eight local slots are available in total: extracted panels take priority, then matching file rows in order. Excess rows are ignored. The list is not sorted by camera distance, so moving the camera cannot swap emitters in or out.
+Malformed rows are skipped with file and line diagnostics. Selectors are resolved on level changes. Eight slots are available for file lights; excess rows are ignored. Recovered lamps and effect lights have their own list. The list is not sorted by camera distance, so moving the camera cannot swap emitters in or out.
