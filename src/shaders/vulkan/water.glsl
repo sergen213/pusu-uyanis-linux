@@ -66,8 +66,8 @@ vec3 waterLayerB(vec2 p,float t) {
 }
 // The interactive field at world p: xy the height gradient, z the height, w its Laplacian (negative on crests).
 // Faded over the window's outer 4 %, where its absorbing sponge lives.
-vec4 waterField(vec2 p,float surface_z) {
-    if(water.ripple_info.y<0.5||abs(surface_z-water.ripple.w)>water.ripple_info.z)return vec4(0.0);
+vec4 waterField(vec2 p,float surface_z,float weight) {
+    if(weight<=0.0||water.ripple_info.y<0.5||abs(surface_z-water.ripple.w)>water.ripple_info.z)return vec4(0.0);
     float inv=1.0/(water.ripple.z*water.ripple_info.x);
     vec2 uv=(p-water.ripple.xy)*inv;
     vec2 in2=min(uv,1.0-uv);
@@ -77,7 +77,7 @@ vec4 waterField(vec2 p,float surface_z) {
     vec4 c=textureLod(water_ripples,uv,0.0);
     float sx0=textureLod(water_ripples,uv-vec2(du,0.0),0.0).g,sx1=textureLod(water_ripples,uv+vec2(du,0.0),0.0).g;
     float sy0=textureLod(water_ripples,uv-vec2(0.0,du),0.0).b,sy1=textureLod(water_ripples,uv+vec2(0.0,du),0.0).b;
-    return fade*vec4(c.gb,c.r,(sx1-sx0+sy1-sy0)/(2.0*d));
+    return fade*weight*vec4(c.gb,c.r,(sx1-sx0+sy1-sy0)/(2.0*d));
 }
 float waterFieldFoam(vec2 p,float surface_z) {
     if(water.ripple_info.y<0.5||abs(surface_z-water.ripple.w)>water.ripple_info.z)return 0.0;
@@ -102,8 +102,7 @@ bool waterBehind(vec4 clip,out vec2 uv,out bool inside) { // the point lies behi
 // The march for refraction and reflection: quadratic steps out to max_t, then a binary refinement between the last
 // two. Fails when the ray leaves the screen, reaches max_t, or the refined crossing lies more than `thick` behind
 // the surface found there (a foreground object in front of the ray, not the surface it reaches).
-bool waterTrace(vec3 p,vec3 d,float max_t,float thick,out vec2 hit_uv,out float hit_t) {
-    const int steps=10;
+bool waterTrace(vec3 p,vec3 d,float max_t,float thick,int steps,out vec2 hit_uv,out float hit_t) {
     float prev=0.0;
     bool inside;
     vec2 uv;
@@ -115,7 +114,7 @@ bool waterTrace(vec3 p,vec3 d,float max_t,float thick,out vec2 hit_uv,out float 
         if(!inside)return false;
         if(behind) {
             float lo=prev,hi=t;
-            for(int b=0;b<4;++b) {
+            for(int b=0;b<3;++b) {
                 float mid=0.5*(lo+hi);
                 if(waterBehind(start+along*mid,uv,inside))hi=mid;else lo=mid;
             }
@@ -265,7 +264,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         slope+=nfade*body.shape.x*(k1*cos(dot(k1,p.xy)-0.67*t)*0.6+k2*cos(dot(k2,p.xy)-0.84*t+1.7)*0.4);
     }
     float field_fade=1.0-smoothstep(1.5,6.0,footprint/max(water.ripple.z,1.0));
-    vec4 wave=waterField(p.xy,body.shape.y)*field_fade;
+    vec4 wave=waterField(p.xy,body.shape.y,field_fade); // far pixels, whose cells are subpixel, skip the taps
     slope+=wave.xy;
     vec3 up=normalize(s.normal);
     if(dot(up,view)<0.0)up=-up;
@@ -292,10 +291,17 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     // Refraction: marched where the water is deep enough to matter, else the normal offset scaled by how far the
     // bed lies behind the surface. A sample that lands in front of the surface or above it is not under the water.
     vec3 rd=refract(-view,n,1.0/kWaterIor);
+    int steps=footprint>0.02*kWaterM?4:6; // march steps: far water covers few pixels per metre
+    // Water too deep and dark to show its bed (the open sea, a deep cave lake): no march, no rays, no caustics.
+    vec3 murk=exp(-sigma*min(2.0*depth,1e5));
+    float clarity=max(max(murk.r,murk.g),murk.b);
+    bool murky=open||clarity<0.004;
+    // A bed that barely shows through needs no exact refraction: the offset guess below stands in for the march.
+    bool march=!murky&&clarity>0.05&&depth>0.25*kWaterM;
     vec2 ruv=uv,huv;
     float path=0.0,ht;
     bool traced=false;
-    if(!open&&depth>0.25*kWaterM&&waterTrace(p,rd,30.0*kWaterM,1.5*kWaterM,huv,ht)&&
+    if(march&&waterTrace(p,rd,30.0*kWaterM,1.5*kWaterM,steps,huv,ht)&&
        dot(waterWorld(huv,textureLod(water_depth,huv,0.0).r)-p,up)<0.4) {
         traced=true;ruv=huv;path=ht;
     }
@@ -303,7 +309,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     bool ray_refracted=false;
 #ifdef PUSU_RAY_QUERY
     // With ray queries the march's failures are traced through the world instead of guessed from the screen.
-    if(!traced&&!open&&depth>0.25*kWaterM&&frame.flags.z!=0u&&waterRayRefraction(p,rd,30.0*kWaterM,footprint,dist,traced_colour,ht)) {
+    if(!traced&&march&&frame.flags.z!=0u&&waterRayRefraction(p,rd,30.0*kWaterM,footprint,dist,traced_colour,ht)) {
         traced=ray_refracted=true;path=ht;
     }
 #endif
@@ -320,7 +326,8 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     vec3 seen=waterLinear(textureLod(water_scene,ruv,0.0).rgb);
     if(ray_refracted){rbed=p+rd*path;rsd=dist+path;seen=traced_colour;}
     float down=rsd>=kWaterOpen?1e5:max(dot(p-rbed,up),0.0);
-    if(rsd<kWaterOpen&&directed>0.0&&direction.z>0.05) {
+    // The open sea is deep and dark: its caustic tile is not even kept up to date (renderer_vulkan_water.cpp).
+    if(!murky&&kind!=3&&rsd<kWaterOpen&&directed>0.0&&direction.z>0.05) {
         float bed_view=max(rsd,1.0);
         float pixel=bed_view*length(water.ray_y.xyz)*2.0*water.screen.w;
         vec3 gain=waterCaustics(rbed,p.z,direction,pixel,bed_view);
@@ -329,13 +336,13 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         if(field_depth>0.0) {
             vec3 under=refract(-direction,vec3(0.0,0.0,1.0),1.0/kWaterIor);
             vec2 q=rbed.xy-under.xy*(field_depth/max(-under.z,0.2));
-            float j=1.0+field_depth*(1.0-1.0/kWaterIor)*waterField(q,body.shape.y).w;
-            gain*=mix(1.0,1.0/max(abs(j),0.25),field_fade*(1.0-smoothstep(10.0*kWaterM,35.0*kWaterM,field_depth)));
+            float j=1.0+field_depth*(1.0-1.0/kWaterIor)*waterField(q,body.shape.y,field_fade).w;
+            gain*=mix(1.0,1.0/max(abs(j),0.25),1.0-smoothstep(10.0*kWaterM,35.0*kWaterM,field_depth));
         }
         seen*=mix(vec3(1.0),gain,0.6*directed*water.clock.y);
     }
     vec3 transmittance=exp(-sigma*min(path,1e5));
-    vec3 refracted=seen*transmittance*exp(-sigma*min(down,1e5))+deep*(1.0-transmittance);
+    vec3 refracted=murky?deep:seen*transmittance*exp(-sigma*min(down,1e5))+deep*(1.0-transmittance);
 
     // Reflection: the level's cube capture where nothing nearer is found; ray queries where the device traces,
     // else the screen march, faded at the screen border so its end leaves no seam.
@@ -359,7 +366,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     } else
 #endif
     // Looking steeply down, water mirrors a fiftieth of the light: the capture stands in and the march is saved.
-    if(fresnel>0.03&&waterTrace(p+up*0.5,rs,40.0*kWaterM,2.0*kWaterM,huv,ht)) {
+    if(fresnel>0.03&&waterTrace(p+up*0.5,rs,40.0*kWaterM,2.0*kWaterM,steps,huv,ht)) {
         confidence=waterEdgeFade(huv,0.08)*(1.0-smoothstep(0.6,1.0,ht/(40.0*kWaterM)))*smoothstep(0.03,0.05,fresnel);
         reflected=mix(reflected,waterLinear(textureLod(water_scene,huv,0.0).rgb),confidence);
     }
@@ -386,7 +393,9 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         if(elevation<=0.0)continue;
         float spread=clamp(0.12+0.5*sqrt(lamp.center_area.w)/ld,0.12,0.6);
         float solid=lamp.center_area.w*facing/(kWaterPi*ld*ld+lamp.center_area.w*facing);
-        glint+=pusu_decode(lamp.color.rgb)*(elevation*lamp.color.a*solid*waterSpecular(n,view,l/ld,spread));
+        float strength=elevation*lamp.color.a*solid;
+        if(strength<2.0e-4)continue; // a far or dim lamp: below what the highlight can show
+        glint+=pusu_decode(lamp.color.rgb)*(strength*waterSpecular(n,view,l/ld,spread));
     }
     c+=min(glint,vec3(3.0))*shore;
     // Wave-field crests catch light and troughs darken: fronts read as lines, sloshing stays a tilt.

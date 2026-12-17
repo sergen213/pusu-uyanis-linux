@@ -169,6 +169,7 @@ struct VulkanRenderer::State::Water {
     bool expected{};
     float highest_surface{}; // the highest visible water this frame; the camera is above it when above_ready
     bool above_ready{};
+    bool caustics_wanted{}; // a visible body other than the open sea: the sea is too deep for bed caustics
     water_field::Stepper stepper;std::optional<water_field::Frame> step;
     double caustics_time{-1.0e9};
     int slot(std::uint32_t material) const noexcept { return material<material_slot.size()?material_slot[material]:-1; }
@@ -402,8 +403,10 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
     }
     if(!w.bodies)return;
     w.highest_surface=-std::numeric_limits<float>::infinity();
+    w.caustics_wanted=false;
     for(const auto& i:prepared_instances)if(i.world&&i.visible&&w.slot(i.material)>=0) {
         w.expected=true;w.highest_surface=std::max(w.highest_surface,geometry[i.geometry].bounds.maximum.z);
+        w.caustics_wanted|=w.kinds[w.slot(i.material)]!=WaterKind::sea;
     }
     // A view without water costs nothing: no split, no copy, no field step.
     if(!w.expected){w.stepper.skip(scene.water_events);return;}
@@ -528,7 +531,7 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
                           levels==1?colors:transfer,levels==1?VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT:VK_ACCESS_TRANSFER_WRITE_BIT,fragment,VK_ACCESS_SHADER_READ_BIT);
             image.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         };
-        if(std::abs(seconds-w.caustics_time)>=1.0/60||w.caustics.layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+        if((w.caustics_wanted&&std::abs(seconds-w.caustics_time)>=1.0/60)||w.caustics.layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
             // The caustic tile: forward-mapped light, then its mips. The pattern drifts slowly, so sixty updates a
             // second of scene time are enough at any frame rate; a paused scene keeps its tile.
             w.caustics_time=seconds;
