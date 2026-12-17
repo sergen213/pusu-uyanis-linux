@@ -28,6 +28,7 @@ STATE = r"""
 static int water_seq_frames = -1;
 static int water_seq_walk = 0, water_seq_turns = 0;
 static float water_seq_turn = 0;
+static bool water_seq_slow = false;
 """
 INPUT = r"""
             else if (water_seq_frames >= 0 && water_seq_frames < water_seq_turns) input.mouse_x += water_seq_turn;
@@ -35,16 +36,22 @@ INPUT = r"""
                 const auto key = interface.binding("forward");
                 if (key == SDL_SCANCODE_UNKNOWN) throw std::runtime_error("Unbound forward");
                 replay.at(key) = 1;
+                if (water_seq_slow) {
+                    const auto walk = interface.binding("walk");
+                    if (walk == SDL_SCANCODE_UNKNOWN) throw std::runtime_error("Unbound walk");
+                    replay.at(walk) = 1;
+                }
             }
 """
 PROBE = r"""
         {
             // PUSU_WATER_SEQ: mode (0 still, 1 walk), eye xyz, target xyz, splash xyz, tick, frames, every, splash
-            // frames; walk: place xyz (1e30 keeps the player where he is), turn updates, mouse units per turn update.
+            // frames; walk: place xyz (1e30 keeps the player where he is), turn updates, mouse units per turn update,
+            // follow eye xyz and target xyz relative to the player (all 0: the game's own camera), 1 to walk slowly.
             static const auto seq = [] {
-                std::array<float, 19> v{};
+                std::array<float, 26> v{};
                 std::istringstream in(std::getenv("PUSU_WATER_SEQ") ? std::getenv("PUSU_WATER_SEQ") : "");
-                for (auto& value : v) if (!(in >> value)) throw std::runtime_error("PUSU_WATER_SEQ needs 19 numbers");
+                for (auto& value : v) if (!(in >> value)) throw std::runtime_error("PUSU_WATER_SEQ needs 26 numbers");
                 return v;
             }();
             const int frames = int(seq[11]), every = int(seq[12]), splash_frames = int(seq[13]);
@@ -100,6 +107,7 @@ PROBE = r"""
                 water_seq_walk = frames;
                 water_seq_turns = int(seq[17]);
                 water_seq_turn = seq[18];
+                water_seq_slow = seq[25] != 0;
                 std::cerr << "Water device " << renderer.hardware().renderer << '\n';
             }
             if (water_seq_frames >= 0) {
@@ -110,7 +118,19 @@ PROBE = r"""
                               << player->angles.y << ' ' << player->angles.z << " waders " << scene.water_waders.size()
                               << " last_event " << (scene.water_events.empty() ? 0 : scene.water_events.back().serial) << '\n';
                 else std::cerr << "Water walk " << f << " no control\n";
-                renderer.render(scene, interface.draw_data());
+                auto view = scene;
+                if (player && (seq[19] != 0 || seq[20] != 0 || seq[21] != 0)) {
+                    const pusu::Vec3 eye{player->position.x + seq[19], player->position.y + seq[20], player->position.z + seq[21]},
+                        target{player->position.x + seq[22], player->position.y + seq[23], player->position.z + seq[24]};
+                    const auto forward = pusu::normalized(target - eye);
+                    const auto right = pusu::normalized(pusu::cross(forward, pusu::Vec3{0, 0, 1}));
+                    const auto up = pusu::cross(right, forward);
+                    view.camera.position = eye;
+                    view.camera.frame0 = {right.x, right.y, right.z, 0, up.x, up.y, up.z, 0,
+                                          -forward.x, -forward.y, -forward.z, 0, eye.x, eye.y, eye.z, 1};
+                    view.camera.view = pusu::inverse_rigid(view.camera.frame0);
+                }
+                renderer.render(view, interface.draw_data());
                 if (!renderer.vulkan()->frame_ready()) throw std::runtime_error("Water walk frame unavailable");
                 if (f >= water_seq_turns && (f - water_seq_turns) % every == 0) screenshot(window, renderer.vulkan());
                 if (!renderer.present()) throw std::runtime_error("Water walk present failed");
@@ -125,7 +145,10 @@ PROBE = r"""
 
 def build(build_dir, scratch):
     """The game's main with the probe: same flags and libraries as pusu-game; its own objects are never touched."""
-    main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
+    # The game_main.cpp the build was made from (a build of another checkout works too).
+    home = next(line.split("=", 1)[1] for line in (build_dir / "CMakeCache.txt").read_text().splitlines()
+                if line.startswith("CMAKE_HOME_DIRECTORY:"))
+    main = Path(home) / "src/game_main.cpp"
     source = main.read_text()
     hook = "if(test && test->harabe)test->harabe_input(interface,replay,buttons);"
     timer = "const double elapsed = double(now - previous) / double(frequency);"
@@ -157,7 +180,7 @@ def run(binary, data, out, chapter, values, args):
     settings = out / "settings.ini"
     settings.write_text("\n".join(["renderer=vulkan", f"width={args.width}", f"height={args.height}", "vsync=0", "msaa=0",
                                    f"ray_tracing={int(args.rays)}", f"ray_reflections={int(args.rays)}", "ray_shadows=0",
-                                   "bloom=0", f"water_quality={args.quality}"]) + "\n")
+                                   "bloom=0", f"water_quality={args.quality}", f"hdr_tonemapping={args.hdr}"]) + "\n")
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out), XDG_CACHE_HOME=str(out),
                SDL_AUDIODRIVER="dummy", PUSU_WATER_SEQ=" ".join(str(float(v)) for v in values))
     if args.debug:
@@ -200,6 +223,10 @@ if __name__ == "__main__":
     parser.add_argument("--frames", type=int, default=150, help="updates at 30 Hz (still: undisturbed; walk: holding forward)")
     parser.add_argument("--every", type=int, default=15, help="keep a frame every N updates")
     parser.add_argument("--splash", type=int, default=0, help="still: updates after one disturbance")
+    parser.add_argument("--follow", type=float, nargs=6, default=[0.0] * 6, metavar=("EX", "EY", "EZ", "TX", "TY", "TZ"),
+                        help="walk: watch from this eye and target, relative to the player (world units)")
+    parser.add_argument("--hdr", type=int, default=1)
+    parser.add_argument("--slow", action="store_true", help="walk: hold the walk key too")
     parser.add_argument("--rays", action="store_true")
     parser.add_argument("--quality", type=int, default=1)
     parser.add_argument("--debug", type=int, default=0, help="PUSU_WATER_DEBUG")
@@ -219,7 +246,7 @@ if __name__ == "__main__":
         print(binary)
         raise SystemExit(0)
     nan = 1.0e30  # "keep": the probe reads plain numbers
-    place = (args.place or [nan] * 3) + [args.turns, args.turn]
+    place = (args.place or [nan] * 3) + [args.turns, args.turn] + args.follow + [int(args.slow)]
     if args.mode == "still":
         chapter, eye, target, splash, tick = VIEWS[args.view]
         values = [0, *eye, *target, *splash, tick, args.frames, args.every, args.splash, *place]
