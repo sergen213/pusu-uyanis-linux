@@ -69,6 +69,7 @@
 !/checks/loading_clock.py
 !/checks/checkpoint_compare.py
 !/checks/baba_evi.py
+!/checks/ragdoll_view.py
 
 !/cmake/
 !/cmake/source-revision.txt

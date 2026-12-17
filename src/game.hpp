@@ -325,6 +325,7 @@ private:
     friend void game_shake_check(Game&,const std::filesystem::path&);
     friend void game_pickup_check(Game&,const std::filesystem::path&);
     friend void game_ragdoll_check(Game&,const std::filesystem::path&);
+    friend struct RagdollViewProbe; // Defined only by checks/ragdoll_view.py.
     Matrix attachment_world(std::uint32_t handle, std::string_view attachment);
     bool has_attachment(std::uint32_t handle, std::string_view attachment) const;
     double animation_duration(std::uint32_t handle, std::string_view clip);
