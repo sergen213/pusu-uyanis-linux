@@ -30,6 +30,7 @@ int main() {
     assert(!missing.fsr_upscale && !missing.fsr_frame_generation);
     assert(missing.fsr_quality=="custom");
     assert(!missing.restore_opening_dialogue);
+    assert(missing.water_quality == 1);
     assert(!missing.enhanced_ui);
     assert(!missing.buffer_use);
     auto expected = missing;
@@ -248,7 +249,8 @@ int main() {
         rejects([&] { (void)pusu::read_settings(file); });
     }
     struct IntRange { const char* key; int pusu::Settings::*field; int low, high; };
-    for (const auto& range : {IntRange{"rt_quality", &pusu::Settings::rt_quality, 0, 5},
+    for (const auto& range : {IntRange{"water_quality", &pusu::Settings::water_quality, 0, 1},
+                              IntRange{"rt_quality", &pusu::Settings::rt_quality, 0, 5},
                               IntRange{"rt_debug", &pusu::Settings::rt_debug, 0, 21},
                               IntRange{"rt_samples", &pusu::Settings::rt_samples, 1, 16}}) {
         auto config = expected;

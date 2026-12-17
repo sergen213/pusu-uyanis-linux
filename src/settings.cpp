@@ -65,6 +65,7 @@ void validate(const Settings& s) {
     if (s.anisotropy != 1 && s.anisotropy != 2 && s.anisotropy != 4 && s.anisotropy != 8 && s.anisotropy != 16)
         throw std::runtime_error("Setting 'anisotropy' must be 1, 2, 4, 8 or 16");
     range(s.gamma, 0.25f, 4.0f, "gamma");
+    range(s.water_quality, 0, 1, "water_quality");
     range(s.exposure_ev, -8.0f, 8.0f, "exposure_ev");
     range(s.virtual_light_azimuth, 0.0f, 360.0f, "virtual_light_azimuth");
     range(s.virtual_light_elevation, -90.0f, 90.0f, "virtual_light_elevation");
@@ -158,6 +159,7 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "master_volume") s.master_volume = number<float>(value, key);
     else if (key == "sfx_volume") s.sfx_volume = number<float>(value, key);
     else if (key == "restore_opening_dialogue") s.restore_opening_dialogue = boolean();
+    else if (key == "water_quality") s.water_quality = number<int>(value, key);
     else if (key == "music_volume") s.music_volume = number<float>(value, key);
     else throw std::runtime_error("Unknown setting '" + std::string(key) + "'");
 }
@@ -326,6 +328,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("virtual_light_red", settings.virtual_light_red); field("virtual_light_green", settings.virtual_light_green);
     field("virtual_light_blue", settings.virtual_light_blue); field("virtual_light_strength", settings.virtual_light_strength);
     field("restore_opening_dialogue", settings.restore_opening_dialogue);
+    field("water_quality", settings.water_quality);
     field("master_volume", settings.master_volume); field("sfx_volume", settings.sfx_volume); field("music_volume", settings.music_volume);
     std::string temporary;
     Descriptor output(-1);

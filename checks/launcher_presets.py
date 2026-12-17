@@ -195,7 +195,7 @@ def check(args):
         assert original["temporal_upscale"] == "0" and not sensitive(temporal)
         assert original["renderer"] == "opengl" and original["anisotropy"] == "1"
         assert all(original[k] == "0" for k in ("msaa", "bloom", "ray_tracing", "ray_gi_second_bounce", "ray_gi_filter",
-                                                "hdr_tonemapping", "virtual_light_enabled"))
+                                                "hdr_tonemapping", "virtual_light_enabled", "water_quality"))
         click("2 Enhanced")
         enhanced = save("enhanced")
         assert enhanced["restore_opening_dialogue"] == "0"
@@ -214,6 +214,7 @@ def check(args):
         assert int(enhanced["anisotropy"]) == max(best["hardware"]["anisotropy_values"])
         assert int(enhanced["hdr_tonemapping"]) == best["features"]["hdr_tonemapping"]
         assert int(enhanced["bloom"]) == best["features"]["bloom"]
+        assert enhanced["water_quality"] == "1"
         click("1 Original")
         click("0 Restore saved")
         assert save("restored-enhanced") == enhanced

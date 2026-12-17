@@ -43,6 +43,8 @@ struct Settings {
     float virtual_light_red{1.0f}, virtual_light_green{1.0f}, virtual_light_blue{1.0f};
     float virtual_light_strength{0.25f};
     bool enhanced_ui{};
+    // Vulkan-only: 0 draws the authored liquid passes, 1 the enhanced water surface.
+    int water_quality{1};
     bool restore_opening_dialogue{};
     float master_volume{1.0f}, sfx_volume{0.75f}, music_volume{0.75f};
 };

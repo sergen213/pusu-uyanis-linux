@@ -69,6 +69,7 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
                 const auto origin=positional?position:Vec3{};
                 if(death) physical_materials_.death(hit.shader,origin,{},hit.normal);
                 else physical_materials_.footstep(hit.shader,origin,{},hit.normal,previous);
+                if(hit.hit) water_events_.emit(hit.position,{0,0,-1},death?1.0f:0.25f);
             };
             hooks.trace_motion=[this](Vec3 start,Vec3 direction,float distance,Bounds hull,
                     std::uint32_t source,std::uint32_t mask,std::uint32_t flags,
@@ -110,11 +111,15 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
                     incoming,hit.position,hit.normal,0,nullptr};
                 // 004174e2 forwards +4c shader identity;004259a0 projects BSP world surfaces only.
                 physical_materials_.impact(impact);
+                water_events_.emit(hit.position,incoming,0.6f);
             };
-            hooks.land_sound=[this](std::uint32_t,bool fallen,Vec3 position,const Trace& hit){
+            hooks.land_sound=[this](std::uint32_t id,bool fallen,Vec3 position,const Trace& hit){
                 const auto material=hit.shader_name.empty()?hit.material_name:hit.shader_name;
                 if(fallen) physical_materials_.fall(material,position,{},hit.normal);
                 else physical_materials_.jump(material,position,{},hit.normal);
+                // The landing position is the hull centre; the water event wants the feet.
+                const auto* lander=actors_.find(id);
+                water_events_.emit({position.x,position.y,position.z+(lander?lander->hull.minimum.z:0.0f)},{0,0,-1},fallen?1.0f:0.5f);
             };
             hooks.triggers=[this](Vec3 previous,Vec3 current,Bounds hull){trace_triggers(previous,current,hull);};
             hooks.material_action=[this](std::uint32_t,Vec3 position,const ActorHit& hit,std::string_view event){
@@ -506,6 +511,17 @@ RenderScene Game::frame() const noexcept {
     scene.gameplay_frame=level_&&!menu_;
     scene.fog.enabled=fog_enabled_;scene.fog.mode=fog_type_;scene.fog.color=fog_color_;
     scene.fog.start=static_cast<float>(fog_start_);scene.fog.end=static_cast<float>(fog_end_);scene.fog.density=fog_density_;
+    water_wader_count_=0;
+    if(scene.level) for(const auto& e:entities_) {
+        if(!e.alive||(e.kind!=1&&e.kind!=2)||water_wader_count_==water_waders_.size()) continue;
+        const auto* actor=actors_.find(e.handle);
+        if(!actor||!actor->alive) continue;
+        const auto& hull=actor->hull;
+        water_waders_[water_wader_count_++]={{actor->position.x,actor->position.y,actor->position.z+hull.minimum.z},
+            0.5f*(hull.maximum.x-hull.minimum.x),hull.maximum.z-hull.minimum.z,e.handle};
+    }
+    scene.water_events=water_events_.recent();
+    scene.water_waders={water_waders_.data(),water_wader_count_};
     return scene;
 }
 } // namespace pusu
@@ -523,7 +539,7 @@ void Game::load_level(std::string_view name,bool) {
     media_.clear_game_sounds();release_position_bindings();
     for(auto& [unused,value]:variables_) if(value.owns_string) runtime_.release_string(value.value);
     variables_.clear();runtime_.clear_callables();runtime_.reset_stack();
-    actor_events_.clear();actors_.clear();effects_.clear();physical_materials_.clear();
+    actor_events_.clear();actors_.clear();effects_.clear();physical_materials_.clear();water_events_.clear();
     physical_materials_.set_level(nullptr);
     entities_.clear();explosions_.clear();explosion_candidates_.clear();
     character_playbacks_.clear();keyframe_playbacks_.clear();events_.clear();sounds_.clear();
@@ -618,7 +634,10 @@ void Game::update_particles(float seconds) {
         }
         return std::nullopt;
     }});
-    for(const auto& impact:effects_.impacts()) physical_materials_.impact(impact);
+    for(const auto& impact:effects_.impacts()) {
+        physical_materials_.impact(impact);
+        water_events_.emit(impact.position,impact.direction,0.05f);
+    }
     for(const auto& settled:effects_.settlements()) {
         const auto id=host_create_entity("dropped_weapon",0,std::string(settled.object));
         auto& dropped=entity(id);dropped.pickup_kind=1;dropped.pickup_weapon=settled.pickup;

@@ -21,6 +21,7 @@
 !/docs/GPU_PERFORMANCE.md
 !/docs/LIGHTING_VALIDATION.md
 !/docs/RENDERING_KNOWN_ISSUES.md
+!/docs/WATER.md
 !/LICENSE
 !/CMakeLists.txt
 !/tools/
@@ -44,6 +45,7 @@
 !/src/shaders/vulkan/*.vert
 !/src/shaders/vulkan/*.frag
 !/src/shaders/vulkan/*.glsl
+!/src/shaders/vulkan/*.comp
 
 !/checks/
 !/checks/*.cpp
@@ -68,6 +70,7 @@
 !/checks/loading_clock.py
 !/checks/checkpoint_compare.py
 !/checks/baba_evi.py
+!/checks/water_view.py
 
 !/cmake/
 !/cmake/source-revision.txt

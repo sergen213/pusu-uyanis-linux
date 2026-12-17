@@ -182,6 +182,7 @@ struct PipelineKey {
     Primitive primitive{Primitive::triangles};MaterialCull cull{MaterialCull::back};
     MaterialBlendFactor source{MaterialBlendFactor::one},destination{MaterialBlendFactor::zero};
     bool blend{},depth_test{},depth_write{},equal{},interface{},hdr{},rays{},fsr_input{},physical{},early{},guide{},depth_only{},indirect_only{};
+    bool water{}; // enhanced water surface: shaders/vulkan/water.glsl
     float polygon_offset{};
     bool operator==(const PipelineKey&) const=default;
 };
@@ -410,6 +411,15 @@ struct VulkanRenderer::State {
     void reset_history();void record_history_consume(VkCommandBuffer,const RenderScene&);
     void record_history_after_present(const RenderScene&,std::span<const InterfaceQuad>);
 
+    // Water owner (renderer_vulkan_water.cpp): enhanced liquid surfaces, their scene copy and wave field.
+    struct Water;Water* water{};
+    VkDescriptorSetLayout water_descriptors{};VkShaderModule water_fragment{},water_ray_fragment{};
+    VkRenderPass water_scene_pass{}; // this frame's scene pass keeps depth for the water split
+    void initialize_water();void destroy_water() noexcept;
+    void create_water_targets();void destroy_water_targets() noexcept;
+    void prepare_water(const RenderScene&);void record_water_field(VkCommandBuffer);
+    bool water_instance(std::uint32_t instance_id) const noexcept;
+    bool defer_water(std::uint32_t instance_id);void record_water(VkCommandBuffer);
     // RT owner: AS-only input admission, owned primitive maps, candidate coverage and hardware queries.
     void initialize_ray_tracing();void destroy_ray_tracing() noexcept;
     void prepare_acceleration(const RenderScene&);void record_acceleration(VkCommandBuffer);

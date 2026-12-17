@@ -72,7 +72,7 @@ template<class State> void make_target(State& s,Target& target,VkExtent2D extent
             VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT:0);
         target.color=s.create_image(extent,color,usage,samples);
         if(samples!=VK_SAMPLE_COUNT_1_BIT)target.resolve=s.create_image(extent,color,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-        if(depth)target.depth=s.create_image(extent,s.depth_format,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,samples);
+        if(depth)target.depth=s.create_image(extent,s.depth_format,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,samples); // water hook: sampled by the scene copy
         target.render_pass=render_pass(s.device,color,depth?s.depth_format:VK_FORMAT_UNDEFINED,samples);
         std::array<VkImageView,3> views{target.color.view};std::uint32_t count=1;
         if(depth)views[count++]=target.depth.view;if(samples!=VK_SAMPLE_COUNT_1_BIT)views[count++]=target.resolve.view;
@@ -243,12 +243,14 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
         blur_pipeline=screen_pipeline(*this,blur_targets[0].render_pass,VK_SAMPLE_COUNT_1_BIT,shaders.post_fragment,false);
         swap_pipeline=screen_pipeline(*this,output_render_pass,VK_SAMPLE_COUNT_1_BIT,shaders.post_fragment,false);
         history_pipeline=screen_pipeline(*this,scene_target.render_pass,samples,shaders.history_fragment,true);
+        create_water_targets(); // water hook
         reset_history();
     }catch(...){destroy_targets();throw;}
 }
 void VulkanRenderer::State::destroy_targets() noexcept {
     // Caller has drained submissions before any render-pass/pipeline lifetime cutover.
     active_target=nullptr;
+    destroy_water_targets(); // water hook
     ray_pipelines_ready=false;
     for(auto& pipeline:pipelines)if(pipeline.pipeline)vkDestroyPipeline(device,pipeline.pipeline,nullptr);pipelines.clear();
     for(auto* pipeline:{&post_pipeline,&blur_pipeline,&swap_pipeline,&history_pipeline}){if(*pipeline)vkDestroyPipeline(device,*pipeline,nullptr);*pipeline={};}
@@ -290,6 +292,7 @@ void VulkanRenderer::State::begin_target(VkCommandBuffer cmd,Target& target,std:
     std::array<VkClearValue,3> values{};std::copy(clear.begin(),clear.end(),values[0].color.float32);std::uint32_t count=1;
     if(target.depth.handle)values[count++].depthStencil={1,0};if(target.resolve.handle)values[count++].color=values[0].color;
     VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};begin.renderPass=target.render_pass;begin.framebuffer=target.framebuffer;
+    if(&target==&scene_target&&water_scene_pass)begin.renderPass=water_scene_pass; // water hook: same pass, depth kept
     begin.renderArea={{0,0},target.extent};begin.clearValueCount=count;begin.pClearValues=values.data();
     vkCmdBeginRenderPass(cmd,&begin,VK_SUBPASS_CONTENTS_INLINE);active_target=&target;viewport(cmd,target.extent);
 }

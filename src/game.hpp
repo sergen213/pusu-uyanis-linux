@@ -216,6 +216,10 @@ private:
     ActorRuntime actors_;
     ParticleRuntime effects_;
     PhysicalMaterials physical_materials_;
+    // Enhanced water: recent surface disturbances and this frame's standing bodies (renderer inputs only).
+    WaterEvents water_events_;
+    mutable std::array<WaterWader,64> water_waders_{};
+    mutable std::size_t water_wader_count_{};
     std::vector<ActorEvent> actor_events_;
     std::unique_ptr<Level> level_;
     std::unique_ptr<CollisionWorld> collision_;
