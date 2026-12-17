@@ -65,6 +65,22 @@ constexpr float max_lift = 48; // Game units: a little under half a body height.
 constexpr float max_buried_lift = 96, lift_over_standing = 24;
 constexpr float degrees = JPH_PI / 180.0f;
 
+// Powered dying bodies. The joint motors follow the clip at full strength for
+// the first `fade_begin` of it and let go smoothly until `fade_end`, so the body
+// gives way while it falls and is limp well before the clip ends.
+constexpr float fade_begin = .1f, fade_end = .7f;
+// A motor is a spring of stiffness `motor_stiffness` times its torque per radian,
+// capped at that torque. Its own frequency would only see the two parts it
+// joins, far too soft to carry the body above a knee or a hip.
+constexpr float motor_stiffness = 6, motor_damping = .04f;
+// The pelvis follows the clip sideways and in its turn with a soft, capped
+// push; it is never held up, so a body over a drop or a slope falls onto it.
+constexpr float root_frequency = 1.5f;    // Hz.
+constexpr float root_force = .5f;         // Of the body's weight, at full strength.
+constexpr float root_torque = 1.0f;       // Body weight times one metre, at full strength.
+constexpr unsigned hit_steps = 18;        // A hit part goes weak for 0.3 s.
+constexpr unsigned stagger_steps = 36;    // A blast weakens the whole body for 0.6 s.
+
 constexpr ObjectLayer layer_level = 0, layer_prop = 1, layer_corpse = 2;
 constexpr BroadPhaseLayer broad_static(0), broad_moving(1);
 
@@ -215,6 +231,22 @@ int bone_index(const Mesh& mesh, std::string_view name) {
     for (std::size_t i = 0; i != mesh.bones.size(); ++i)
         if (mesh.bones[i].name == name) return static_cast<int>(i);
     return -1;
+}
+
+// Motor torque at full strength for a 75 kg body, N m.
+float motor_torque(Role role) {
+    switch (role) {
+    case Role::spine: return 260;
+    case Role::chest: return 220;
+    case Role::head: return 45;
+    case Role::upper_arm: return 70;
+    case Role::forearm: return 40;
+    case Role::hand: return 10;
+    case Role::thigh: return 320;
+    case Role::calf: return 280;
+    case Role::foot: return 50;
+    default: return 0;
+    }
 }
 
 struct Limits { float normal, plane, twist, friction; };
@@ -437,6 +469,14 @@ struct Corpse {
     unsigned ease_steps{};         // Steps left until the drawn body has caught up with it.
     unsigned ease_total{};         // Length of that ease.
     bool simulated{}, awake{};
+    // Powered while the dying clip plays (see RagdollWorld::State::drive).
+    bool powered{}, has_target{};
+    float mass{}, progress{};
+    std::vector<int> joint;         // Per part: index into `joints`, -1 for the pelvis.
+    std::vector<Mat44> target;      // Per part: the clip's bone frame in game units.
+    V3 previous_target{};           // The clip's pelvis one step earlier.
+    std::vector<unsigned> weak;     // Per part: steps of a hit still weakening its joint.
+    unsigned hit{}, stagger{};      // Steps of a hit anywhere, and of a blast.
 };
 
 struct Prop {
@@ -544,11 +584,25 @@ struct RagdollWorld::State {
                         return ValidateResult::RejectAllContactsForThisBodyPair;
             return ValidateResult::AcceptAllContactsForThisBodyPair;
         }
-        void OnContactAdded(const Body&, const Body&, const ContactManifold& manifold, ContactSettings&) override {
+        void OnContactAdded(const Body& first, const Body& second, const ContactManifold& manifold, ContactSettings&) override {
             if (state->log > 1) state->deepest_contact = std::max(state->deepest_contact, manifold.mPenetrationDepth);
+            touch(first, second);
+        }
+        void OnContactPersisted(const Body& first, const Body& second, const ContactManifold&, ContactSettings&) override {
+            touch(first, second);
+        }
+        // A dying body that rests on the level or a prop somewhere can push itself.
+        void touch(const Body& first, const Body& second) {
+            const bool a = first.GetObjectLayer() == layer_corpse, b = second.GetObjectLayer() == layer_corpse;
+            if (a == b) return;
+            const auto owner = static_cast<std::uint32_t>((a ? first : second).GetUserData());
+            auto& list = state->supported;
+            if (std::find(list.begin(), list.end(), owner) == list.end()) list.push_back(owner);
         }
     } contacts;
     RagdollStats stats;
+    std::vector<Matrix> drive_pose; // Scratch for RagdollDriver::target.
+    std::vector<std::uint32_t> supported, was_supported; // Corpses touching the level or a prop in this / the last step.
     int log{};
     float deepest_contact{}; // PUSU_RAGDOLL_LOG=2: deepest new contact in the last step, metres.
 
@@ -641,13 +695,139 @@ struct RagdollWorld::State {
         auto& interface = bodies();
         for (const BodyID body : corpse.bodies) interface.ActivateBody(body);
         corpse.awake = true;
-        corpse.awake_steps = 0;
+        if (!corpse.powered) corpse.awake_steps = 0;
         corpse.serial = ++serial;
     }
+    unsigned powered_count() const {
+        unsigned count = 0;
+        for (const auto& corpse : corpses) count += corpse.simulated && corpse.powered;
+        return count;
+    }
+    // The dying clip is over: motors off, joint friction back, the body may sleep.
+    void release(Corpse& corpse) {
+        if (!corpse.powered) return;
+        corpse.powered = false;
+        for (std::size_t p = 0; p != corpse.joint.size(); ++p) {
+            if (corpse.joint[p] < 0) continue;
+            Constraint* joint = corpse.joints[static_cast<std::size_t>(corpse.joint[p])].GetPtr();
+            if (corpse.model->parts[p].joint.hinge) static_cast<HingeConstraint*>(joint)->SetMotorState(EMotorState::Off);
+            else {
+                auto* swing = static_cast<SwingTwistConstraint*>(joint);
+                swing->SetSwingMotorState(EMotorState::Off);
+                swing->SetTwistMotorState(EMotorState::Off);
+            }
+        }
+        const auto& lock = physics.GetBodyLockInterfaceNoLock();
+        for (const BodyID id : corpse.bodies)
+            if (Body* body = lock.TryGetBody(id)) body->SetAllowSleeping(true);
+        corpse.awake_steps = 0;
+        corpse.serial = ++serial;
+        if (log) std::fprintf(stderr, "ragdoll: %u released at clip progress %.2f\n", corpse.owner, corpse.progress);
+    }
+    // Strength of the motors over the dying clip: 1 at first, 0 from fade_end on.
+    static float strength(float progress) {
+        const float t = std::clamp((progress - fade_begin) / (fade_end - fade_begin), 0.0f, 1.0f);
+        return 1 - t * t * (3 - 2 * t);
+    }
+    // Before one step: points the joint motors of a powered corpse at the clip's
+    // pose for the end of the step and pushes its pelvis after the clip's pelvis.
+    void drive(Corpse& corpse, double time_ms, RagdollDriver* driver) {
+        auto& interface = bodies();
+        const auto& parts = corpse.model->parts;
+        const std::size_t count = parts.size();
+        if (driver) {
+            drive_pose.resize(corpse.model->mesh->bones.size());
+            Matrix world_matrix{};
+            float progress = corpse.progress;
+            Mat44 world;
+            if (driver->target(corpse.owner, time_ms, drive_pose, world_matrix, progress) && rigid(matrix(world_matrix), world)) {
+                std::array<Mat44, slots.size()> next;
+                bool valid = true;
+                for (std::size_t p = 0; p != count && valid; ++p)
+                    valid = rigid(world * matrix(drive_pose[static_cast<std::size_t>(parts[p].bone)]), next[p]);
+                if (valid) {
+                    corpse.previous_target = corpse.has_target ? corpse.target[0].GetTranslation() : next[0].GetTranslation();
+                    std::copy(next.begin(), next.begin() + static_cast<std::ptrdiff_t>(count), corpse.target.begin());
+                    corpse.has_target = true;
+                    corpse.progress = std::clamp(progress, corpse.progress, 1.0f);
+                }
+            }
+        }
+        for (const BodyID body : corpse.bodies) interface.ActivateBody(body);
+        if (!corpse.has_target) return;
+        float power = strength(corpse.progress);
+        float root = power * power;
+        if (corpse.stagger) { --corpse.stagger; power *= .2f; root = 0; }
+        if (corpse.hit) { --corpse.hit; root *= .3f; }
+        const float scale = corpse.mass / 75.0f;
+        for (std::size_t p = 0; p != count; ++p) {
+            if (corpse.joint[p] < 0) continue;
+            const auto& part = parts[p];
+            float own = power;
+            if (corpse.weak[p]) {
+                const float back = 1 - static_cast<float>(corpse.weak[p]) / hit_steps;
+                own *= .1f + .9f * back * back;
+                --corpse.weak[p];
+            }
+            Constraint* joint = corpse.joints[static_cast<std::size_t>(corpse.joint[p])].GetPtr();
+            const float torque = motor_torque(part.role) * scale * own;
+            const SpringSettings spring(ESpringMode::StiffnessAndDamping, torque * motor_stiffness, torque * motor_stiffness * motor_damping);
+            const Mat44& parent = corpse.target[static_cast<std::size_t>(part.parent)];
+            const Mat44& child = corpse.target[p];
+            const EMotorState state = own > .02f ? EMotorState::Position : EMotorState::Off;
+            if (part.joint.hinge) {
+                auto* hinge = static_cast<HingeConstraint*>(joint);
+                hinge->GetMotorSettings().mSpringSettings = spring;
+                hinge->GetMotorSettings().SetTorqueLimit(torque);
+                hinge->SetMotorState(state);
+                const V3 axis = parent.Multiply3x3(part.joint.axis_parent), side1 = parent.Multiply3x3(part.joint.side_parent);
+                const V3 side2 = child.Multiply3x3(part.joint.side_child);
+                hinge->SetTargetAngle(std::atan2(side1.Cross(side2).Dot(axis), side1.Dot(side2)));
+            } else {
+                auto* swing = static_cast<SwingTwistConstraint*>(joint);
+                swing->GetSwingMotorSettings().mSpringSettings = swing->GetTwistMotorSettings().mSpringSettings = spring;
+                swing->GetSwingMotorSettings().SetTorqueLimit(torque);
+                swing->GetTwistMotorSettings().SetTorqueLimit(torque);
+                swing->SetSwingMotorState(state);
+                swing->SetTwistMotorState(state);
+                swing->SetTargetOrientationBS((parent.GetQuaternion().Conjugated() * child.GetQuaternion()).Normalized());
+            }
+        }
+        // Without a foothold a body cannot steer itself: in the air it only falls.
+        if (root <= 0 || std::find(was_supported.begin(), was_supported.end(), corpse.owner) == was_supported.end()) return;
+        // The pelvis: a capped horizontal spring after the clip's pelvis and a
+        // capped turn towards its orientation. Nothing holds the body up.
+        const BodyID pelvis = corpse.bodies[0];
+        const float weight = corpse.mass * gravity;
+        const float omega = 2 * JPH_PI * root_frequency;
+        const V3 goal = corpse.target[0].GetTranslation() * unit;
+        const V3 goal_speed = (corpse.target[0].GetTranslation() - corpse.previous_target) * (unit / step_seconds);
+        V3 push = (goal - V3(interface.GetPosition(pelvis))) * (omega * omega) +
+                  (goal_speed - interface.GetLinearVelocity(pelvis)) * (2 * omega);
+        push = V3(push.GetX(), push.GetY(), 0) * corpse.mass;
+        const float most = root_force * weight * root;
+        if (push.Length() > most) push = push.Normalized() * most;
+        interface.AddForce(pelvis, push);
+        Quat turn = corpse.target[0].GetQuaternion().Normalized() * interface.GetRotation(pelvis).Conjugated();
+        if (turn.GetW() < 0) turn = -turn;
+        V3 axis; float angle;
+        turn.GetAxisAngle(axis, angle);
+        // Stiffness of a body standing on its feet: weight times a metre per radian.
+        V3 twist = axis * (angle * weight) - interface.GetAngularVelocity(pelvis) * (weight * .25f);
+        const float limit = root_torque * weight * root;
+        if (twist.Length() > limit) twist = twist.Normalized() * limit;
+        if (!twist.IsNaN()) interface.AddTorque(pelvis, twist);
+    }
 
-    void step(unsigned count) {
+    void step(unsigned count, std::uint64_t first, RagdollDriver* driver) {
         const auto begin = std::chrono::steady_clock::now();
         for (unsigned index = 0; index != count; ++index) {
+            const double time_ms = static_cast<double>(origin_tick) +
+                static_cast<double>(first + index) * 1000.0 / RagdollWorld::steps_per_second;
+            was_supported.swap(supported); // Contacts of the last step.
+            supported.clear();
+            for (auto& corpse : corpses)
+                if (corpse.simulated && corpse.powered) drive(corpse, time_ms, driver);
             deepest_contact = 0;
             physics.Update(step_seconds, 1, &temporary, &jobs);
             ++stats.steps;
@@ -685,6 +865,7 @@ struct RagdollWorld::State {
                                  corpse.owner, corpse.awake_steps, pelvis.GetX(), pelvis.GetY(), pelvis.GetZ(), fastest_part,
                                  fastest / unit, deepest_contact / unit);
                 }
+                if (corpse.powered) { ++awake; continue; }
                 if (corpse.awake_steps > settle_steps) {
                     // Still twitching after a few seconds but going nowhere: calm it
                     // down so it can fall asleep. A body that is falling or sliding is left alone.
@@ -706,7 +887,8 @@ struct RagdollWorld::State {
             while (awake > max_awake) {
                 Corpse* oldest = nullptr;
                 for (auto& corpse : corpses)
-                    if (corpse.simulated && corpse.awake && (!oldest || corpse.serial < oldest->serial)) oldest = &corpse;
+                    if (corpse.simulated && corpse.awake && !corpse.powered && (!oldest || corpse.serial < oldest->serial))
+                        oldest = &corpse;
                 if (!oldest) break;
                 rest(*oldest);
                 --awake;
@@ -791,6 +973,14 @@ void RagdollWorld::load_level(const Level& level, std::span<const std::uint32_t>
 
 bool RagdollWorld::knows(const Mesh* mesh) const noexcept { return state_->model(mesh) != nullptr; }
 bool RagdollWorld::contains(std::uint32_t owner) const noexcept { return state_->find(owner) != nullptr; }
+bool RagdollWorld::can_power() const noexcept { return state_->powered_count() < max_awake; }
+bool RagdollWorld::powered(std::uint32_t owner) const noexcept {
+    const Corpse* corpse = state_->find(owner);
+    return corpse && corpse->simulated && corpse->powered;
+}
+void RagdollWorld::release(std::uint32_t owner) {
+    if (Corpse* corpse = state_->find(owner); corpse && corpse->simulated) state_->release(*corpse);
+}
 
 bool RagdollWorld::needs_props() const noexcept {
     for (const auto& corpse : state_->corpses) if (corpse.simulated) return true;
@@ -819,6 +1009,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
                                 model->parts.size(), model->valid ? "" : " (unsupported skeleton)");
     }
     if (!model->valid) return false;
+    if (request.powered && s.powered_count() >= max_awake) return false;
     Mat44 world;
     if (!rigid(matrix(request.world), world)) return false;
     const std::size_t parts = model->parts.size(), bones = request.mesh->bones.size();
@@ -838,27 +1029,35 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
     // dying clip can end inside a chair, a crate or a large hollow model. A solid
     // box would squeeze the body out through the floor. Such props stay passable
     // for this corpse, as they are for the original frozen body.
+    // Such a volume holds the actor from its feet up to the centre of its hull: the
+    // game ignores it under them. A rock or a step that the hull only cuts into
+    // (the centre inside it but not the feet, or the other way round) stays solid,
+    // so a body falls onto it, never through it or out of it.
     if (request.standing && s.level_shape) {
         const SpecifiedObjectLayerFilter level(layer_level);
-        for (const float height : {0.0f, 30.0f, -30.0f}) {
-            const V3 point = V3(request.standing->x, request.standing->y, request.standing->z + height) * unit;
-            AllHitCollisionCollector<CollidePointCollector> collector;
-            s.physics.GetNarrowPhaseQuery().CollidePoint(RVec3(point), collector, {}, level);
-            for (const auto& hit : collector.mHits) {
-                SubShapeID remainder;
-                const Shape* hull = s.level_shape->GetLeafShape(hit.mSubShapeID2, remainder);
-                if (hull && !s.is_open(hull)) {
-                    s.open.push_back(hull);
-                    if (s.log) {
-                        AABox box = hull->GetLocalBounds();
-                        box.Translate(hull->GetCenterOfMass());
-                        std::fprintf(stderr, "ragdoll: a level brush around actor %u is open space (point %+.0f above the hull centre, "
-                                     "brush %.0f,%.0f,%.0f .. %.0f,%.0f,%.0f)\n", request.owner, height,
-                                     box.mMin.GetX() / unit, box.mMin.GetY() / unit, box.mMin.GetZ() / unit,
-                                     box.mMax.GetX() / unit, box.mMax.GetY() / unit, box.mMax.GetZ() / unit);
-                    }
-                }
+        const V3 centre = V3(request.standing->x, request.standing->y, request.standing->z) * unit;
+        const bool sized = request.hull.maximum.z > request.hull.minimum.z;
+        const V3 feet = V3(request.standing->x, request.standing->y, request.standing->z + request.hull.minimum.z + 1) * unit;
+        AllHitCollisionCollector<CollidePointCollector> collector;
+        s.physics.GetNarrowPhaseQuery().CollidePoint(RVec3(centre), collector, {}, level);
+        for (const auto& hit : collector.mHits) {
+            SubShapeID remainder;
+            const Shape* brush = s.level_shape->GetLeafShape(hit.mSubShapeID2, remainder);
+            if (!brush || s.is_open(brush)) continue;
+            bool holds = true;
+            if (sized) {
+                AnyHitCollisionCollector<CollidePointCollector> inside;
+                brush->CollidePoint(feet - brush->GetCenterOfMass(), SubShapeIDCreator(), inside);
+                holds = inside.HadHit();
             }
+            AABox box = brush->GetLocalBounds();
+            box.Translate(brush->GetCenterOfMass());
+            if (s.log)
+                std::fprintf(stderr, "ragdoll: a level brush around actor %u is %s (brush %.0f,%.0f,%.0f .. %.0f,%.0f,%.0f)\n",
+                             request.owner, holds ? "open space" : "solid: it holds the hull centre but not the feet",
+                             box.mMin.GetX() / unit, box.mMin.GetY() / unit, box.mMin.GetZ() / unit,
+                             box.mMax.GetX() / unit, box.mMax.GetY() / unit, box.mMax.GetZ() / unit);
+            if (holds) s.open.push_back(brush);
         }
     }
     std::vector<BodyID> passable;
@@ -877,7 +1076,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
         }
     }
     float lift = 0;
-    {
+    if (!request.powered) { // A powered body starts from the first, standing frame of the clip.
         const SpecifiedObjectLayerFilter solid(layer_level);
         const CollideShapeSettings settings;
         const auto deepest = [&](float raised) {
@@ -919,7 +1118,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
     while (simulated >= max_simulated) {
         Corpse* oldest = nullptr;
         for (auto& corpse : s.corpses)
-            if (corpse.simulated && (!oldest || corpse.serial < oldest->serial)) oldest = &corpse;
+            if (corpse.simulated && !corpse.powered && (!oldest || corpse.serial < oldest->serial)) oldest = &corpse;
         if (!oldest) break;
         s.retire(*oldest);
         --simulated;
@@ -939,6 +1138,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
     corpse.model = model;
     corpse.serial = ++s.serial;
     corpse.bodies.reserve(parts);
+    corpse.joint.assign(parts, -1);
     corpse.position.resize(parts); corpse.rotation.resize(parts);
     auto& interface = s.bodies();
     const auto& lock = s.physics.GetBodyLockInterfaceNoLock();
@@ -957,6 +1157,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
         settings.mMaxAngularVelocity = 20;
         settings.mCollisionGroup = CollisionGroup(filter, request.owner, static_cast<CollisionGroup::SubGroupID>(p));
         settings.mUserData = request.owner;
+        settings.mAllowSleeping = !request.powered; // A dying body moves with its clip even when it pauses.
         const BodyID body = interface.CreateAndAddBody(settings, EActivation::Activate);
         if (body.IsInvalid()) {
             for (const BodyID created : corpse.bodies) { interface.RemoveBody(created); interface.DestroyBody(created); }
@@ -1006,6 +1207,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
             settings.mLimitsMin = std::clamp(std::min(joint.minimum, angle - 2 * degrees), -JPH_PI, 0.0f);
             settings.mLimitsMax = std::clamp(std::max(joint.maximum, angle + 2 * degrees), 0.0f, JPH_PI);
             settings.mMaxFrictionTorque = joint.friction;
+            settings.mMotorSettings = MotorSettings(10, 1);
             constraint = settings.Create(*first, *second);
         } else {
             SwingTwistConstraintSettings settings;
@@ -1034,11 +1236,19 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
             settings.mTwistMinAngle = std::clamp(std::min(joint.minimum, turned - 3 * degrees), -JPH_PI, 0.0f);
             settings.mTwistMaxAngle = std::clamp(std::max(joint.maximum, turned + 3 * degrees), 0.0f, JPH_PI);
             settings.mMaxFrictionTorque = joint.friction;
+            settings.mSwingMotorSettings = settings.mTwistMotorSettings = MotorSettings(10, 1);
             constraint = settings.Create(*first, *second);
         }
         s.physics.AddConstraint(constraint);
+        corpse.joint[p] = static_cast<int>(corpse.joints.size());
         corpse.joints.push_back(std::move(constraint));
     }
+    for (const auto& part : model->parts) corpse.mass += part.mass;
+    corpse.powered = request.powered;
+    corpse.target.assign(now.begin(), now.end()); // Hold the first frame until the driver speaks.
+    corpse.previous_target = now[0].GetTranslation();
+    corpse.has_target = true;
+    corpse.weak.assign(parts, 0);
     corpse.previous_position = corpse.position;
     corpse.previous_rotation = corpse.rotation;
     // Bones keep their exact animated shape relative to the body that carries them.
@@ -1054,7 +1264,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
     corpse.ease_steps = corpse.ease_total;
     corpse.simulated = corpse.awake = true;
     s.corpses.push_back(std::move(corpse));
-    if (s.log) std::fprintf(stderr, "ragdoll: %u started with %zu bodies\n", request.owner, parts);
+    if (s.log) std::fprintf(stderr, "ragdoll: %u started with %zu bodies%s\n", request.owner, parts, request.powered ? ", powered" : "");
     return true;
 }
 
@@ -1127,7 +1337,7 @@ bool RagdollWorld::due(std::uint32_t tick_ms) const noexcept {
     return std::uint64_t(tick_ms - s.origin_tick) * steps_per_second / 1000 != s.steps_done;
 }
 
-unsigned RagdollWorld::advance(std::uint32_t tick_ms) {
+unsigned RagdollWorld::advance(std::uint32_t tick_ms, RagdollDriver* driver) {
     auto& s = *state_;
     if (!s.clock_started || tick_ms < s.last_tick) {
         s.clock_started = true;
@@ -1146,14 +1356,15 @@ unsigned RagdollWorld::advance(std::uint32_t tick_ms) {
     s.pending_prop_steps = count;
     if (!s.busy()) return 0;
     s.finish_level();
-    s.step(count);
+    s.step(count, due - count + 1, driver);
     return count;
 }
 
 void RagdollWorld::settle() {
     auto& s = *state_;
     s.finish_level();
-    for (unsigned index = 0; index != max_awake_steps && s.busy(); ++index) s.step(1);
+    for (auto& corpse : s.corpses) s.release(corpse);
+    for (unsigned index = 0; index != max_awake_steps && s.busy(); ++index) s.step(1, s.steps_done, nullptr);
     for (auto& corpse : s.corpses) {
         if (corpse.simulated && corpse.awake) s.rest(corpse);
         corpse.previous_position = corpse.position;
@@ -1213,6 +1424,17 @@ bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance,
     if (!corpse || !corpse->simulated) return false;
     s.wake(*corpse);
     interface.AddImpulse(hit.mBodyID, along * impulse, ray.GetPointOnRay(hit.mFraction));
+    if (corpse->powered) {
+        // The part that is hit and the joint above it give way, then the clip pulls them back.
+        const auto part = static_cast<std::size_t>(std::find(corpse->bodies.begin(), corpse->bodies.end(), hit.mBodyID) - corpse->bodies.begin());
+        if (part < corpse->bodies.size()) {
+            corpse->weak[part] = hit_steps;
+            if (const int parent = corpse->model->parts[part].parent; parent >= 0)
+                corpse->weak[static_cast<std::size_t>(parent)] = std::max(corpse->weak[static_cast<std::size_t>(parent)], hit_steps * 2 / 3);
+            corpse->hit = hit_steps;
+        }
+    }
+    if (s.log) std::fprintf(stderr, "ragdoll: %u shot%s, %.0f kg m/s\n", corpse->owner, corpse->powered ? " while dying" : "", impulse);
     return true;
 }
 
@@ -1230,7 +1452,7 @@ void RagdollWorld::blast(pusu::Vec3 center, float radius, float speed) {
             const V3 offset = V3(interface.GetCenterOfMassPosition(body)) - middle;
             const float range = offset.Length();
             if (range >= reach) continue;
-            if (!pushed) { s.wake(corpse); pushed = true; }
+            if (!pushed) { s.wake(corpse); pushed = true; corpse.stagger = stagger_steps; }
             // The same change of speed for every part: the body is thrown, not torn.
             const V3 away = (offset.NormalizedOr(V3::sAxisZ()) + V3(0, 0, .35f)).Normalized();
             interface.AddImpulse(body, away * (speed * (1 - range / reach) * corpse.model->parts[part].mass));
@@ -1245,6 +1467,7 @@ RagdollStats RagdollWorld::stats() const {
     for (const auto& corpse : state_->corpses) {
         result.simulated += corpse.simulated;
         result.awake += corpse.simulated && corpse.awake;
+        result.powered += corpse.simulated && corpse.powered;
         result.bodies += static_cast<unsigned>(corpse.bodies.size());
     }
     return result;

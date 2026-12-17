@@ -10,16 +10,34 @@ namespace {
 // The dying clip is sampled this long before its end to give every body the
 // speed it had in the last animation frames.
 constexpr float handoff_seconds = .05f;
+// The killing round ends at the enemy's hit box; its body lies a little inside it.
+constexpr float killing_round_reach = 48;
+
+template <class Target> struct Driver final : RagdollDriver {
+    Target target_of;
+    explicit Driver(Target target) : target_of(std::move(target)) {}
+    bool target(std::uint32_t owner, double time_ms, std::span<Matrix> pose, Matrix& world, float& progress) override {
+        return target_of(owner, time_ms, pose, world, progress);
+    }
+};
 }
 
 // Corpse ragdolls are a native visual enhancement behind Settings::ragdolls.
 // The original (004164d0, 00414fa0) freezes a body in the last dying frame.
 // Game state is never written here: the actor, its animated Part::pose, its
 // Model::world and everything saved stay exactly as without ragdolls.
+//
+// An enemy's body becomes physical the moment it dies (combat state 4, set by
+// 004164d0). While the dying clip plays, joint motors pull the body towards the
+// clip's pose and let go as it ends (RagdollWorld::State::drive), so rounds and
+// blasts move the part they hit and the body falls onto the real ground. At
+// state 5 (00414fa0: the clip has ended) the motors are off and it is a plain
+// ragdoll. Bodies beyond RagdollWorld::max_awake dying at once wait for state 5.
 
 void Game::begin_ragdolls() {
     ragdolls_.reset();
     ragdoll_props_.clear();
+    ragdoll_shots_.clear();
     for (auto& e : entities_) e.ragdoll = {};
     if (!settings_.ragdolls || !level_ || !collision_) return;
     // The same brushes the character mover stands on: leaf members with mask 0x200.
@@ -43,7 +61,36 @@ void Game::drop_ragdoll(std::uint32_t handle, bool decline) {
     if (decline) ragdoll.state = Entity::Ragdoll::State::declined;
 }
 
-bool Game::start_ragdoll(Entity& e, float interval) {
+bool Game::dying_target(std::uint32_t handle, double time_ms, std::span<Matrix> pose, Matrix& world, float& progress) {
+    if (!handle || handle > entities_.size()) return false;
+    auto& e = entities_[handle - 1];
+    if (e.ragdoll.state != Entity::Ragdoll::State::active || e.ragdoll.part >= e.model.parts.size()) return false;
+    auto& part = e.model.parts[e.ragdoll.part];
+    const Mesh& mesh = *part.mesh;
+    if (pose.size() != mesh.bones.size()) return false;
+    // The clip as it stood at the step's time: physics steps fall between game updates.
+    const double before = std::max(0.0, (static_cast<double>(game_tick_) - time_ms) * .001);
+    std::array<AnimationLayer, 6> layers{};
+    bool sampled = false;
+    for (const auto& playback : character_playbacks_) {
+        if (!playback.active || playback.entity != handle) continue;
+        const auto channel = static_cast<std::size_t>(playback.channel);
+        if (channel >= part.layer_evaluators.size() || !part.layer_evaluators[channel]) continue;
+        const auto& clip = *part.layer_evaluators[channel];
+        const float seconds = static_cast<float>(std::max(0.0, playback.elapsed - before));
+        layers[channel] = {&clip, seconds, playback.blend, false, playback.animation_mode == 4 ? 4u : 1u};
+        if (channel == 0 && clip.duration_seconds() > 0) progress = seconds / clip.duration_seconds();
+        sampled = true;
+    }
+    if (!sampled) return false;
+    ragdoll_locals_.resize(mesh.bones.size());
+    ragdoll_touched_.resize(mesh.bones.size());
+    evaluate_layered_pose(mesh, std::span(layers), pose, ragdoll_locals_, ragdoll_touched_);
+    world = actors_.frame(handle, 1);
+    return true;
+}
+
+bool Game::start_ragdoll(Entity& e, float interval, bool powered) {
     using State = Entity::Ragdoll::State;
     auto& ragdoll = e.ragdoll;
     ragdoll.state = State::declined; // One attempt; a refused body keeps the original frozen pose.
@@ -56,7 +103,7 @@ bool Game::start_ragdoll(Entity& e, float interval) {
     const std::size_t bones = mesh.bones.size();
     try {
         std::span<const Matrix> previous;
-        if (interval > 0 && part->animation_locals.size() == bones && part->animation_touched.size() == bones) {
+        if (interval > 0) {
             std::array<AnimationLayer, 6> layers{};
             bool sampled = false;
             for (const auto& playback : character_playbacks_) {
@@ -69,8 +116,9 @@ bool Game::start_ragdoll(Entity& e, float interval) {
             }
             if (sampled) {
                 ragdoll_previous_.resize(bones);
-                evaluate_layered_pose(mesh, std::span(layers), ragdoll_previous_,
-                                      part->animation_locals, part->animation_touched);
+                ragdoll_locals_.resize(bones);
+                ragdoll_touched_.resize(bones);
+                evaluate_layered_pose(mesh, std::span(layers), ragdoll_previous_, ragdoll_locals_, ragdoll_touched_);
                 previous = ragdoll_previous_;
             }
         }
@@ -99,7 +147,8 @@ bool Game::start_ragdoll(Entity& e, float interval) {
         spawn.previous = previous;
         spawn.interval = previous.empty() ? 0 : interval;
         spawn.world = actors_.frame(e.handle, 1);
-        if (const auto* actor = actors_.find(e.handle)) spawn.standing = actor->position;
+        if (const auto* actor = actors_.find(e.handle)) { spawn.standing = actor->position; spawn.hull = actor->hull; }
+        spawn.powered = powered;
         if (!ragdolls_->spawn(spawn)) return false;
     } catch (const std::exception& error) {
         warn("Ragdoll refused for ", e.name + ": " + error.what());
@@ -130,37 +179,57 @@ void Game::collect_ragdoll_props() {
 void Game::update_ragdolls() {
     if (!ragdolls_) return;
     using State = Entity::Ragdoll::State;
-    bool active = false;
+    // 0: alive or gone, 4: playing its dying clip (004164d0), 5: the clip has ended (00414fa0).
+    const auto stage = [&](const Entity& e) {
+        const auto* actor = e.kind == 1 && e.alive ? actors_.find(e.handle) : nullptr;
+        if (!actor) return 0;
+        if (actor->combat_state == 5) return 5;
+        // The player's own death keeps its camera sequence on the animated body.
+        return actor->combat_state == 4 && e.handle != player_ ? 4 : 0;
+    };
     // A new body must see the props it starts inside (they stay passable for it, see
     // RagdollWorld::spawn). Props are otherwise only kept while a body is simulated.
     const bool spawning = std::any_of(entities_.begin(), entities_.end(), [&](const Entity& e) {
-        const auto* actor = e.kind == 1 && e.alive && e.ragdoll.state == State::none ? actors_.find(e.handle) : nullptr;
-        return actor && actor->combat_state == 5;
+        const int now = e.ragdoll.state == State::none || e.ragdoll.state == State::waiting ? stage(e) : 0;
+        return now == 5 || (now == 4 && e.ragdoll.state == State::none);
     });
     if (spawning) {
         collect_ragdoll_props();
         ragdolls_->set_props(ragdoll_props_);
     }
+    bool active = false, started = false;
     for (auto& e : entities_) {
         if (e.kind != 1) continue;
         auto& ragdoll = e.ragdoll;
         if (ragdoll.state == State::declined) continue;
-        const auto* actor = e.alive ? actors_.find(e.handle) : nullptr;
-        // 00414fa0 sets state 5 when the dying clip has reached its end.
-        const bool corpse = actor && actor->combat_state == 5;
+        const int now = stage(e);
         if (ragdoll.state == State::active) {
             const bool same = ragdoll.part < e.model.parts.size() &&
                               e.model.parts[ragdoll.part].pose.size() == ragdoll.pose.size();
-            if (!corpse) drop_ragdoll(e.handle, false);
+            if (!now) drop_ragdoll(e.handle, false);
             else if (!same) drop_ragdoll(e.handle, true);
-        } else if (corpse) start_ragdoll(e, handoff_seconds);
+            else if (now == 5) ragdolls_->release(e.handle);
+        } else if (now == 4 && ragdoll.state == State::none) {
+            if (ragdolls_->can_power()) started |= start_ragdoll(e, 0, true);
+            else ragdoll.state = State::waiting;
+        } else if (now == 5) start_ragdoll(e, handoff_seconds, false);
+        else if (!now) ragdoll.state = State::none;
         active |= ragdoll.state == State::active;
     }
+    // The round that killed an enemy reached its hit box before the body existed.
+    if (started)
+        for (const auto& round : ragdoll_shots_)
+            if (round.target && round.target <= entities_.size() && ragdolls_->powered(round.target))
+                ragdolls_->shot(round.origin, round.direction, round.distance + killing_round_reach, round.impulse);
+    ragdoll_shots_.clear();
     if (ragdolls_->due(game_tick_) && ragdolls_->needs_props()) {
         collect_ragdoll_props();
         ragdolls_->set_props(ragdoll_props_);
     }
-    ragdolls_->advance(game_tick_);
+    Driver clips([this](std::uint32_t owner, double time_ms, std::span<Matrix> pose, Matrix& world, float& progress) {
+        return dying_target(owner, time_ms, pose, world, progress);
+    });
+    ragdolls_->advance(game_tick_, &clips);
     if (!active) return;
     for (auto& e : entities_) {
         auto& ragdoll = e.ragdoll;
@@ -194,7 +263,7 @@ void Game::restore_ragdolls() {
     for (auto& e : entities_) {
         if (e.kind != 1 || !e.alive) continue;
         const auto* actor = actors_.find(e.handle);
-        if (actor && actor->combat_state == 5) any |= start_ragdoll(e, 0);
+        if (actor && actor->combat_state == 5) any |= start_ragdoll(e, 0, false);
     }
     if (!any) return;
     ragdolls_->settle();

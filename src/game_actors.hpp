@@ -185,7 +185,8 @@ struct CombatHooks {
     std::function<void(const ActorHit&, Vec3, int)> impact;
     // Native enhancement: a bullet's path (origin, direction, length, body damage)
     // may push a ragdolled corpse. Never affects the trace, damage or random stream.
-    std::function<void(Vec3, Vec3, float, float)> corpse_shot;
+    // Every round: origin, direction, distance to what it hit, body damage, the entity hit.
+    std::function<void(Vec3, Vec3, float, float, EntityHandle)> corpse_shot;
     std::function<void(EntityHandle, bool, Vec3, const Trace&)> land_sound;
     std::function<void(Vec3, Vec3, Bounds)> triggers;
     std::function<void(EntityHandle, Vec3, const ActorHit&, std::string_view)> material_action;

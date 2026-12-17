@@ -64,6 +64,49 @@ struct RagdollViewProbe {
         return false;
     }
 
+    // The pelvis of the animated (original) body.
+    static bool animated_pelvis(Game& g, std::uint32_t bot, Vec3& out) {
+        const auto& e = g.entities_[bot - 1];
+        for (const auto& part : e.model.parts) {
+            if (!part.mesh || part.pose.size() != part.mesh->bones.size() || part.pose.empty()) continue;
+            const int bone = pelvis_bone(*part.mesh);
+            if (bone < 0) continue;
+            out = transform_point(multiply(g.actors_.frame(bot, 1), part.pose[std::size_t(bone)]), {});
+            return true;
+        }
+        return false;
+    }
+    // Drawn world position of a named bone.
+    static bool drawn_bone(Game& g, std::uint32_t bot, const char* name, Vec3& out) {
+        const auto& e = g.entities_[bot - 1];
+        for (std::size_t p = 0; p != e.model.parts.size(); ++p) {
+            const auto& part = e.model.parts[p];
+            if (!part.mesh || part.pose.size() != part.mesh->bones.size() || part.pose.empty()) continue;
+            for (std::size_t b = 0; b != part.mesh->bones.size(); ++b) {
+                if (part.mesh->bones[b].name != name) continue;
+                if (e.ragdoll.state == State::active && e.ragdoll.part == p) out = transform_point(multiply(e.ragdoll.world, e.ragdoll.pose[b]), {});
+                else out = transform_point(multiply(g.actors_.frame(bot, 1), part.pose[b]), {});
+                return true;
+            }
+        }
+        return false;
+    }
+    static constexpr const char* bones[] = {"Bip01 Pelvis", "Bip01 Spine", "Bip01 Spine1", "Bip01 Head", "Bip01 L UpperArm",
+        "Bip01 L Forearm", "Bip01 L Hand", "Bip01 R UpperArm", "Bip01 R Forearm", "Bip01 R Hand", "Bip01 L Thigh",
+        "Bip01 L Calf", "Bip01 L Foot", "Bip01 R Thigh", "Bip01 R Calf", "Bip01 R Foot"};
+    // A round from 300 units away along +X (turned by `yaw`), at a named bone.
+    static bool fire(Game& g, std::uint32_t bot, const char* bone, float yaw, bool killing) {
+        Vec3 target{};
+        if (!drawn_bone(g, bot, bone, target)) throw std::runtime_error("no such bone");
+        // A point a little along the bone, inside its body part.
+        const Vec3 direction{std::cos(yaw), std::sin(yaw), 0};
+        const Vec3 origin = target - direction * 300.f;
+        if (killing) {
+            g.ragdoll_shots_.push_back({origin, direction, 290.f, 57.f, bot});
+            return true;
+        }
+        return g.ragdolls_->shot(origin, direction, 400, 57);
+    }
     static void scan(Game& g) {
         std::vector<Vec3> centres{g.actors_.player()->position};
         for (const auto& e : g.entities_) {
@@ -139,7 +182,13 @@ struct RagdollViewProbe {
         a = g.actors_.find(bot);
         if (site.region >= 0) a->hit_region = site.region;
         if (site.has_seed) g.actors_.random_state_ = site.seed;
+        Vec3 standing{};
+        pelvis(g, bot, standing);
+        // RAGDOLL_KILLSHOT=bone: the killing round hits that bone (the game finds its hit box 10 units short).
+        if (const char* bone = std::getenv("RAGDOLL_KILLSHOT")) fire(g, bot, bone, .5f, true);
         g.actors_.hurt(bot, 100000, g.player_);
+        // RAGDOLL_PASSIVE: as when eight bodies are already dying, the body starts at the clip's end.
+        if (std::getenv("RAGDOLL_PASSIVE")) g.entities_[bot - 1].ragdoll.state = State::waiting;
         const Vec3 at = a->position;
         Vec3 normal{};
         const float under = ground(g, at, 0, 400, &normal);
@@ -147,55 +196,101 @@ struct RagdollViewProbe {
                     at.x, at.y, at.z, site.yaw, bot, g.entities_[bot - 1].name.c_str(), a->animation.c_str(), site.region, site.seed,
                     at.z - under, std::acos(std::clamp(normal.z, -1.f, 1.f)) * 57.2958f,
                     (g.collision_->point_contents(at) & 1) ? "INSIDE SOLID" : "free");
+        if (std::getenv("RAGDOLL_BRUSHES")) {
+            // Solid brushes around the standing hull, as the ragdoll world sees them.
+            const auto& level = *g.level_;
+            const auto inside = [&](std::size_t b, Vec3 p) {
+                const auto& brush = level.brushes[b];
+                for (std::uint32_t k = 0; k != brush.side_count; ++k) {
+                    const auto& plane = level.planes[level.brush_sides[brush.first_side + k].plane];
+                    if (dot(plane.normal, p) - plane.distance > 0) return false;
+                }
+                return true;
+            };
+            const auto t = g.collision_->trace(at, at - Vec3{0, 0, 400}, Bounds{}, 0x200);
+            std::printf("  ground trace from the hull centre: brush %d at %.1f\n", t.brush, t.end.z);
+            const auto& hull = a->hull;
+            for (const auto b : level.leaf_brushes) {
+                if (!(g.collision_->brush_trace_mask(b) & 0x200u)) continue;
+                const bool c = inside(b, at), top = inside(b, at + Vec3{0, 0, hull.maximum.z - 1}),
+                           bottom = inside(b, at + Vec3{0, 0, hull.minimum.z + 1}), below = inside(b, at + Vec3{0, 0, hull.minimum.z - 4});
+                if (c || top || bottom || below)
+                    std::printf("  brush %u: centre %d top %d feet %d under the feet %d\n", b, c, top, bottom, below);
+            }
+        }
         std::fflush(stdout);
-        // Pelvis every step until 2 s after the hand-off.
-        std::vector<Vec3> trail;
-        std::vector<std::uint32_t> ticks;
-        int handoff = -1;
-        for (int i = 0; i != 25 * 60; ++i) {
+        // Drawn pelvis every 1/60 s from the kill until the body rests 4 s after the clip's end.
+        std::vector<Vec3> trail{standing};
+        std::vector<float> follow; // Drawn pelvis to the clip's pelvis while dying.
+        int handoff = -1, release = -1;
+        for (int i = 0; i != 30 * 60; ++i) {
             g.actors_.player()->health = health;
             advance(g);
             Vec3 p{};
             if (!pelvis(g, bot, p)) throw std::runtime_error("No skinned part");
             trail.push_back(p);
-            ticks.push_back(g.game_tick_);
-            if (handoff < 0 && g.entities_[bot - 1].ragdoll.state == State::active) handoff = int(trail.size()) - 1;
-            if (handoff < 0 && g.entities_[bot - 1].ragdoll.state == State::declined) { std::printf("  ragdoll declined\n"); return; }
-            if (handoff >= 0 && int(trail.size()) - handoff > 4 * 60 && g.ragdolls_->stats().awake == 0) break;
+            const int index = int(trail.size()) - 1;
+            // RAGDOLL_SHOT=frame:bone fires one round at a bone while the body dies; RAGDOLL_BONES prints every part.
+            if (const char* shot = std::getenv("RAGDOLL_SHOT")) {
+                int at = 0; char bone[64]{};
+                if (std::sscanf(shot, "%d:%63[^\n]", &at, bone) == 2 && index == at)
+                    std::printf("  shot at frame %d %s: %s\n", index, bone, fire(g, bot, bone, .5f, false) ? "hit" : "missed");
+            }
+            if (std::getenv("RAGDOLL_BONES")) {
+                std::printf("  bones %d", index);
+                for (const char* name : bones) { Vec3 b{}; drawn_bone(g, bot, name, b); std::printf(" %.2f,%.2f,%.2f", b.x, b.y, b.z); }
+                std::printf("\n");
+            }
+            if (Vec3 clip{}; release < 0 && g.actors_.find(bot)->combat_state == 4 && animated_pelvis(g, bot, clip))
+            {
+                follow.push_back(length(clip - p));
+                if (std::getenv("RAGDOLL_FOLLOW") && index % 6 == 0)
+                    std::printf("  follow %+5d ms drawn %.0f,%.0f,%.0f clip %.0f,%.0f,%.0f off %.1f\n", (index - 1) * 1000 / 60,
+                                p.x, p.y, p.z, clip.x, clip.y, clip.z, length(clip - p));
+            }
+            const auto state = g.entities_[bot - 1].ragdoll.state;
+            if (handoff < 0 && state == State::active) handoff = index;
+            if (release < 0 && g.actors_.find(bot)->combat_state == 5) release = index;
+            if (state == State::declined) { std::printf("  ragdoll declined\n"); return; }
+            if (release >= 0 && index - release > 4 * 60 && g.ragdolls_->stats().awake == 0) break;
         }
-        if (handoff < 0) { std::printf("  no hand-off\n"); return; }
-        const Vec3 start = trail[std::size_t(handoff)];
-        const float below = ground(g, start, 10, 600);
-        for (int i = std::max(0, handoff - 18); i < std::min<int>(int(trail.size()), handoff + 60); i += 3) {
+        if (handoff < 0 || release < 0) { std::printf("  no hand-off\n"); return; }
+        const auto speed = [&](int i) { return i > 0 ? length(trail[std::size_t(i)] - trail[std::size_t(i - 1)]) * 60.f : 0.f; };
+        for (int i = 0; i < std::min<int>(int(trail.size()), release + 60); i += (i < release - 12 ? 6 : 3)) {
             const Vec3 p = trail[std::size_t(i)];
-            const Vec3 v = i > 0 ? (p - trail[std::size_t(i - 1)]) * 60.f : Vec3{};
-            std::printf("  %+5d ms pelvis %8.1f %8.1f %8.1f  d %6.1f %6.1f %6.1f  speed %6.0f\n", (i - handoff) * 1000 / 60,
-                        p.x, p.y, p.z, p.x - start.x, p.y - start.y, p.z - start.z, length(v));
+            std::printf("  %+5d ms%s pelvis %8.1f %8.1f %8.1f  d %6.1f %6.1f %6.1f  speed %6.0f\n", (i - release) * 1000 / 60,
+                        i == handoff ? " H" : i == release ? " R" : "  ", p.x, p.y, p.z, p.x - standing.x, p.y - standing.y,
+                        p.z - standing.z, speed(i));
         }
-        float peak = 0, rise = 0, peak_before = 0;
-        for (int i = std::max(1, handoff - 6); i <= handoff; ++i)
-            peak_before = std::max(peak_before, length(trail[std::size_t(i)] - trail[std::size_t(i - 1)]) * 60.f);
-        int peak_at = 0;
-        for (int i = handoff + 1; i <= std::min<int>(int(trail.size()) - 1, handoff + 30); ++i) {
-            const float s = length(trail[std::size_t(i)] - trail[std::size_t(i - 1)]) * 60.f;
-            if (s > peak) { peak = s; peak_at = i - handoff; }
-            rise = std::max(rise, trail[std::size_t(i)].z - start.z);
-        }
+        float peak_dying = 0, peak_after = 0, rise = -1e9f;
+        for (int i = handoff + 1; i <= release; ++i) peak_dying = std::max(peak_dying, speed(i));
+        for (int i = release + 1; i <= std::min<int>(int(trail.size()) - 1, release + 30); ++i) peak_after = std::max(peak_after, speed(i));
+        for (int i = handoff; i != int(trail.size()); ++i) rise = std::max(rise, trail[std::size_t(i)].z - trail[std::size_t(handoff)].z);
+        const Vec3 at_release = trail[std::size_t(release)];
+        const float hang = at_release.z - ground(g, at_release, 10, 600);
         // Did the body pass through the level? The pelvis inside a solid brush, or a straight
-        // line from the hand-off to the rest place that crosses one.
+        // line from the kill to the rest place that crosses one.
         const bool inside = (g.collision_->point_contents(trail.back()) & 1) != 0;
-        const bool crossed = g.collision_->trace(start, trail.back(), Bounds{}, 0x200).hit;
+        const bool crossed = g.collision_->trace(standing, trail.back(), Bounds{}, 0x200).hit;
         const float rest_floor = ground(g, trail.back(), 4, 600);
         std::printf("  rest pelvis %.0f,%.0f,%.0f: %s, %s, %.0f above the ground below it\n", trail.back().x, trail.back().y,
                     trail.back().z, inside ? "INSIDE SOLID" : "in open space", crossed ? "PATH CROSSES A BRUSH" : "clear path",
                     trail.back().z - rest_floor);
-        const Vec3 half = trail[std::size_t(std::min<int>(int(trail.size()) - 1, handoff + 30))] - start;
-        const Vec3 rest = trail.back() - start;
-        std::printf("  result: pelvis %.0f above ground at hand-off; clip end speed %.0f; first 0.5 s: peak %.0f u/s at +%d ms, "
-                    "rise %.1f, moved %.1f (horizontal %.1f, vertical %.1f); rest %.0f s after: moved %.1f (h %.1f, v %.1f)\n",
-                    start.z - below, peak_before, peak, peak_at * 1000 / 60, rise, length(half),
-                    std::hypot(half.x, half.y), half.z, double(trail.size() - std::size_t(handoff)) / 60, length(rest),
-                    std::hypot(rest.x, rest.y), rest.z);
+        const Vec3 half = trail[std::size_t(std::min<int>(int(trail.size()) - 1, release + 30))] - at_release;
+        const Vec3 rest = trail.back() - at_release;
+        std::printf("  result: dying %.2f s; physical from %+.2f s; pelvis %.0f above ground at the clip end; peak speed dying %.0f, "
+                    "after the end %.0f u/s; highest rise %.1f; 0.5 s after the end moved %.1f (h %.1f, v %.1f); rest moved %.1f "
+                    "(h %.1f, v %.1f)\n", (release - 1) / 60.0, (handoff - 1) / 60.0, hang, peak_dying, peak_after, rise,
+                    length(half), std::hypot(half.x, half.y), half.z, length(rest), std::hypot(rest.x, rest.y), rest.z);
+        if (!follow.empty()) {
+            std::sort(follow.begin(), follow.end());
+            std::printf("  clip: drawn pelvis from the clip's pelvis while dying: median %.1f, at 90%% %.1f, at most %.1f\n",
+                        follow[follow.size() / 2], follow[follow.size() * 9 / 10], follow.back());
+        }
+        if (g.ragdolls_) {
+            const auto st = g.ragdolls_->stats();
+            std::printf("  cost: worst step %.3f ms\n", st.worst_step_ms);
+        }
     }
 };
 }
