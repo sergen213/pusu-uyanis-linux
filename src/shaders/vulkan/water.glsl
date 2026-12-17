@@ -28,6 +28,7 @@ layout(set=1,binding=1) uniform sampler2D water_scene;    // the scene behind th
 layout(set=1,binding=2) uniform sampler2D water_depth;    // its view depth in world units, 1e30 where open
 layout(set=1,binding=3) uniform sampler2D water_ripples;  // r height, gb slope, a whitewater
 layout(set=1,binding=4) uniform sampler2D water_caustics; // light gain on a bed plane, tile mean 1
+layout(set=1,binding=5) uniform sampler2D water_noise;    // calm-surface noise tile: height, gradient
 
 const float kWaterM=55.0;
 const float kWaterPi=3.14159265;
@@ -49,28 +50,18 @@ vec3 waterNoise(vec2 p) { // value noise in [0, 1] and its gradient
     float k=a-b-c+d;
     return vec3(a+(b-a)*u.x+(c-a)*u.y+k*u.x*u.y,du*vec2(b-a+k*u.y,c-a+k*u.x));
 }
-// Four octaves. Octaves finer than about four pixels fade to their mean, so far water does not shimmer.
-vec3 waterFbm(vec2 x,float px) {
-    vec3 acc=vec3(0.0);
-    float a=0.5,f=1.0,norm=0.0;
-    for(int i=0;i<4;++i) {
-        float k=a*(1.0-smoothstep(0.25,0.5,px*f));
-        vec3 n=k>0.0?waterNoise(x*f+vec2(17.3,5.1)*float(i)):vec3(0.0);
-        acc+=vec3(k*n.x+(a-k)*0.5,k*f*n.yz);
-        norm+=a;
-        a*=0.5;f*=2.03;
-    }
-    return acc/norm;
-}
+// Four octaves of value noise from the tile (water_noise.frag): x in base lattice cells, z the height, gradient per
+// cell. Its mip chain fades octaves finer than a few pixels to their mean, so far water does not shimmer.
+vec3 waterFbm(vec2 x) { return texture(water_noise,x*(1.0/8.0)).rgb; }
 const mat2 kWaterRot=mat2(0.8,0.6,-0.6,0.8);
 const float kWaterLambdaA=2.0*kWaterM,kWaterLambdaB=1.4*kWaterM;
 const float kWaterNormalAmp=0.12*kWaterM;
-vec3 waterLayerA(vec2 p,float t,float footprint) {
-    vec3 n=waterFbm(p/kWaterLambdaA+t*vec2(0.10,0.02),footprint/kWaterLambdaA);
+vec3 waterLayerA(vec2 p,float t) {
+    vec3 n=waterFbm(p/kWaterLambdaA+t*vec2(0.10,0.02));
     return vec3(n.x,n.yz*(kWaterNormalAmp/kWaterLambdaA));
 }
-vec3 waterLayerB(vec2 p,float t,float footprint) {
-    vec3 n=waterFbm(kWaterRot*p/kWaterLambdaB+t*vec2(-0.04,0.12),footprint/kWaterLambdaB);
+vec3 waterLayerB(vec2 p,float t) {
+    vec3 n=waterFbm(kWaterRot*p/kWaterLambdaB+t*vec2(-0.04,0.12));
     return vec3(n.x,transpose(kWaterRot)*n.yz*(kWaterNormalAmp/kWaterLambdaB));
 }
 // The interactive field at world p: xy the height gradient, z the height, w its Laplacian (negative on crests).
@@ -97,13 +88,6 @@ float waterFieldFoam(vec2 p,float surface_z) {
 vec3 waterWorld(vec2 uv,float view_depth) {
     vec2 ndc=vec2(2.0*uv.x-1.0,1.0-2.0*uv.y);
     return frame.camera_time.xyz+view_depth*(water.ray_z.xyz+ndc.x*water.ray_x.xyz+ndc.y*water.ray_y.xyz);
-}
-vec2 waterScreen(vec3 q,out bool inside,out float view_depth) {
-    vec4 clip=frame.view_projection*vec4(q,1.0);
-    view_depth=clip.w;
-    vec2 uv=vec2(clip.x/max(clip.w,1e-4)*0.5+0.5,0.5-0.5*clip.y/max(clip.w,1e-4));
-    inside=clip.w>0.0&&all(greaterThan(uv,vec2(0.0)))&&all(lessThan(uv,vec2(1.0)));
-    return uv;
 }
 float waterEdgeFade(vec2 uv,float size) {
     vec2 e=clamp(min(uv,1.0-uv)/size,0.0,1.0);
@@ -161,6 +145,34 @@ float waterSpecular(vec3 n,vec3 v,vec3 l,float a) {
 }
 vec3 waterLinear(vec3 c) { return frame.flags.x!=0u?max(c,vec3(0.0)):pusu_decode(clamp(c,0.0,1.0)); }
 float waterLuminance(vec3 c) { return dot(c,vec3(0.2126,0.7152,0.0722)); }
+#ifdef PUSU_RAY_QUERY
+// The refracted ray traced through the world where the screen march loses it (it leaves the screen or passes behind
+// a foreground object): the colour of the first opaque surface and the length of water crossed. `footprint` is the
+// pixel's width on the surface; derivatives must come from the caller, this runs per pixel.
+bool waterRayRefraction(vec3 p,vec3 d,float max_t,float footprint,float dist,out vec3 colour,out float t) {
+    colour=vec3(0.0);t=0.0;
+    float epsilon=pusu_ray_epsilon(p);
+    vec3 origin=p+d*epsilon*4.0;
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query,pusu_tlas,gl_RayFlagsCullBackFacingTrianglesEXT,0xff,origin,epsilon*0.25,d,max_t);
+    float spread=footprint/max(dist,1.0);
+    while(rayQueryProceedEXT(query)) {
+        float candidate=rayQueryGetIntersectionTEXT(query,false);
+        if(pusu_ray_candidate(query,origin,d,footprint+spread*candidate))rayQueryConfirmIntersectionEXT(query);
+    }
+    if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)return false;
+    uint hit_instance,hit_triangle;
+    if(!pusu_ray_triangle(query,true,hit_instance,hit_triangle))return false;
+    PusuSurface hit=pusu_triangle_surface(hit_triangle,rayQueryGetIntersectionBarycentricsEXT(query,true));
+    if(!pusu_ray_surface_valid(hit))return false;
+    t=rayQueryGetIntersectionTEXT(query,true);
+    vec3 unused;
+    vec4 c=pusu_evaluate_hit(hit_instance,hit,origin,d,-2.0-(footprint+spread*t),false,unused);
+    if(!pusu_finite(c.rgb))return false;
+    colour=waterLinear(c.rgb);
+    return true;
+}
+#endif
 // The baked light over this body: direction to the dominant source (xyz) and its colour, from the level light grid.
 void waterBakedLight(WaterBody body,vec2 p,out vec3 direction,out vec3 colour,out float directed_share) {
     vec2 size=body.shape.zw;
@@ -245,8 +257,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     float nfade=1.0/(1.0+dist/(60.0*kWaterM));
     float calm=kind==1?0.45:1.0;
     vec2 drift=p.xy-body.flow.xy*t;
-    int skip=int(water.clock.w+0.5);
-    vec3 la=vec3(0),lb=vec3(0);if((skip&4)==0){la=waterLayerA(drift,t*calm,footprint);lb=waterLayerB(drift,t*calm,footprint);}
+    vec3 la=waterLayerA(drift,t*calm),lb=waterLayerB(drift,t*calm);
     vec2 slope=0.5*(la.yz+lb.yz)*nfade*body.flow.w;
     if(body.shape.x>0.0) {
         // A slow harbour swell: two long crossing waves, slopes only (the authored mesh already heaves).
@@ -275,11 +286,9 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     float cdepth=open?depth:depth+kWaterM*(jump?smoothstep(0.02*kWaterM,0.1*kWaterM,depth):smoothstep(0.5*kWaterM,1.5*kWaterM,run));
 
     vec3 direction,light_colour;float directed;
-    if((skip&8)!=0){direction=vec3(0,0,1);light_colour=vec3(1);directed=0.5;}else
     waterBakedLight(body,p.xy,direction,light_colour,directed);
     if(frame.flags.w!=0u&&frame.light_color.w>0.0){direction=frame.light_direction.xyz;directed=1.0;}
 
-    if((skip&16)!=0)return vec4(direction*directed+light_colour+cdepth*1e-6+n,1.0);
     // Refraction: marched where the water is deep enough to matter, else the normal offset scaled by how far the
     // bed lies behind the surface. A sample that lands in front of the surface or above it is not under the water.
     vec3 rd=refract(-view,n,1.0/kWaterIor);
@@ -290,6 +299,14 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
        dot(waterWorld(huv,textureLod(water_depth,huv,0.0).r)-p,up)<0.4) {
         traced=true;ruv=huv;path=ht;
     }
+    vec3 traced_colour=vec3(0.0);
+    bool ray_refracted=false;
+#ifdef PUSU_RAY_QUERY
+    // With ray queries the march's failures are traced through the world instead of guessed from the screen.
+    if(!traced&&!open&&depth>0.25*kWaterM&&frame.flags.z!=0u&&waterRayRefraction(p,rd,30.0*kWaterM,footprint,dist,traced_colour,ht)) {
+        traced=ray_refracted=true;path=ht;
+    }
+#endif
     if(!traced) {
         float ds=open?1e5:sd0;
         ruv=uv+slope*(0.6*clamp((ds-surface_depth)/max(ds,1.0),0.0,0.25));
@@ -298,13 +315,12 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         if(sd<surface_depth||(sd<kWaterOpen&&dot(bed-p,up)>0.0)){ruv=uv;sd=sd0;bed=bed0;}
         path=sd>=kWaterOpen?1e5:distance(p,bed);
     }
-    if((skip&32)!=0)return vec4(vec3(path*0.001)+ruv.xyy+n,1.0);
     float rsd=textureLod(water_depth,ruv,0.0).r;
     vec3 rbed=waterWorld(ruv,rsd);
-    float down=rsd>=kWaterOpen?1e5:max(dot(p-rbed,up),0.0);
     vec3 seen=waterLinear(textureLod(water_scene,ruv,0.0).rgb);
-    if((skip&64)!=0)return vec4(seen*down*0.01+n,1.0);
-    if((skip&2)==0&&rsd<kWaterOpen&&directed>0.0&&direction.z>0.05) {
+    if(ray_refracted){rbed=p+rd*path;rsd=dist+path;seen=traced_colour;}
+    float down=rsd>=kWaterOpen?1e5:max(dot(p-rbed,up),0.0);
+    if(rsd<kWaterOpen&&directed>0.0&&direction.z>0.05) {
         float bed_view=max(rsd,1.0);
         float pixel=bed_view*length(water.ray_y.xyz)*2.0*water.screen.w;
         vec3 gain=waterCaustics(rbed,p.z,direction,pixel,bed_view);
@@ -318,7 +334,6 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         }
         seen*=mix(vec3(1.0),gain,0.6*directed*water.clock.y);
     }
-    if((skip&128)!=0)return vec4(seen+n,1.0);
     vec3 transmittance=exp(-sigma*min(path,1e5));
     vec3 refracted=seen*transmittance*exp(-sigma*min(down,1e5))+deep*(1.0-transmittance);
 
@@ -344,7 +359,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     } else
 #endif
     // Looking steeply down, water mirrors a fiftieth of the light: the capture stands in and the march is saved.
-    if((skip&1)==0&&fresnel>0.03&&waterTrace(p+up*0.5,rs,40.0*kWaterM,2.0*kWaterM,huv,ht)) {
+    if(fresnel>0.03&&waterTrace(p+up*0.5,rs,40.0*kWaterM,2.0*kWaterM,huv,ht)) {
         confidence=waterEdgeFade(huv,0.08)*(1.0-smoothstep(0.6,1.0,ht/(40.0*kWaterM)))*smoothstep(0.03,0.05,fresnel);
         reflected=mix(reflected,waterLinear(textureLod(water_scene,huv,0.0).rgb),confidence);
     }
@@ -358,21 +373,31 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     if(frame.flags.w!=0u&&frame.light_color.w>0.0)
         glint+=frame.light_color.rgb*(frame.light_color.w*waterSpecular(n,view,frame.light_direction.xyz,alpha));
     else if(directed>0.0)
-        glint+=light_colour*(directed*waterSpecular(n,view,direction,0.14));
+        // The light grid's direction drifts across a body: a broad lobe, so the drift reads as sheen, not as a crisp arc.
+        glint+=light_colour*(directed*waterSpecular(n,view,direction,0.3));
     for(int i=0;i<frame.area_lights.length();++i) {
         GpuAreaLight lamp=frame.area_lights[i];
         if(lamp.center_area.w<=0.0)break;
         vec3 l=lamp.center_area.xyz-p;
         float ld=length(l),facing=-dot(lamp.normal.xyz,l/max(ld,1e-3));
         if(facing<=0.0||ld<=1.0)continue;
+        // A lamp level with the water lies at the mirror's horizon: no highlight on the open surface.
+        float elevation=smoothstep(0.05,0.3,dot(l,up)/ld);
+        if(elevation<=0.0)continue;
         float spread=clamp(0.12+0.5*sqrt(lamp.center_area.w)/ld,0.12,0.6);
         float solid=lamp.center_area.w*facing/(kWaterPi*ld*ld+lamp.center_area.w*facing);
-        glint+=pusu_decode(lamp.color.rgb)*(lamp.color.a*solid*waterSpecular(n,view,l/ld,spread));
+        glint+=pusu_decode(lamp.color.rgb)*(elevation*lamp.color.a*solid*waterSpecular(n,view,l/ld,spread));
     }
     c+=min(glint,vec3(3.0))*shore;
     // Wave-field crests catch light and troughs darken: fronts read as lines, sloshing stays a tilt.
     float bend=-(640.0*kWaterM/290.0)*wave.w,crest=sign(bend)*smoothstep(2.0,20.0,abs(bend))*shore;
     c=mix(c,crest>0.0?reflected:c*0.5,0.45*abs(crest));
+    // Shallow pools seen from above show almost no refraction or mirror change across a ring: what reads is the lamp
+    // in the ring's flanks. Flanks tipped toward the half-way direction of light and eye brighten, the others dim.
+    vec3 half_way=normalize(direction+view);
+    float flank=dot(wave.xy,half_way.xy)/max(half_way.z,0.25);
+    float flank_fade=field_fade*shore;
+    c=c*mix(1.0,clamp(1.0+6.0*flank,0.4,2.5),flank_fade)+light_colour*(directed*0.5*max(flank,0.0)*flank_fade);
     // The field's whitewater: churned water is white whatever the light's hue, lit by how bright the place is.
     float churn=waterFieldFoam(p.xy,body.shape.y)*field_fade;
     if(churn>0.0) {
@@ -393,7 +418,6 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     else if(debug_view==6)c=clamp(vec3(0.5+wave.z/(0.3*kWaterM),0.5+2.0*wave.xy),0.0,1.0);
     else if(debug_view==7)c=vec3(clamp(depth/(1.0*kWaterM),0.0,1.0),directed,shore);
 
-    if((skip&8)!=0)c=vec3(0.1,0.2,0.3);
     vec4 result=vec4(pusu_encode(max(c,vec3(0.0))),1.0);
     if(base!=0xffffffffu||cube!=0xffffffffu)result=pusu_fog_pass(base!=0xffffffffu?base:cube,result,fog_depth);
     if(frame.flags.x!=0u)result.rgb=pusu_decode(result.rgb);

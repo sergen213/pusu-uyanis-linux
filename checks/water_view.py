@@ -17,21 +17,30 @@ from ray_ao import build_probe
 # to wait for (some chapters open on a cut or a fade).
 VIEWS = {
     "canal": ("surlar_3", (1000, 304, 130), (1700, 304, 44), (1400, 304, 44), 4000),
-    "cave-pool": ("magara_1", (1327, 237, -634), (1098, 237, -704), (1098, 237, -704), 4000),
+    "cave-pool": ("magara_1", (1290, 300, -630), (960, 200, -704), (1100, 237, -704), 40000),
     "cave-lake": ("magara_2", (-1128, -600, -430), (-1128, -1250, -500), (-1128, -900, -500), 4000),
     "cell": ("askeri_us_1", (-7300, 500, -1850), (-7300, 230, -1918), (-7300, 230, -1916), 4000),
     "green-pool": ("askeri_us_1", (-4340, -598, -2002), (-4655, -598, -2072), (-4550, -598, -2072), 4000),
     "cellar": ("surlar_4", (-3727, 2192, -898), (-4000, 1786, -968), (-3880, 1960, -968), 4000),
-    "well": ("surlar_4", (-1738, 2000, -1138), (-1872, 2000, -1208), (-1872, 2000, -1208), 4000),
+    "well": ("surlar_4", (-1790, 2000, -1110), (-1900, 2000, -1208), (-1872, 2000, -1208), 4000),
     "puddle": ("surlar_1", (82, -2196, -242), (-69, -2196, -312), (-69, -2196, -312), 4000),
-    "harbour": ("haydarpasa_limani", (-1060, 3924, -1078), (-2000, 3924, -1148), (-1400, 3924, -1148), 15000),
+    "harbour": ("haydarpasa_limani", (-1060, 3700, -950), (-2600, 5200, -1148), (-1600, 4300, -1148), 50000),
+    "open-sea": ("haydarpasa_limani", (1500, 3700, -900), (1500, 7400, -1148), (1500, 4600, -1148), 50000),
 }
 
 PROBE = r"""
-        if (scene.level && scene.tick_milliseconds >= @TICK@) {
+        static const auto water_view = [] {
+            // PUSU_WATER_VIEW: eye xyz, target xyz, splash xyz, tick, bench (0/1).
+            std::array<float, 11> v{};
+            std::istringstream in(std::getenv("PUSU_WATER_VIEW") ? std::getenv("PUSU_WATER_VIEW") : "");
+            for (auto& value : v) if (!(in >> value)) throw std::runtime_error("PUSU_WATER_VIEW needs 11 numbers");
+            return v;
+        }();
+        if (scene.level && scene.tick_milliseconds >= std::uint32_t(water_view[9])) {
             auto view = scene;
             auto config = settings;
-            const pusu::Vec3 eye{@EYE@}, target{@TARGET@}, splash{@SPLASH@};
+            const pusu::Vec3 eye{water_view[0], water_view[1], water_view[2]}, target{water_view[3], water_view[4], water_view[5]},
+                splash{water_view[6], water_view[7], water_view[8]};
             const auto forward = pusu::normalized(target - eye);
             const auto right = pusu::normalized(pusu::cross(forward, pusu::Vec3{0, 0, 1}));
             const auto up = pusu::cross(right, forward);
@@ -42,7 +51,8 @@ PROBE = r"""
             view.particles = {};
             view.water_waders = {};
             std::cerr << "Water device " << renderer.hardware().renderer << '\n'
-                      << "Water tick " << scene.tick_milliseconds << '\n';
+                      << "Water tick " << scene.tick_milliseconds << '\n'
+                      << "Water fog " << (scene.fog.enabled ? 1 : 0) << '\n';
             auto draw = [&](int quality, bool keep) {
                 config.water_quality = quality;
                 renderer.apply_settings(config);
@@ -62,7 +72,7 @@ PROBE = r"""
                 draw(1, frame == 15 || frame == 60);
             }
             view.water_events = {};
-            if (@BENCH@) {
+            if (water_view[10] != 0) {
                 renderer.vulkan()->set_gpu_timing(true);
                 for (int quality : {0, 1, 0, 1}) {
                     for (int frame = 0; frame < 4; ++frame) draw(quality, false);
@@ -80,11 +90,7 @@ PROBE = r"""
 """
 
 
-def vector(values):
-    return ", ".join(f"{float(v)}f" for v in values)
-
-
-def replay(binary, data, run, chapter, args):
+def replay(binary, data, run, chapter, args, view):
     run.mkdir(parents=True)
     settings = run / "settings.ini"
     lines = ["renderer=vulkan", f"width={args.width}", f"height={args.height}", "vsync=0", f"msaa={args.msaa}",
@@ -94,9 +100,11 @@ def replay(binary, data, run, chapter, args):
         lines.append(f"lighting_preset={args.preset}")
     if args.fsr:
         lines += ["fsr_upscale=1", f"fsr_quality={args.fsr}"]
+    if args.framegen:
+        lines.append("fsr_frame_generation=1")
     settings.write_text("\n".join(lines) + "\n")
     env = dict(os.environ, TMPDIR=str(run), XDG_DATA_HOME=str(run), XDG_CONFIG_HOME=str(run),
-               XDG_CACHE_HOME=str(run), SDL_AUDIODRIVER="dummy")
+               XDG_CACHE_HOME=str(run), SDL_AUDIODRIVER="dummy", PUSU_WATER_VIEW=view)
     if not args.bench:
         env.update(VK_LOADER_DEBUG="layer", VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation", VK_LAYER_VALIDATE_SYNC="1")
     if args.debug:
@@ -128,7 +136,8 @@ def replay(binary, data, run, chapter, args):
         r, g, blue = delta.split()
         peak = ImageChops.lighter(r, ImageChops.lighter(g, blue))
         return {"pixels": sum(peak.histogram()[9:]), "mean": sum(ImageStat.Stat(delta).mean) / 3}
-    report = {"chapter": chapter, "gpu": state.get("device"), "tick": int(state.get("tick", 0)), "size": images["original"].size,
+    report = {"chapter": chapter, "gpu": state.get("device"), "tick": int(state.get("tick", 0)), "fog": state.get("fog") == "1",
+              "size": images["original"].size,
               "enhanced_vs_original": changed("original", "enhanced"), "ring_vs_still": changed("enhanced", "ring-early"),
               "ring_spread": changed("ring-early", "ring-late")}
     if not report["enhanced_vs_original"]["pixels"]:
@@ -158,25 +167,33 @@ if __name__ == "__main__":
     parser.add_argument("--hdr", type=int, default=1)
     parser.add_argument("--scale", type=int, default=100)
     parser.add_argument("--fsr", default="")
+    parser.add_argument("--framegen", action="store_true")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--bench", action="store_true")
     parser.add_argument("--debug", type=int, default=0)
+    parser.add_argument("--probe", type=Path, help="directory holding bin/probe; built there when missing")
+    parser.add_argument("--build-only", action="store_true", help="build the probe and print its path")
     args = parser.parse_args()
     out = args.output.resolve()
-    out.mkdir(mode=0o700, parents=True)
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    scratch = args.probe.resolve() if args.probe else Path(tempfile.mkdtemp(dir=out, prefix="probe-"))
+    probe = scratch / "bin/probe"
+    if not probe.exists():
+        scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
+        probe = build_probe(args.build.resolve(), scratch, PROBE, fixed_step=True)
+    if args.build_only:
+        print(probe)
+        raise SystemExit(0)
     results, failures = {}, {}
     for name in args.view or sorted(VIEWS):
         chapter, eye, target, splash, tick = VIEWS[name]
-        probe_source = (PROBE.replace("@EYE@", vector(eye)).replace("@TARGET@", vector(target))
-                        .replace("@SPLASH@", vector(splash)).replace("@TICK@", str(tick))
-                        .replace("@BENCH@", "true" if args.bench else "false"))
-        with tempfile.TemporaryDirectory(dir=out) as tmp:
-            probe = build_probe(args.build.resolve(), Path(tmp), probe_source, fixed_step=True)
-            try:
-                results[name] = replay(probe, args.data.resolve(), out / name, chapter, args)
-            except (RuntimeError, subprocess.SubprocessError) as error:
-                failures[name] = str(error)
+        values = [*eye, *target, *splash, tick, 1 if args.bench else 0]
+        try:
+            results[name] = replay(probe, args.data.resolve(), out / name, chapter, args,
+                                   " ".join(str(float(v)) for v in values))
+        except (RuntimeError, subprocess.SubprocessError) as error:
+            failures[name] = str(error)
     report = json.dumps(results, indent=2)
     (out / "report.json").write_text(report + "\n")
     print(report)

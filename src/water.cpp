@@ -160,7 +160,16 @@ std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const 
     out.push.win = {corner[0] * cell_size, corner[1] * cell_size, cell_size, metre};
     out.push.phys = {gravity, tension, sponge, 0.0f};
     out.push.damp = {base_damping, viscosity, grid_damping, sponge_cells};
-    out.kicks = kicks_; out.bodies = bodies_; out.rest_z = rest;
+    // Sheets at the rest height that reach into the window (the surface shader's own tolerance).
+    sheets_.clear();
+    const float x0 = corner[0] * cell_size, y0 = corner[1] * cell_size, x1 = x0 + cells * cell_size, y1 = y0 + cells * cell_size;
+    for (const auto& s : surfaces) {
+        const auto& b = s.bounds;
+        if (std::abs(b.maximum.z - rest) > 24.0f || b.maximum.x < x0 || b.minimum.x > x1 || b.maximum.y < y0 || b.minimum.y > y1) continue;
+        if (sheets_.size() == max_sheets) { sheets_.clear(); break; }
+        sheets_.push_back({b.minimum.x, b.minimum.y, b.maximum.x, b.maximum.y});
+    }
+    out.kicks = kicks_; out.bodies = bodies_; out.sheets = sheets_; out.rest_z = rest;
     return out;
 }
 } // namespace water_field

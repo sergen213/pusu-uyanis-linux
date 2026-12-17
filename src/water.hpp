@@ -60,7 +60,7 @@ private:
 namespace water_field {
 inline constexpr int cells = 512;
 inline constexpr float cell_size = 4.0f; // world units: about 7 cm
-inline constexpr std::size_t max_kicks = 256, max_bodies = 64;
+inline constexpr std::size_t max_kicks = 256, max_bodies = 64, max_sheets = 256;
 inline constexpr float gravity = 9.81f, tension = 0.073f / 1000.0f;
 inline constexpr float base_damping = 0.08f, viscosity = 3e-4f, grid_damping = 6.0f;
 inline constexpr float sponge = 8.0f, sponge_cells = 32.0f, steep_max = 0.577f;
@@ -78,10 +78,14 @@ struct Push {
 static_assert(sizeof(Push) == 80 && sizeof(Kick) == 16 && sizeof(Body) == 32);
 // A horizontal water surface the field may ride on.
 struct Sheet { Bounds bounds{}; };
+// The open water of the window: world rectangles (minimum x, y, maximum x, y) of the sheets at the field's rest
+// height. Cells outside every one are walls that reflect the waves. Empty means no mask (too many sheets).
+using SheetRect = std::array<float, 4>;
 struct Frame {
     Push push{};
     std::span<const Kick> kicks;
     std::span<const Body> bodies;
+    std::span<const SheetRect> sheets;
     float rest_z{};
 };
 class Stepper {
@@ -102,6 +106,7 @@ private:
     std::uint64_t consumed_{};
     std::vector<Kick> kicks_;
     std::vector<Body> bodies_;
+    std::vector<SheetRect> sheets_;
     std::vector<Bob> bobs_;
 };
 } // namespace water_field

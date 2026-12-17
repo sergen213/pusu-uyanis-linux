@@ -16,7 +16,9 @@
 //    back into the state, and the field image (r height, gb slope, a whitewater) for water.glsl.
 // Bodies as moving equilibria: the waves are u = h - dip(bodies); a body that moves shifts its dip under the water,
 // which then oscillates toward the new equilibrium and radiates (the wake behind a wader).
-// Not ported: the static wall mask, the external kick buffer and the rough-sea damping.
+// Walls: the cells outside every water sheet at the field's height (sheet rectangles, mask made in prep) hold no waves,
+// so rings reflect off a pool's edge instead of running on under the walls into the next room.
+// Not ported: the external kick buffer and the rough-sea damping.
 layout(local_size_x = 256) in;
 struct WaveKick { vec4 k; }; // world x, y, centre displacement (world units, < 0 pushes down), sigma (world units)
 layout(set = 0, binding = 0, std430) buffer State { vec4 state[]; }; // h, v, whitewater, prep -> finalize
@@ -24,6 +26,8 @@ layout(set = 0, binding = 1, std430) buffer Work { vec2 work[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Kicks { uint count; uint pad0, pad1, pad2; WaveKick kicks[256]; } own;
 layout(set = 0, binding = 3, std430) readonly buffer Bodies { uint bodyCount; uint fpad0, fpad1, fpad2; vec4 bodies[128]; } fr;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D uField;
+layout(set = 0, binding = 5, std430) readonly buffer Sheets { uint sheetCount; uint spad0, spad1, spad2; vec4 sheets[256]; } sh;
+layout(set = 0, binding = 6, std430) buffer Mask { float mask[]; }; // 1 open water, 0 wall: written by prep
 layout(push_constant) uniform Push { ivec4 cfg; vec4 par; vec4 win; vec4 phys; vec4 damp; } pc;
 #define CFG pc.cfg
 #define PAR pc.par
@@ -50,8 +54,18 @@ ivec2 tileCell(out vec2 tileLo) { // this invocation's cell; tileLo = the tile's
     return tile * TILE + local;
 }
 vec2 cellWorld(ivec2 c) { return WIN.xy + (vec2(c) + 0.5) * WIN.z; }
-float wallMask(ivec2 c) { // 1 open water, 0 outside the window
-    return any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, ivec2(N))) ? 0.0 : 1.0;
+float wallMask(ivec2 c) { // 1 open water, 0 in a wall or outside the window (after prep)
+    return any(lessThan(c, ivec2(0))) || any(greaterThanEqual(c, ivec2(N))) ? 0.0 : mask[c.y * N + c.x];
+}
+float openWater(vec2 p) { // inside a sheet, with half a cell of slack; every cell is open without a mask
+    uint n = min(sh.sheetCount, 256u);
+    if (n == 0u) return 1.0;
+    float slack = 0.5 * WIN.z;
+    for (uint i = 0u; i < n; ++i) {
+        vec4 r = sh.sheets[i];
+        if (all(greaterThanEqual(p, r.xy - slack)) && all(lessThanEqual(p, r.zw + slack))) return 1.0;
+    }
+    return 0.0;
 }
 // The bodies at world p: x the summed hydrostatic dip (height, < 0) with its gradient in yz, w the strongest core
 // wall weight (1 = the cell reflects).
@@ -105,7 +119,9 @@ void prep() {
         barrier();
     }
     h += dk;
-    work[c.y * N + c.x] = vec2(h - bodiesAt(p).x, s.y);
+    float open = openWater(p);
+    mask[c.y * N + c.x] = open;
+    work[c.y * N + c.x] = open * vec2(h - bodiesAt(p).x, s.y);
     state[c.y * N + c.x].w = min(1.0, s.z + clamp(-churn / WIN.w / 0.08, 0.0, 1.0)); // 8 cm of crater: white
 }
 

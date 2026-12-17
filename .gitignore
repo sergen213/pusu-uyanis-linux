@@ -71,6 +71,7 @@
 !/checks/checkpoint_compare.py
 !/checks/baba_evi.py
 !/checks/water_view.py
+!/checks/water_play.py
 
 !/cmake/
 !/cmake/source-revision.txt

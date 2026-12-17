@@ -7,6 +7,7 @@
 #include "water.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -30,10 +31,14 @@ static_assert(sizeof(GpuWater)==7*16+body_limit*64+576*16);
 // water_caustics.vert kCells / kMargin.
 constexpr std::uint32_t caustic_size=512,caustic_levels=5,caustic_cells=256,caustic_margin=32;
 constexpr std::uint32_t caustic_vertices=6u*(caustic_cells+2*caustic_margin)*(caustic_cells+2*caustic_margin);
+// water_noise.frag: the calm-surface noise tile and its full mip chain.
+constexpr std::uint32_t noise_size=256,noise_levels=9;
 // water_field.comp buffers.
 struct KickBuffer { std::uint32_t count{},pad[3]{};water_field::Kick kicks[water_field::max_kicks]; };
 struct BodyBuffer { std::uint32_t count{},pad[3]{};water_field::Body bodies[water_field::max_bodies]; };
-static_assert(sizeof(KickBuffer)==16+16*water_field::max_kicks&&sizeof(BodyBuffer)==16+32*water_field::max_bodies);
+struct SheetBuffer { std::uint32_t count{},pad[3]{};water_field::SheetRect sheets[water_field::max_sheets]; };
+static_assert(sizeof(KickBuffer)==16+16*water_field::max_kicks&&sizeof(BodyBuffer)==16+32*water_field::max_bodies&&
+              sizeof(SheetBuffer)==16+16*water_field::max_sheets);
 constexpr VkDeviceSize field_cells=VkDeviceSize(water_field::cells)*water_field::cells;
 constexpr std::uint32_t field_threads=256;
 // Workgroups of a pass: one per line for the transforms, one per 16 x 16 tile (or 256 wave numbers) otherwise.
@@ -141,14 +146,14 @@ void full_viewport(VkCommandBuffer command,VkExtent2D extent) {
 
 struct VulkanRenderer::State::Water {
     // Raster lifetime.
-    VkShaderModule copy{},copy_msaa{},caustics_vertex{},caustics_fragment{},field_compute{};
+    VkShaderModule copy{},copy_msaa{},caustics_vertex{},caustics_fragment{},field_compute{},noise_fragment{};
     VkDescriptorSetLayout copy_descriptors{},field_descriptors{};
     VkPipelineLayout copy_layout{},caustics_layout{},field_layout{};
     VkDescriptorPool pool{};std::array<VkDescriptorSet,2> field_sets{};
-    VkPipeline field_pipeline{},caustics_pipeline{};
-    VkRenderPass caustics_pass{};VkFramebuffer caustics_framebuffer{};VkImageView caustics_base{};
-    VkSampler linear{},nearest{},tile{};
-    Image caustics,field;Buffer state,work;
+    VkPipeline field_pipeline{},caustics_pipeline{},noise_pipeline{};
+    VkRenderPass caustics_pass{},noise_pass{};VkFramebuffer caustics_framebuffer{},noise_framebuffer{};VkImageView caustics_base{},noise_base{};
+    VkSampler linear{},nearest{},tile{},noise_sampler{};
+    Image caustics,field,noise;Buffer state,work,mask;
     bool field_ready{};int debug_view{};
     // Target lifetime.
     Image copy_color,copy_depth;VkRenderPass copy_pass{},scene_store{},scene_resume{};
@@ -156,11 +161,14 @@ struct VulkanRenderer::State::Water {
     // Level lifetime.
     std::uint64_t generation{std::numeric_limits<std::uint64_t>::max()};std::size_t world_count{std::numeric_limits<std::size_t>::max()};
     std::vector<std::int8_t> material_slot;
+    std::array<WaterKind,body_limit> kinds{};
     std::vector<water_field::Sheet> surfaces;
     unsigned bodies{};GpuWater gpu;
     // Frame.
-    std::vector<std::uint32_t> surfaces_deferred,late_deferred;
+    std::vector<std::uint32_t> surfaces_deferred,above_deferred,late_deferred;
     bool expected{};
+    float highest_surface{}; // the highest visible water this frame; the camera is above it when above_ready
+    bool above_ready{};
     water_field::Stepper stepper;std::optional<water_field::Frame> step;
     double caustics_time{-1.0e9};
     int slot(std::uint32_t material) const noexcept { return material<material_slot.size()?material_slot[material]:-1; }
@@ -176,15 +184,15 @@ void VulkanRenderer::State::initialize_water() {
         if(rt_enabled)water_ray_fragment=module(vk_shaders::water_ray_fragment_spv);
         w.copy=module(vk_shaders::water_copy_fragment_spv);w.copy_msaa=module(vk_shaders::water_copy_msaa_fragment_spv);
         w.caustics_vertex=module(vk_shaders::water_caustics_vertex_spv);w.caustics_fragment=module(vk_shaders::water_caustics_fragment_spv);
-        w.field_compute=module(vk_shaders::water_field_compute_spv);
+        w.field_compute=module(vk_shaders::water_field_compute_spv);w.noise_fragment=module(vk_shaders::water_noise_fragment_spv);
         if(const char* view=std::getenv("PUSU_WATER_DEBUG"))w.debug_view=std::atoi(view);
         auto layout=[&](std::span<const VkDescriptorSetLayoutBinding> bindings,const char* name) {
             VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             info.bindingCount=std::uint32_t(bindings.size());info.pBindings=bindings.data();
             VkDescriptorSetLayout result{};checked(vkCreateDescriptorSetLayout(device,&info,nullptr,&result),name);return result;
         };
-        // Set 1 of the material layout: frame block, scene colour, scene depth, wave field, caustic tile.
-        std::array<VkDescriptorSetLayoutBinding,5> draw{};
+        // Set 1 of the material layout: frame block, scene colour, scene depth, wave field, caustic tile, noise tile.
+        std::array<VkDescriptorSetLayoutBinding,6> draw{};
         for(std::uint32_t i=0;i<draw.size();++i){draw[i].binding=i;draw[i].descriptorCount=1;draw[i].stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
             draw[i].descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;}
         water_descriptors=layout(draw,"Create water draw descriptors");
@@ -192,7 +200,7 @@ void VulkanRenderer::State::initialize_water() {
         for(std::uint32_t i=0;i<copy.size();++i){copy[i].binding=i;copy[i].descriptorCount=1;copy[i].stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
             copy[i].descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;}
         w.copy_descriptors=layout(copy,"Create water copy descriptors");
-        std::array<VkDescriptorSetLayoutBinding,5> field{};
+        std::array<VkDescriptorSetLayoutBinding,7> field{};
         for(std::uint32_t i=0;i<field.size();++i){field[i].binding=i;field[i].descriptorCount=1;field[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
             field[i].descriptorType=i==4?VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;}
         w.field_descriptors=layout(field,"Create water field descriptors");
@@ -205,7 +213,7 @@ void VulkanRenderer::State::initialize_water() {
         w.copy_layout=pipeline_layout(&w.copy_descriptors,VK_SHADER_STAGE_FRAGMENT_BIT,sizeof(float),"Create water copy layout");
         w.caustics_layout=pipeline_layout(nullptr,VK_SHADER_STAGE_VERTEX_BIT,sizeof(float),"Create water caustics layout");
         w.field_layout=pipeline_layout(&w.field_descriptors,VK_SHADER_STAGE_COMPUTE_BIT,sizeof(water_field::Push),"Create water field layout");
-        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,8},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2}}};
+        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,12},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2}}};
         VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=2;pool.poolSizeCount=2;pool.pPoolSizes=sizes.data();
         checked(vkCreateDescriptorPool(device,&pool,nullptr,&w.pool),"Create water field pool");
         const std::array<VkDescriptorSetLayout,2> layouts{w.field_descriptors,w.field_descriptors};
@@ -224,6 +232,8 @@ void VulkanRenderer::State::initialize_water() {
         sampler.magFilter=sampler.minFilter=VK_FILTER_LINEAR;sampler.mipmapMode=VK_SAMPLER_MIPMAP_MODE_LINEAR;
         sampler.addressModeU=sampler.addressModeV=sampler.addressModeW=VK_SAMPLER_ADDRESS_MODE_REPEAT;sampler.maxLod=float(caustic_levels-1);
         checked(vkCreateSampler(device,&sampler,nullptr,&w.tile),"Create water caustic sampler");
+        sampler.maxLod=float(noise_levels-1);
+        checked(vkCreateSampler(device,&sampler,nullptr,&w.noise_sampler),"Create water noise sampler");
         // The caustic tile: one channel, a short mip chain made by blits.
         w.caustics=create_image({caustic_size,caustic_size},VK_FORMAT_R16_SFLOAT,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
@@ -237,11 +247,23 @@ void VulkanRenderer::State::initialize_water() {
         framebuffer.attachmentCount=1;framebuffer.pAttachments=&w.caustics_base;framebuffer.width=framebuffer.height=caustic_size;framebuffer.layers=1;
         checked(vkCreateFramebuffer(device,&framebuffer,nullptr,&w.caustics_framebuffer),"Create water caustic framebuffer");
         w.caustics_pipeline=screen_pipeline(device,pipeline_cache.handle,{w.caustics_vertex,w.caustics_fragment,w.caustics_layout,w.caustics_pass,1,true});
+        // The noise tile: drawn on the first water frame, then only sampled.
+        w.noise=create_image({noise_size,noise_size},VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_SAMPLE_COUNT_1_BIT,1,noise_levels);
+        view.image=w.noise.handle;view.format=VK_FORMAT_R16G16B16A16_SFLOAT;
+        checked(vkCreateImageView(device,&view,nullptr,&w.noise_base),"Create water noise view");
+        const VkFormat noise_format=VK_FORMAT_R16G16B16A16_SFLOAT;
+        w.noise_pass=color_pass(device,std::span(&noise_format,1),false);
+        framebuffer.renderPass=w.noise_pass;framebuffer.pAttachments=&w.noise_base;framebuffer.width=framebuffer.height=noise_size;
+        checked(vkCreateFramebuffer(device,&framebuffer,nullptr,&w.noise_framebuffer),"Create water noise framebuffer");
+        w.noise_pipeline=screen_pipeline(device,pipeline_cache.handle,{shaders.fullscreen_vertex,w.noise_fragment,w.copy_layout,w.noise_pass,1,false});
         // The wave field: its image for the surface shader, height/velocity state and the transform work area.
         w.field=create_image({std::uint32_t(water_field::cells),std::uint32_t(water_field::cells)},VK_FORMAT_R16G16B16A16_SFLOAT,
             VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
         w.state=create_buffer(field_cells*16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         w.work=create_buffer(field_cells*8,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        w.mask=create_buffer(field_cells*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         // A resource rebuild keeps the targets; give them back their water companions.
         create_water_targets();
     } catch(...) {destroy_water();throw;}
@@ -252,14 +274,14 @@ void VulkanRenderer::State::destroy_water() noexcept {
     if(!water)return;
     auto& w=*water;
     if(device) {
-        for(auto* module:{&water_fragment,&water_ray_fragment,&w.copy,&w.copy_msaa,&w.caustics_vertex,&w.caustics_fragment,&w.field_compute})
+        for(auto* module:{&water_fragment,&water_ray_fragment,&w.copy,&w.copy_msaa,&w.caustics_vertex,&w.caustics_fragment,&w.field_compute,&w.noise_fragment})
             if(*module){vkDestroyShaderModule(device,*module,nullptr);*module={};}
-        for(auto* pipeline:{&w.field_pipeline,&w.caustics_pipeline})if(*pipeline)vkDestroyPipeline(device,*pipeline,nullptr);
-        if(w.caustics_framebuffer)vkDestroyFramebuffer(device,w.caustics_framebuffer,nullptr);
-        if(w.caustics_pass)vkDestroyRenderPass(device,w.caustics_pass,nullptr);
-        if(w.caustics_base)vkDestroyImageView(device,w.caustics_base,nullptr);
-        destroy_image(w.caustics);destroy_image(w.field);destroy_buffer(w.state);destroy_buffer(w.work);
-        for(auto* sampler:{&w.linear,&w.nearest,&w.tile})if(*sampler)vkDestroySampler(device,*sampler,nullptr);
+        for(auto* pipeline:{&w.field_pipeline,&w.caustics_pipeline,&w.noise_pipeline})if(*pipeline)vkDestroyPipeline(device,*pipeline,nullptr);
+        for(auto* framebuffer:{&w.caustics_framebuffer,&w.noise_framebuffer})if(*framebuffer)vkDestroyFramebuffer(device,*framebuffer,nullptr);
+        for(auto* pass:{&w.caustics_pass,&w.noise_pass})if(*pass)vkDestroyRenderPass(device,*pass,nullptr);
+        for(auto* view:{&w.caustics_base,&w.noise_base})if(*view)vkDestroyImageView(device,*view,nullptr);
+        destroy_image(w.caustics);destroy_image(w.field);destroy_image(w.noise);destroy_buffer(w.state);destroy_buffer(w.work);destroy_buffer(w.mask);
+        for(auto* sampler:{&w.linear,&w.nearest,&w.tile,&w.noise_sampler})if(*sampler)vkDestroySampler(device,*sampler,nullptr);
         if(w.pool)vkDestroyDescriptorPool(device,w.pool,nullptr);
         for(auto* layout:{&w.copy_layout,&w.caustics_layout,&w.field_layout})if(*layout)vkDestroyPipelineLayout(device,*layout,nullptr);
         for(auto* layout:{&water_descriptors,&w.copy_descriptors,&w.field_descriptors})if(*layout){vkDestroyDescriptorSetLayout(device,*layout,nullptr);*layout={};}
@@ -307,7 +329,7 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
     water_scene_pass={};
     if(!water)return;
     auto& w=*water;
-    w.surfaces_deferred.clear();w.late_deferred.clear();w.expected=false;w.step.reset();
+    w.surfaces_deferred.clear();w.above_deferred.clear();w.late_deferred.clear();w.expected=false;w.above_ready=false;w.step.reset();
     if(!settings.water_quality||!scene.level||!level||capture_mode!=CaptureMode::ordinary||!w.copy_framebuffer){w.stepper.reset();return;}
     if(w.generation!=generation||w.world_count!=world_geometry.size()) {
         // Per level: which admitted materials are water, one body per material with its drift and baked light,
@@ -325,7 +347,7 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
                 const auto look=water_look(m.name,m.passes);
                 if(look.kind!=WaterKind::none&&w.bodies<body_limit) {
                     const auto slot=w.bodies++;
-                    w.material_slot[g.material]=std::int8_t(slot);looks[slot]=look;bounds[slot]=g.bounds;
+                    w.material_slot[g.material]=std::int8_t(slot);looks[slot]=look;bounds[slot]=g.bounds;w.kinds[slot]=look.kind;
                     // The authored scroll is in texture units: carry it to the world through this surface's mapping.
                     Vec3 drift{};
                     const auto& pose=g.rest_pose.empty()?g.final_pose:g.rest_pose;
@@ -357,6 +379,8 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
         for(unsigned slot=0;slot<w.bodies;++slot) {
             // Baked light over the body: a small lattice of light-grid samples a little above the surface.
             auto& body=w.gpu.bodies[slot];const auto& b=bounds[slot];
+            if(w.debug_view)std::fprintf(stderr,"Water body %u kind %d bounds %.0f %.0f %.0f .. %.0f %.0f %.0f\n",slot,int(looks[slot].kind),
+                                         b.minimum.x,b.minimum.y,b.minimum.z,b.maximum.x,b.maximum.y,b.maximum.z);
             const float sx=std::max(b.maximum.x-b.minimum.x,1.0f),sy=std::max(b.maximum.y-b.minimum.y,1.0f);
             unsigned nx=unsigned(std::clamp(std::lround(std::sqrt(float(lattice_samples)*sx/sy)),1l,long(lattice_samples)));
             unsigned ny=std::max(1u,lattice_samples/nx);
@@ -378,7 +402,11 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
     }
     if(!w.bodies)return;
     w.step=w.stepper.frame(scene.time_seconds,scene.camera.position,w.surfaces,scene.water_events,scene.water_waders);
-    for(const auto& i:prepared_instances)if(i.world&&i.visible&&w.slot(i.material)>=0){w.expected=true;break;}
+    w.highest_surface=-std::numeric_limits<float>::infinity();
+    for(const auto& i:prepared_instances)if(i.world&&i.visible&&w.slot(i.material)>=0) {
+        w.expected=true;w.highest_surface=std::max(w.highest_surface,geometry[i.geometry].bounds.maximum.z);
+    }
+    w.above_ready=w.expected&&scene.camera.position.z>w.highest_surface;
     // Keep depth when the first half of the scene pass ends; the pipelines stay compatible.
     if(w.expected)water_scene_pass=w.scene_store;
 }
@@ -387,19 +415,22 @@ void VulkanRenderer::State::record_water_field(VkCommandBuffer command) {
     auto& w=*water;auto push=w.step->push;
     // A paused clock with nothing new holds the field as it is.
     if(push.par[0]<=0&&!(push.cfg[3]&1)&&w.step->kicks.empty()&&w.field_ready)return;
-    auto kicks=std::make_unique<KickBuffer>();auto bodies=std::make_unique<BodyBuffer>();
+    auto kicks=std::make_unique<KickBuffer>();auto bodies=std::make_unique<BodyBuffer>();auto sheets=std::make_unique<SheetBuffer>();
+    sheets->count=std::uint32_t(w.step->sheets.size());std::copy(w.step->sheets.begin(),w.step->sheets.end(),sheets->sheets);
     kicks->count=std::uint32_t(w.step->kicks.size());std::copy(w.step->kicks.begin(),w.step->kicks.end(),kicks->kicks);
     bodies->count=std::uint32_t(w.step->bodies.size());std::copy(w.step->bodies.begin(),w.step->bodies.end(),bodies->bodies);
     const auto kick_range=upload_bytes(std::as_bytes(std::span(kicks.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const auto body_range=upload_bytes(std::as_bytes(std::span(bodies.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    const auto sheet_range=upload_bytes(std::as_bytes(std::span(sheets.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const auto set=w.field_sets[frame_index];
-    const std::array<VkDescriptorBufferInfo,4> buffers{{{w.state.handle,0,VK_WHOLE_SIZE},{w.work.handle,0,VK_WHOLE_SIZE},
-        {kick_range.buffer,kick_range.offset,kick_range.size},{body_range.buffer,body_range.offset,body_range.size}}};
+    const std::array<VkDescriptorBufferInfo,6> buffers{{{w.state.handle,0,VK_WHOLE_SIZE},{w.work.handle,0,VK_WHOLE_SIZE},
+        {kick_range.buffer,kick_range.offset,kick_range.size},{body_range.buffer,body_range.offset,body_range.size},
+        {sheet_range.buffer,sheet_range.offset,sheet_range.size},{w.mask.handle,0,VK_WHOLE_SIZE}}};
     const VkDescriptorImageInfo image{{},w.field.view,VK_IMAGE_LAYOUT_GENERAL};
-    std::array<VkWriteDescriptorSet,5> writes{};
+    std::array<VkWriteDescriptorSet,7> writes{};
     for(std::uint32_t i=0;i<writes.size();++i) {
         auto& write=writes[i];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;
-        if(i<4){write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&buffers[i];}
+        if(i!=4){write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&buffers[i<4?i:i-1];}
         else{write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;write.pImageInfo=&image;}
     }
     vkUpdateDescriptorSets(device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
@@ -426,8 +457,18 @@ bool VulkanRenderer::State::defer_water(std::uint32_t instance_id) {
     if(!water||!water->expected||active_target!=&scene_target||capture_mode!=CaptureMode::ordinary)return false;
     const auto& i=prepared_instances[instance_id];
     if(i.world) {
-        if(water->slot(i.material)<0)return false;
-        water->surfaces_deferred.push_back(instance_id);
+        if(water->slot(i.material)>=0) {
+            water->surfaces_deferred.push_back(instance_id);
+            return true;
+        }
+        // A blended surface that writes no depth would be covered by the water drawn after it. Wholly above every
+        // visible water, with the camera above too, it can only lie in front of the water: draw it after. Anything
+        // reaching lower stays in place, so the water refracts it.
+        const auto& g=geometry[i.geometry];
+        if(!water->above_ready||!i.pass_count||g.sky||g.bounds.minimum.z<water->highest_surface)return false;
+        const auto& first=gpu_passes[i.first_pass];
+        if(!(first.modes[2]&32u)||(first.blend[2]&2u))return false;
+        water->above_deferred.push_back(instance_id);
         return true;
     }
     // Particles keep their place after the world and the characters, now also after the water.
@@ -452,44 +493,58 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
             allocation.descriptorSetCount=1;allocation.pSetLayouts=&layout;VkDescriptorSet set{};
             checked(vkAllocateDescriptorSets(device,&allocation,&set),"Allocate water descriptors");return set;
         };
-        if((!(w.debug_view&256)&&std::abs(seconds-w.caustics_time)>=1.0/60)||w.caustics.layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
-            // The caustic tile: forward-mapped light, then its mips. The pattern drifts slowly, so sixty updates a
-            // second of scene time are enough at any frame rate; a paused scene keeps its tile.
-            w.caustics_time=seconds;
-            transition_image(command,w.caustics,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,all,any,colors,color_access);
+        // A tile drawn into its base level, then its mips by blits, ready for the fragment shader.
+        auto draw_tile=[&](Image& image,VkRenderPass pass,VkFramebuffer framebuffer,std::uint32_t size,std::uint32_t levels,auto&& record) {
+            transition_image(command,image,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,all,any,colors,color_access);
             VkClearValue clear{};
-            VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};begin.renderPass=w.caustics_pass;begin.framebuffer=w.caustics_framebuffer;
-            begin.renderArea={{0,0},{caustic_size,caustic_size}};begin.clearValueCount=1;begin.pClearValues=&clear;
+            VkRenderPassBeginInfo begin{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};begin.renderPass=pass;begin.framebuffer=framebuffer;
+            begin.renderArea={{0,0},{size,size}};begin.clearValueCount=1;begin.pClearValues=&clear;
             vkCmdBeginRenderPass(command,&begin,VK_SUBPASS_CONTENTS_INLINE);
-            const VkViewport viewport{0,0,float(caustic_size),float(caustic_size),0,1};
+            const VkViewport viewport{0,0,float(size),float(size),0,1};
             vkCmdSetViewport(command,0,1,&viewport);vkCmdSetScissor(command,0,1,&begin.renderArea);
-            vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,w.caustics_pipeline);
-            // The waves never repeat exactly; wrap the clock where single precision would start to coarsen them.
-            const float time=float(std::fmod(seconds,2048.0));
-            vkCmdPushConstants(command,w.caustics_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(time),&time);
-            vkCmdDraw(command,caustic_vertices,1,0,0);
+            record();
             vkCmdEndRenderPass(command);
             auto level_barrier=[&](std::uint32_t mip,VkImageLayout from,VkImageLayout to,VkPipelineStageFlags source_stage,VkAccessFlags source,
                                    VkPipelineStageFlags destination_stage,VkAccessFlags destination) {
                 VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};barrier.oldLayout=from;barrier.newLayout=to;
                 barrier.srcAccessMask=source;barrier.dstAccessMask=destination;barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-                barrier.image=w.caustics.handle;barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,mip,1,0,1};
+                barrier.image=image.handle;barrier.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,mip,1,0,1};
                 vkCmdPipelineBarrier(command,source_stage,destination_stage,0,0,nullptr,0,nullptr,1,&barrier);
             };
             constexpr auto transfer=VK_PIPELINE_STAGE_TRANSFER_BIT;constexpr auto fragment=VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-            for(std::uint32_t mip=1;mip<caustic_levels;++mip) {
+            for(std::uint32_t mip=1;mip<levels;++mip) {
                 level_barrier(mip-1,mip==1?VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                               mip==1?colors:transfer,mip==1?VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT:VK_ACCESS_TRANSFER_WRITE_BIT,transfer,VK_ACCESS_TRANSFER_READ_BIT);
                 level_barrier(mip,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,all,any,transfer,VK_ACCESS_TRANSFER_WRITE_BIT);
                 VkImageBlit blit{};blit.srcSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip-1,0,1};blit.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,mip,0,1};
-                blit.srcOffsets[1]={std::int32_t(caustic_size>>(mip-1)),std::int32_t(caustic_size>>(mip-1)),1};
-                blit.dstOffsets[1]={std::int32_t(caustic_size>>mip),std::int32_t(caustic_size>>mip),1};
-                vkCmdBlitImage(command,w.caustics.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,w.caustics.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
+                blit.srcOffsets[1]={std::int32_t(size>>(mip-1)),std::int32_t(size>>(mip-1)),1};
+                blit.dstOffsets[1]={std::int32_t(size>>mip),std::int32_t(size>>mip),1};
+                vkCmdBlitImage(command,image.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
                 level_barrier(mip-1,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,transfer,VK_ACCESS_TRANSFER_READ_BIT,fragment,VK_ACCESS_SHADER_READ_BIT);
             }
-            level_barrier(caustic_levels-1,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,transfer,VK_ACCESS_TRANSFER_WRITE_BIT,fragment,VK_ACCESS_SHADER_READ_BIT);
-            w.caustics.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            level_barrier(levels-1,levels==1?VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                          levels==1?colors:transfer,levels==1?VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT:VK_ACCESS_TRANSFER_WRITE_BIT,fragment,VK_ACCESS_SHADER_READ_BIT);
+            image.layout=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        };
+        if(std::abs(seconds-w.caustics_time)>=1.0/60||w.caustics.layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            // The caustic tile: forward-mapped light, then its mips. The pattern drifts slowly, so sixty updates a
+            // second of scene time are enough at any frame rate; a paused scene keeps its tile.
+            w.caustics_time=seconds;
+            draw_tile(w.caustics,w.caustics_pass,w.caustics_framebuffer,caustic_size,caustic_levels,[&] {
+                vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,w.caustics_pipeline);
+                // The waves never repeat exactly; wrap the clock where single precision would start to coarsen them.
+                const float time=float(std::fmod(seconds,2048.0));
+                vkCmdPushConstants(command,w.caustics_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(time),&time);
+                vkCmdDraw(command,caustic_vertices,1,0,0);
+            });
         }
+        if(w.noise.layout!=VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+            draw_tile(w.noise,w.noise_pass,w.noise_framebuffer,noise_size,noise_levels,[&] {
+                vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,w.noise_pipeline);
+                const float size=float(noise_size);
+                vkCmdPushConstants(command,w.copy_layout,VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(size),&size);
+                vkCmdDraw(command,3,1,0,0);
+            });
         // Copy the scene behind the water: resolved colour as it is, depth as view depth in world units.
         transition_image(command,scene_target.depth,VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,tests,VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
@@ -538,7 +593,7 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
         gpu->ray_x={right.x,right.y,right.z,0};gpu->ray_y={upward.x,upward.y,upward.z,0};gpu->ray_z={forward.x,forward.y,forward.z,0};
         const auto size=scene_target.extent;
         gpu->screen={float(size.width),float(size.height),1.0f/size.width,1.0f/size.height};
-        gpu->clock={float(seconds),1.0f,float(w.debug_view&15),float(w.debug_view>>4)};
+        gpu->clock={float(seconds),1.0f,float(w.debug_view),0};
         const bool rippled=w.field_ready&&w.stepper.active();
         const auto origin=w.stepper.origin();
         gpu->ripple={origin.x,origin.y,water_field::cell_size,w.stepper.rest_z()};
@@ -549,15 +604,16 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
         const VkDescriptorImageInfo infos[]{{w.linear,w.copy_color.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {w.nearest,w.copy_depth.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {w.linear,rippled?w.field.view:images.at(0).image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {w.tile,w.caustics.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        std::array<VkWriteDescriptorSet,5> writes{};
+            {w.tile,w.caustics.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {w.noise_sampler,w.noise.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        std::array<VkWriteDescriptorSet,6> writes{};
         for(std::uint32_t i=0;i<writes.size();++i){auto& write=writes[i];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;
             if(i){write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&infos[i-1];}
             else{write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&buffer;}}
         vkUpdateDescriptorSets(device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
         const VkDescriptorSet sets[]{active_material_set,set};
         vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_layout,0,2,sets,0,nullptr);
-        if(!(w.debug_view&512))for(const auto id:w.surfaces_deferred) {
+        for(const auto id:w.surfaces_deferred) {
             const auto& i=prepared_instances[id];auto& g=geometry[i.geometry];
             if(!g.index_count||!i.pass_count)continue;
             const auto& first=gpu_passes[i.first_pass];
@@ -566,8 +622,12 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
             key.render_pass=scene_target.render_pass;key.samples=scene_target.samples;key.primitive=g.primitive;
             key.cull=MaterialCull(first.blend[3]);key.depth_test=true;key.hdr=gpu_frame.flags[0];
             key.rays=rt_enabled;key.polygon_offset=first.parameters[0];key.water=true;
-            const auto offset=g.final_vertices.offset;
-            vkCmdBindVertexBuffers(command,0,1,&g.final_vertices.buffer,&offset);
+            // Pools and streams lie flat: their waves are the shader's. The authored vertex wave would only open
+            // cracks between the patch strips (the well's water shows them as lines). The sea keeps its heave.
+            auto vertices=g.final_vertices;
+            if(w.kinds[w.slot(i.material)]!=WaterKind::sea&&g.dynamic&&!g.rest_pose.empty())
+                vertices=upload_bytes(std::as_bytes(std::span(g.rest_pose)),4,VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+            vkCmdBindVertexBuffers(command,0,1,&vertices.buffer,&vertices.offset);
             vkCmdBindIndexBuffer(command,g.index_range.buffer,g.index_range.offset,g.index_type);
             vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_pipeline(key));
             const DrawPush draw{id,i.first_pass,64u,std::uint32_t(w.slot(i.material))};
@@ -576,7 +636,8 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
             g.last_submission=submission_serial+1;
         }
     }
+    for(const auto id:w.above_deferred)draw_instance(command,id);
     for(const auto id:w.late_deferred)draw_instance(command,id);
-    w.surfaces_deferred.clear();w.late_deferred.clear();
+    w.surfaces_deferred.clear();w.above_deferred.clear();w.late_deferred.clear();
 }
 } // namespace pusu
