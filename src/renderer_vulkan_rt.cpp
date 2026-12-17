@@ -638,7 +638,10 @@ void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
     gpu_frame.flags[1]=ordinary&&settings.ray_tracing
         ? (settings.ray_shadows?1u:0u) | (scene.level&&settings.ray_ao?2u:0u) | (scene.level&&settings.ray_gi?4u:0u) | (scene.level&&settings.ray_contacts?8u:0u) : 0u;
     if((gpu_frame.flags[1]&4u)&&settings.ray_gi_second_bounce)gpu_frame.flags[1]|=64u;
-    if((gpu_frame.flags[1]&2u)&&settings.ray_ao_filter) {
+    // Physical bounce needs the accumulated gather even with occlusion off: the
+    // unfiltered fallback shoots the same few fixed directions from every pixel
+    // and projects pinhole images of nearby characters onto walls and floors.
+    if(((gpu_frame.flags[1]&2u)||(settings.rt_quality&&(gpu_frame.flags[1]&4u)))&&settings.ray_ao_filter) {
         if(images.size()>=image_descriptor_capacity)
             throw std::runtime_error("Temporal AO needs one additional sampled image descriptor");
         const bool valid=receiver_history_valid();

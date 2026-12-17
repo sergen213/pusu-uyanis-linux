@@ -23,6 +23,12 @@ The chapter 2 street replay tests native physical lighting at a camera stop. It 
 - Effect-light brightness is a calibrated guess from sprite size, colour and opacity, not authored data.
 - The level's own sun shadows stay baked and soft.
 
+## Dark bands and stripes (fixed) and how to look for new ones
+
+Reported in chapter 9: dark bands at the foot of walls and in corners, banded floors and a streak along a wall. Causes were occlusion from level geometry applied again in a level whose bake already holds soft light, occlusion darkening the traced bounce as well as the floor it replaces, one stratum shift per frame shared by the whole screen (a diagonal sampling pattern survived accumulation) and a highlight from a lamp hidden behind a wall. Window panes on both ray paths showed black edge bands and striped curtains because the traced mirror image replaced the authored cube image at full strength. See [global illumination](GLOBAL_ILLUMINATION.md) and [reflections](RAY_TRACED_REFLECTIONS.md).
+
+`checks/rt_stripes.py` renders one frozen pose with rays, with every ray effect off and with each effect off in turn, and again with characters and props hidden against the raster image. It reports thin dark runs, banded rows or columns, elongated dark bands on walls and floors (`--max-bands 0` fails on any) and the strongest regular pattern of the lighting ratio (informative: corrugated sheet scores too). `--source` lets it probe an older checkout read-only; `--preset enhanced_gl` and `original_gl` capture OpenGL for comparison. The thick black kerb line in chapter 2 is in the OpenGL Original image as well; it is not a ray tracing defect.
+
 ## Physical lighting: where to look
 
 1. **Grain on a moving shadow or reflection.** Compare `rt_debug=7` (direct), `10` (visibility) and `9` (specular) along the same path. Direct and specular samples are not temporally filtered by the lighting guide. Fixed patterns can repeat exactly at rest yet alias in motion. White visibility also means no contributing source; inspect [direct lighting](RAY_TRACED_SHADOWS.md) alongside it.

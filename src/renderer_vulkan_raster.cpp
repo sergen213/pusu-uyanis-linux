@@ -177,8 +177,16 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
     }
     if(i.world&&!g.dynamic&&!g.sky&&!g.overlay&&!g.camera_dependent)gi.metadata[3]|=8u;
     if((s.fsr_inputs_target.framebuffer||((s.previous_scene.framebuffer||(s.settings.rt_quality&&s.settings.ray_ao_filter))&&(gi.metadata[3]&8u)))&&std::any_of(m.passes.begin(),m.passes.end(),[](const auto& p) {
+        // A static scale or transform does not move the texture; treating it as
+        // animated denied those surfaces any lighting history (warning stripes
+        // and skirting boards shimmered with one fresh bounce sample a frame).
+        const bool moving_tc=std::any_of(p.tc_mods.begin(),p.tc_mods.end(),[](const auto& tc) {
+            return tc.kind==MaterialTcModKind::cube||tc.kind==MaterialTcModKind::avi||
+                (tc.kind==MaterialTcModKind::rotate&&tc.values[0]!=0)||
+                (tc.kind==MaterialTcModKind::scroll&&(tc.values[0]!=0||tc.values[1]!=0));
+        });
         return p.animation||p.texture.kind==MaterialTextureKind::avi||p.rgb_gen==MaterialRgbGen::wave||
-            p.tc_gen==MaterialTcGen::environment||p.tc_gen==MaterialTcGen::cube||!p.tc_mods.empty();
+            p.tc_gen==MaterialTcGen::environment||p.tc_gen==MaterialTcGen::cube||moving_tc;
     }))gi.metadata[3]|=16u;
     s.gpu_instances.push_back(gi);s.prepared_instances.push_back(i);
 }

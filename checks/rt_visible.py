@@ -70,6 +70,29 @@ DRIVER = r"""
             });
             bool ready = frame > walk_frames + idle;
             if (frame <= walk_frames && (turn || pitch) && frame <= 20) mouse(turn / 20, pitch / 20);
+            // PUSU_RTV_FACE: while idling, turn toward the nearest other character (an enemy for a firefight).
+            static const bool face = number("PUSU_RTV_FACE", 0) != 0;
+            static float face_sign = 1, face_error = 1000;
+            if (face && !ready && frame > walk_frames && game.controlled_player()) {
+                const auto& me = game.controlled_player()->position;
+                const auto& eye = scene.camera.position;
+                pusu::Vec3 best{};
+                float best_d = 1500;
+                for (const auto& object : scene.objects) {
+                    if (object.bones.empty()) continue;
+                    const pusu::Vec3 at{object.transform[12], object.transform[13], object.transform[14]};
+                    const float dx = at.x - me.x, dy = at.y - me.y, d = std::sqrt(dx * dx + dy * dy);
+                    if (d > 60 && d < best_d && std::abs(at.z - me.z) < 120) { best_d = d; best = at; }
+                }
+                if (best_d < 1500) {
+                    const float fx = me.x - eye.x, fy = me.y - eye.y, tx = best.x - eye.x, ty = best.y - eye.y;
+                    const float error = std::atan2(fx * ty - fy * tx, fx * tx + fy * ty) * 57.29578f;
+                    if (std::abs(error) > std::abs(face_error) + 0.5f) face_sign = -face_sign;
+                    face_error = error;
+                    if (std::abs(error) > 2) mouse(int(std::clamp(error * 3 * face_sign, -60.f, 60.f)), 0);
+                    if (frame == walk_frames + idle) std::cerr << "Rtv facing_error " << error << " distance " << best_d << '\n';
+                }
+            }
             if (frame == walk_frames + 1) walk.walking = false;
             if (ready && fire && !flash) {
                 if (++flash_wait > 240) throw std::runtime_error("The weapon never produced its light sprite");
@@ -206,6 +229,7 @@ def main():
     parser.add_argument("--materials", default="", help="Print level shaders whose name contains this text")
     parser.add_argument("--save-moving", type=int, default=0, help="Save the last N walking frames as moveNN.png")
     parser.add_argument("--response", action="store_true", help="Remove all objects at the frozen pose, then restore them")
+    parser.add_argument("--face", action="store_true", help="During --idle frames, turn toward the nearest other character")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Extra settings lines")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -223,6 +247,8 @@ def main():
     env["PUSU_RTV_SAVE_MOVING"] = str(args.save_moving)
     if args.response:
         env["PUSU_RTV_RESPONSE"] = "1"
+    if args.face:
+        env["PUSU_RTV_FACE"] = "1"
     for key in ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_LOADER_LAYERS_ENABLE", "PUSU_GPU_CSV"):
         env.pop(key, None)
     if args.validate:
