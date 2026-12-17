@@ -1,12 +1,15 @@
 #include "display_catalog.hpp"
 #include "importer.hpp"
+#include "launcher_art.hpp"
 #include "settings.hpp"
-#include "setup_art.hpp"
 #include "updater.hpp"
 
 #include <gtk/gtk.h>
 #include <json-c/json.h>
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <limits>
@@ -194,7 +197,7 @@ struct Launcher {
     std::mutex update_mutex;
     double update_fraction{};
     std::string update_message;
-    GtkWidget *window{}, *grid{}, *status{}, *game_ui{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
+    GtkWidget *window{}, *status{}, *game_ui{}, *renderer{}, *width{}, *height{}, *display{}, *mode{}, *vsync{}, *gamepad{}, *buffer_use{};
     GtkWidget *ragdolls{};
     std::vector<pusu::DisplayInfo> displays;
     std::vector<pusu::DisplayMode> exclusive;
@@ -214,7 +217,21 @@ struct Launcher {
     int pending_msaa{}, pending_anisotropy{};
     std::string sampled_backend;
     bool updating{};
+    // Presentation: game artwork, the pages and their navigation, and the section rows are appended to.
+    pusu::LauncherArt art;
+    // Pages are siblings in one box with only the current one visible (GtkStack would hide the other
+    // pages' controls from accessibility tools and the preset replay).
+    GtkWidget *pages_box{}, *nav_box{}, *page{}, *page_box{}, *section{};
+    std::size_t current_page{};
+    std::vector<GtkWidget*> pages, settings_pages, nav;
+    struct Mnemonic { guint keyval; GtkWidget *target, *page; };
+    std::vector<Mnemonic> mnemonics;
 };
+
+// Every settings page is disabled while discovery or an update runs; navigation and Updates stay usable.
+void set_settings_sensitive(Launcher& ui, bool sensitive) {
+    for (auto* page : ui.settings_pages) gtk_widget_set_sensitive(page, sensitive);
+}
 
 void show_error(Launcher& ui, const std::string& message) {
     auto* dialog = gtk_message_dialog_new(GTK_WINDOW(ui.window), GTK_DIALOG_MODAL,
@@ -223,24 +240,49 @@ void show_error(Launcher& ui, const std::string& message) {
     gtk_widget_destroy(dialog);
 }
 
-void attach(Launcher& ui, int row, const char* text, GtkWidget* control, const char* help) {
+// One setting row in the current section: bold label left, control right, both explaining the setting.
+void attach(Launcher& ui, const char* text, GtkWidget* control, const char* help) {
+    auto* row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    gtk_style_context_add_class(gtk_widget_get_style_context(row), "row");
     auto* label = gtk_label_new_with_mnemonic(text);
+    gtk_style_context_add_class(gtk_widget_get_style_context(label), "row-label");
     gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(label), TRUE);
+    gtk_widget_set_hexpand(label, TRUE);
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), control);
-    gtk_widget_set_hexpand(control, TRUE);
     gtk_widget_set_tooltip_text(control, help);
-    gtk_grid_attach(GTK_GRID(ui.grid), label, 0, row, 1, 1);
-    gtk_grid_attach(GTK_GRID(ui.grid), control, 1, row, 1, 1);
+    gtk_widget_set_tooltip_text(label, help);
+    gtk_widget_set_valign(control, GTK_ALIGN_CENTER);
+    if (GTK_IS_CHECK_BUTTON(control)) gtk_widget_set_halign(control, GTK_ALIGN_END);
+    else gtk_widget_set_size_request(control, 280, -1);
+    gtk_box_pack_start(GTK_BOX(row), label, TRUE, TRUE, 0);
+    gtk_box_pack_end(GTK_BOX(row), control, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ui.section), row, FALSE, FALSE, 0);
+    const guint key = gtk_label_get_mnemonic_keyval(GTK_LABEL(label));
+    if (key != GDK_KEY_VoidSymbol) ui.mnemonics.push_back({gdk_keyval_to_lower(key), control, ui.page});
 }
 
-GtkWidget* number(Launcher& ui, int row, const char* label, double minimum, double maximum,
+GtkWidget* number(Launcher& ui, const char* label, double minimum, double maximum,
                   double step, guint digits, double initial, const char* help) {
     auto* spin = gtk_spin_button_new_with_range(minimum, maximum, step);
     gtk_spin_button_set_digits(GTK_SPIN_BUTTON(spin), digits);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(spin), initial);
     gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(spin), TRUE);
     gtk_entry_set_activates_default(GTK_ENTRY(spin), TRUE);
-    attach(ui, row, label, spin, help);
+    attach(ui, label, spin, help);
+    // Show the shortest text that still reads back as exactly the same value ("112", "0.25", not
+    // "112.000000"), so focusing the field never changes what is saved.
+    g_signal_connect(spin, "output", G_CALLBACK(+[](GtkSpinButton* control, gpointer) -> gboolean {
+        const double value = gtk_adjustment_get_value(gtk_spin_button_get_adjustment(control));
+        const int digits = static_cast<int>(gtk_spin_button_get_digits(control));
+        char text[G_ASCII_DTOSTR_BUF_SIZE];
+        for (int precision = 0; precision <= digits; ++precision) {
+            std::snprintf(text, sizeof text, "%.*f", precision, value == 0 ? 0.0 : value);
+            if (std::fabs(g_strtod(text, nullptr) - value) <= 1e-10) break;
+        }
+        if (std::strcmp(text, gtk_entry_get_text(GTK_ENTRY(control))) != 0) gtk_entry_set_text(GTK_ENTRY(control), text);
+        return TRUE;
+    }), nullptr);
     // Do not round untouched saved floats through the shorter displayed text.
     g_signal_connect(spin, "changed", G_CALLBACK(+[](GtkEditable* control, gpointer) {
         g_object_set_data(G_OBJECT(control), "edited", GINT_TO_POINTER(1));
@@ -248,10 +290,16 @@ GtkWidget* number(Launcher& ui, int row, const char* label, double minimum, doub
     return spin;
 }
 
-GtkWidget* toggle(Launcher& ui, int row, const char* label, bool initial, const char* help) {
+GtkWidget* toggle(Launcher& ui, const char* label, bool initial, const char* help) {
     auto* control = gtk_check_button_new();
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(control), initial);
-    attach(ui, row, label, control, help);
+    attach(ui, label, control, help);
+    return control;
+}
+
+GtkWidget* combo(Launcher& ui, const char* label, const char* help) {
+    auto* control = gtk_combo_box_text_new();
+    attach(ui, label, control, help);
     return control;
 }
 
@@ -704,10 +752,10 @@ void discover_complete(GObject*, GAsyncResult* result, gpointer data) {
         const auto label = backend.name + (backend.available ? "" : " — unavailable on this hardware");
         gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.renderer), backend.name.c_str(), label.c_str());
     }
-    gtk_widget_set_sensitive(ui.grid, TRUE);
+    set_settings_sensitive(ui, true);
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.renderer), ui.settings.renderer.c_str());
     update_backend(ui);
-    gtk_widget_grab_focus(ui.renderer);
+    gtk_widget_grab_focus(ui.original);
 }
 
 struct UpdateJob {
@@ -742,7 +790,7 @@ void update_complete(GObject*, GAsyncResult* result, gpointer value) {
     GError* error = nullptr;
     std::unique_ptr<pusu::Release> release(static_cast<pusu::Release*>(g_task_propagate_pointer(G_TASK(result), &error)));
     ui.update_busy = false;
-    gtk_widget_set_sensitive(ui.grid, !ui.querying);
+    set_settings_sensitive(ui, !ui.querying);
     gtk_widget_set_sensitive(ui.check_update, !ui.querying);
     update_backend(ui);
     if (error) {
@@ -779,7 +827,8 @@ void start_update(Launcher& ui, bool install) {
             gtk_widget_destroy(dialog);
             if (response != GTK_RESPONSE_OK) { ui.update_busy = false; return; }
         } else ui.release.reset();
-        for (auto* widget : {ui.grid, ui.save, ui.play, ui.check_update, ui.install_update})
+        set_settings_sensitive(ui, false);
+        for (auto* widget : {ui.save, ui.play, ui.check_update, ui.install_update})
             gtk_widget_set_sensitive(widget, FALSE);
         {
             std::lock_guard lock(ui.update_mutex);
@@ -793,12 +842,324 @@ void start_update(Launcher& ui, bool install) {
         g_object_unref(task);
     } catch (const std::exception& error) {
         ui.update_busy = false;
-        gtk_widget_set_sensitive(ui.grid, !ui.querying);
+        set_settings_sensitive(ui, !ui.querying);
         gtk_widget_set_sensitive(ui.check_update, !ui.querying);
         gtk_widget_set_sensitive(ui.install_update, ui.release && ui.release->version > pusu::current_release_version());
         update_backend(ui);
         show_error(ui, error.what());
     }
+}
+
+// Launcher-only styling on top of the shared setup stylesheet: the game's pale menu rail with its
+// condensed page names, the translucent settings panel, preset cards and the red Play button.
+constexpr const char* launcher_css = R"css(
+.pusu button.nav { background-color: transparent; background-image: none; border: none; box-shadow: none;
+  padding: 3px 14px 3px 20px; color: #59595c; border-radius: 6px; }
+.pusu button.nav:hover { color: #262628; background-color: rgba(255, 255, 255, 0.22); }
+.pusu button.nav.active { color: #111111; }
+.pusu button.nav:focus { outline: 2px solid @pusu_blood; outline-offset: -2px; }
+.pusu button.nav label { color: inherit; font-family: Oswald, "Bebas Neue", "Fira Sans Condensed", "Roboto Condensed",
+  "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif; font-weight: 800; font-size: 21pt; }
+.pusu .version { color: #5a5a5c; font-weight: bold; font-size: 9pt; }
+.pusu scrolledwindow.panel { background-color: rgba(30, 30, 32, 0.86); border-radius: 16px; }
+.pusu .section-head { color: @pusu_text; margin-top: 10px; }
+.pusu label.section-head { font-size: 15pt; font-weight: bold; }
+.pusu .lede { color: @pusu_text_dim; }
+.pusu button.card { background-color: rgba(12, 12, 14, 0.84); border: 2px solid transparent; border-radius: 12px;
+  padding: 6px 6px 14px 6px; color: @pusu_text; }
+.pusu button.card:hover { background-color: rgba(26, 26, 28, 0.92); border-color: rgba(168, 15, 15, 0.75); }
+.pusu button.card:focus { border-color: #c21414; outline: none; }
+.pusu button.card:disabled { color: rgba(236, 236, 236, 0.40); background-color: rgba(12, 12, 14, 0.55); }
+.pusu button.card label.card-title { font-size: 13pt; font-weight: bold; }
+.pusu .badge { background-color: @pusu_blood; color: #ffffff; border-radius: 5px; padding: 1px 8px; font-weight: bold; }
+.pusu button.card:disabled .badge { background-color: rgba(142, 0, 0, 0.35); color: rgba(255, 255, 255, 0.5); }
+.pusu .card-text { color: @pusu_text_dim; font-size: 9.5pt; }
+.pusu button.card:disabled .card-text { color: rgba(180, 180, 182, 0.45); }
+.pusu button.quiet { background-color: transparent; border-color: rgba(255, 255, 255, 0.18); }
+.pusu button.quiet:hover { background-color: rgba(255, 255, 255, 0.08); }
+.pusu .footer { background-color: rgba(10, 10, 12, 0.82); border-radius: 14px; padding: 12px 14px 12px 20px; }
+.pusu .footer label.status { color: #d4d4d4; font-size: 9.5pt; }
+.pusu button.play { min-height: 58px; min-width: 240px; padding: 0 18px; }
+.pusu button.save { min-height: 46px; min-width: 190px; padding: 0 14px; }
+.pusu button.play label, .pusu button.save label { font-family: Oswald, "Bebas Neue", "Fira Sans Condensed", "Roboto Condensed",
+  "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif; font-weight: 800; font-size: 17pt; }
+.pusu button.save label { font-size: 13pt; }
+)css";
+
+constexpr double blood_red = 142.0 / 255.0;
+
+struct GameText { const pusu::BitmapFont* font; std::string text; double px; bool marker; };
+
+gboolean draw_game_text(GtkWidget* widget, cairo_t* cr, gpointer data) {
+    const auto& text = *static_cast<GameText*>(data);
+    auto* style = gtk_widget_get_style_context(widget);
+    GdkRGBA colour;
+    gtk_style_context_get_color(style, gtk_style_context_get_state(style), &colour);
+    const double height = gtk_widget_get_allocated_height(widget);
+    double x = 0;
+    if (text.marker) {
+        // The game's red menu arrow marks the page that is shown.
+        auto* parent = gtk_widget_get_parent(widget);
+        if (parent && gtk_style_context_has_class(gtk_widget_get_style_context(parent), "active")) {
+            const double size = text.px * .42, top = (height - size) / 2;
+            cairo_move_to(cr, 0, top);
+            cairo_line_to(cr, size * .9, top + size / 2);
+            cairo_line_to(cr, 0, top + size);
+            cairo_close_path(cr);
+            cairo_set_source_rgb(cr, blood_red, 0, 0);
+            cairo_fill(cr);
+        }
+        x = text.px * .62;
+    }
+    gdk_cairo_set_source_rgba(cr, &colour);
+    text.font->draw(cr, text.text, x, (height - text.px) / 2, text.px);
+    return FALSE;
+}
+
+// Text set in an original menu font, coloured by CSS, when the player's data holds every glyph; else null.
+GtkWidget* game_text(const pusu::BitmapFont& font, std::string text, double px, bool marker = false) {
+    if (!font.covers(text)) return nullptr;
+    auto* area = gtk_drawing_area_new();
+    const double marker_width = marker ? px * .62 : 0;
+    gtk_widget_set_size_request(area, int(std::ceil(font.width(text, px) + marker_width)) + 2, int(std::ceil(px)) + 2);
+    g_signal_connect_data(area, "draw", G_CALLBACK(draw_game_text), new GameText{&font, std::move(text), px, marker},
+        [](gpointer value, GClosure*) { delete static_cast<GameText*>(value); }, GConnectFlags(0));
+    return area;
+}
+
+void add_class(GtkWidget* widget, const char* name) {
+    gtk_style_context_add_class(gtk_widget_get_style_context(widget), name);
+}
+
+std::string without_underscores(const char* mnemonic) {
+    std::string text;
+    for (const char* c = mnemonic; *c; ++c) if (*c != '_') text += *c;
+    return text;
+}
+
+guint mnemonic_key(const char* mnemonic) {
+    const char* mark = std::strchr(mnemonic, '_');
+    return mark && mark[1] ? gdk_keyval_to_lower(gdk_unicode_to_keyval(g_utf8_get_char(mark + 1))) : GDK_KEY_VoidSymbol;
+}
+
+// A button that shows `display` in the game heading font but keeps `mnemonic` as name and shortcut.
+GtkWidget* game_button(Launcher& ui, const char* mnemonic, const char* display, double px, std::initializer_list<const char*> classes) {
+    GtkWidget* button;
+    if (auto* text = game_text(ui.art.heading, display, px)) {
+        button = gtk_button_new();
+        gtk_widget_set_halign(text, GTK_ALIGN_CENTER);
+        gtk_container_add(GTK_CONTAINER(button), text);
+        atk_object_set_name(gtk_widget_get_accessible(button), without_underscores(mnemonic).c_str());
+        gtk_window_add_mnemonic(GTK_WINDOW(ui.window), mnemonic_key(mnemonic), button);
+    } else {
+        button = gtk_button_new_with_mnemonic(mnemonic);
+    }
+    for (const char* name : classes) add_class(button, name);
+    return button;
+}
+
+void show_page(Launcher& ui, std::size_t index) {
+    ui.current_page = index;
+    for (std::size_t i = 0; i < ui.pages.size(); ++i) gtk_widget_set_visible(ui.pages[i], i == index);
+    for (std::size_t i = 0; i < ui.nav.size(); ++i) {
+        auto* style = gtk_widget_get_style_context(ui.nav[i]);
+        if (i == index) gtk_style_context_add_class(style, "active");
+        else gtk_style_context_remove_class(style, "active");
+        gtk_widget_queue_draw(ui.nav[i]);
+    }
+}
+
+std::size_t page_index(const Launcher& ui, GtkWidget* page) {
+    return std::size_t(std::find(ui.pages.begin(), ui.pages.end(), page) - ui.pages.begin());
+}
+
+// A navigation entry plus its scrolling panel page; settings pages are disabled during discovery.
+void begin_page(Launcher& ui, const char* title, const char* name, bool settings) {
+    auto* scroll = gtk_scrolled_window_new(nullptr, nullptr);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    add_class(scroll, "panel");
+    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(box, 14);
+    gtk_widget_set_margin_bottom(box, 24);
+    gtk_widget_set_margin_start(box, 28);
+    gtk_widget_set_margin_end(box, 28);
+    gtk_container_add(GTK_CONTAINER(scroll), box);
+    gtk_box_pack_start(GTK_BOX(ui.pages_box), scroll, TRUE, TRUE, 0);
+    ui.pages.push_back(scroll);
+    if (settings) ui.settings_pages.push_back(scroll);
+    ui.page = scroll;
+    ui.page_box = box;
+    ui.section = nullptr;
+    auto* button = gtk_button_new();
+    add_class(button, "nav");
+    if (auto* text = game_text(ui.art.heading, title, 34, true)) {
+        gtk_widget_set_halign(text, GTK_ALIGN_START);
+        gtk_container_add(GTK_CONTAINER(button), text);
+    } else {
+        auto* label = gtk_label_new(title);
+        gtk_label_set_xalign(GTK_LABEL(label), 0);
+        gtk_container_add(GTK_CONTAINER(button), label);
+    }
+    atk_object_set_name(gtk_widget_get_accessible(button), name);
+    g_object_set_data(G_OBJECT(button), "page", GSIZE_TO_POINTER(ui.pages.size() - 1));
+    g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton* source, gpointer value) {
+        show_page(*static_cast<Launcher*>(value), GPOINTER_TO_SIZE(g_object_get_data(G_OBJECT(source), "page")));
+    }), &ui);
+    gtk_box_pack_start(GTK_BOX(ui.nav_box), button, FALSE, FALSE, 0);
+    ui.nav.push_back(button);
+}
+
+// A section heading in the game's sub-heading font, followed by the rows added after it.
+void section(Launcher& ui, const char* title) {
+    GtkWidget* head = game_text(ui.art.subheading, title, 26);
+    if (head) {
+        auto* accessible = gtk_widget_get_accessible(head);
+        atk_object_set_role(accessible, ATK_ROLE_HEADING);
+        atk_object_set_name(accessible, title);
+    } else {
+        head = gtk_label_new(title);
+        gtk_label_set_xalign(GTK_LABEL(head), 0);
+    }
+    gtk_widget_set_halign(head, GTK_ALIGN_START);
+    add_class(head, "section-head");
+    gtk_box_pack_start(GTK_BOX(ui.page_box), head, FALSE, FALSE, 0);
+    ui.section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 6);
+    gtk_box_pack_start(GTK_BOX(ui.page_box), ui.section, FALSE, FALSE, 0);
+}
+
+gboolean draw_backdrop(GtkWidget* widget, cairo_t* cr, gpointer value) {
+    const auto& art = static_cast<Launcher*>(value)->art;
+    const double w = gtk_widget_get_allocated_width(widget), h = gtk_widget_get_allocated_height(widget);
+    constexpr double rail = 300;
+    if (art.backdrop) {
+        cairo_set_source_rgb(cr, .05, .05, .055);
+        cairo_paint(cr);
+        pusu::paint_cover(cr, art.backdrop.get(), art.backdrop_band, 0, 0, w, h, .62);
+    } else {
+        // No artwork: the menu's paper grey, so the dark page names stay readable.
+        auto* paper = cairo_pattern_create_linear(0, 0, 0, h);
+        cairo_pattern_add_color_stop_rgb(paper, 0, .80, .80, .80);
+        cairo_pattern_add_color_stop_rgb(paper, 1, .62, .62, .63);
+        cairo_set_source(cr, paper);
+        cairo_paint(cr);
+        cairo_pattern_destroy(paper);
+    }
+    // Pale behind the page names (like the menu's left side), a dark wash behind the settings.
+    auto* wash = cairo_pattern_create_linear(0, 0, w, 0);
+    cairo_pattern_add_color_stop_rgba(wash, 0, 1, 1, 1, .45);
+    cairo_pattern_add_color_stop_rgba(wash, rail * .55 / w, 1, 1, 1, .16);
+    cairo_pattern_add_color_stop_rgba(wash, rail / w, .05, .05, .055, 0);
+    cairo_pattern_add_color_stop_rgba(wash, std::min(1.0, (rail + 160) / w), .05, .05, .055, .40);
+    cairo_pattern_add_color_stop_rgba(wash, 1, .05, .05, .055, .46);
+    cairo_set_source(cr, wash);
+    cairo_paint(cr);
+    cairo_pattern_destroy(wash);
+    auto* vignette = cairo_pattern_create_radial(w * .55, h * .5, std::min(w, h) * .42, w * .55, h * .5, std::hypot(w, h) * .62);
+    cairo_pattern_add_color_stop_rgba(vignette, 0, 0, 0, 0, 0);
+    cairo_pattern_add_color_stop_rgba(vignette, 1, 0, 0, 0, .42);
+    cairo_set_source(cr, vignette);
+    cairo_paint(cr);
+    cairo_pattern_destroy(vignette);
+    return FALSE;
+}
+
+gboolean draw_logo(GtkWidget*, cairo_t* cr, gpointer value) {
+    const auto& art = static_cast<Launcher*>(value)->art;
+    if (art.logo) pusu::paint_cover(cr, art.logo.get(), art.logo_band, 16, -16, 240, 240);
+    return FALSE;
+}
+
+struct Thumbnail { const pusu::LauncherArt* art; std::size_t index; };
+
+gboolean draw_thumbnail(GtkWidget* widget, cairo_t* cr, gpointer value) {
+    const auto& thumb = *static_cast<Thumbnail*>(value);
+    const double w = gtk_widget_get_allocated_width(widget), h = gtk_widget_get_allocated_height(widget);
+    pusu::rounded_rectangle(cr, 0, 0, w, h, 8);
+    cairo_clip(cr);
+    cairo_set_source_rgb(cr, .10, .10, .11);
+    cairo_paint(cr);
+    if (const auto& surface = thumb.art->thumbnails[thumb.index])
+        pusu::paint_cover(cr, surface.get(), thumb.art->thumbnail_bands[thumb.index], 0, 0, w, h);
+    if (!gtk_widget_is_sensitive(widget)) {
+        cairo_set_source_rgba(cr, 0, 0, 0, .6);
+        cairo_paint(cr);
+    }
+    return FALSE;
+}
+
+// Preset card: an in-game scene, the shortcut digit, the preset name and its existing description.
+GtkWidget* preset_card(Launcher& ui, std::size_t index, const char* key, const char* title, const char* help) {
+    auto* button = gtk_button_new();
+    add_class(button, "card");
+    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    auto* thumb = gtk_drawing_area_new();
+    gtk_widget_set_size_request(thumb, 180, 150);
+    g_signal_connect_data(thumb, "draw", G_CALLBACK(draw_thumbnail), new Thumbnail{&ui.art, index},
+        [](gpointer data, GClosure*) { delete static_cast<Thumbnail*>(data); }, GConnectFlags(0));
+    gtk_box_pack_start(GTK_BOX(box), thumb, FALSE, FALSE, 0);
+    auto* head = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    gtk_widget_set_margin_start(head, 8);
+    auto* badge = gtk_label_new(key);
+    add_class(badge, "badge");
+    gtk_widget_set_valign(badge, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(head), badge, FALSE, FALSE, 0);
+    GtkWidget* name = game_text(ui.art.subheading, title, 25);
+    if (!name) {
+        name = gtk_label_new(title);
+        add_class(name, "card-title");
+    }
+    gtk_widget_set_valign(name, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(head), name, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(box), head, FALSE, FALSE, 0);
+    auto* text = gtk_label_new(help);
+    add_class(text, "card-text");
+    gtk_label_set_line_wrap(GTK_LABEL(text), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(text), 0);
+    gtk_label_set_max_width_chars(GTK_LABEL(text), 28);
+    gtk_widget_set_margin_start(text, 8);
+    gtk_widget_set_margin_end(text, 8);
+    gtk_box_pack_start(GTK_BOX(box), text, FALSE, FALSE, 0);
+    gtk_container_add(GTK_CONTAINER(button), box);
+    gtk_widget_set_tooltip_text(button, help);
+    const std::string accessible = std::string(key) + " " + title;
+    atk_object_set_name(gtk_widget_get_accessible(button), accessible.c_str());
+    const guint keyval = gdk_unicode_to_keyval(static_cast<unsigned char>(key[0]));
+    gtk_window_add_mnemonic(GTK_WINDOW(ui.window), keyval, button);
+    ui.mnemonics.push_back({keyval, button, ui.page});
+    g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton* source, gpointer data) {
+        apply_preset(*static_cast<Launcher*>(data), GTK_WIDGET(source));
+    }), &ui);
+    return button;
+}
+
+gboolean launcher_key(GtkWidget* window, GdkEventKey* event, gpointer value) {
+    auto& ui = *static_cast<Launcher*>(value);
+    if (event->keyval == GDK_KEY_Escape) { gtk_window_close(GTK_WINDOW(window)); return TRUE; }
+    const auto modifiers = event->state & gtk_accelerator_get_default_mod_mask();
+    const std::size_t current = ui.current_page;
+    if (modifiers == GDK_CONTROL_MASK && (event->keyval == GDK_KEY_Page_Up || event->keyval == GDK_KEY_Page_Down)) {
+        const std::size_t next = (current + (event->keyval == GDK_KEY_Page_Down ? 1 : ui.pages.size() - 1)) % ui.pages.size();
+        show_page(ui, next);
+        gtk_widget_grab_focus(ui.nav[next]);
+        return TRUE;
+    }
+    // Alt shortcuts keep reaching controls on pages that are not shown: switch there, then activate.
+    if (modifiers == GDK_MOD1_MASK) {
+        const guint key = gdk_keyval_to_lower(event->keyval);
+        GtkWidget* shown = ui.pages[current];
+        const Launcher::Mnemonic* hidden = nullptr;
+        for (const auto& mnemonic : ui.mnemonics) {
+            if (mnemonic.keyval != key || !gtk_widget_is_sensitive(mnemonic.target)) continue;
+            if (!mnemonic.page || mnemonic.page == shown) return FALSE;
+            if (!hidden) hidden = &mnemonic;
+        }
+        if (hidden) {
+            show_page(ui, page_index(ui, hidden->page));
+            gtk_widget_mnemonic_activate(hidden->target, FALSE);
+            return TRUE;
+        }
+    }
+    return FALSE;
 }
 
 int graphical_launcher(Launcher& ui) {
@@ -815,117 +1176,84 @@ int graphical_launcher(Launcher& ui) {
     ui.rt_samples = ui.settings.rt_samples;
     ui.rt_volume = ui.settings.rt_volume;
     ui.lighting_bounce = ui.settings.lighting_bounce;
+    ui.art = pusu::LauncherArt::load(ui.data, pusu::executable_directory().parent_path() / "share/pusu");
     ui.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(ui.window), "Pusu — Native Game Settings");
-    gtk_window_set_default_size(GTK_WINDOW(ui.window), 700, 820);
-    gtk_container_set_border_width(GTK_CONTAINER(ui.window), 16);
-    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
-    gtk_container_add(GTK_CONTAINER(ui.window), box);
-    const auto artwork = pusu::executable_directory().parent_path() / "share/pusu";
-    GdkPixbuf* pixels = nullptr;
-    try { pixels = pusu::load_setup_artwork(artwork / "installer.png", 640, 150); }
-    catch (...) { gtk_widget_destroy(ui.window); throw; }
-    auto* banner = gtk_image_new_from_pixbuf(pixels);
-    g_object_unref(pixels);
-    atk_object_set_name(gtk_widget_get_accessible(banner), "Original Pusu game artwork");
-    gtk_box_pack_start(GTK_BOX(box), banner, FALSE, FALSE, 0);
-    auto* scroll = gtk_scrolled_window_new(nullptr, nullptr);
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_box_pack_start(GTK_BOX(box), scroll, TRUE, TRUE, 0);
-    ui.grid = gtk_grid_new();
-    gtk_grid_set_row_spacing(GTK_GRID(ui.grid), 8);
-    gtk_grid_set_column_spacing(GTK_GRID(ui.grid), 16);
-    gtk_container_add(GTK_CONTAINER(scroll), ui.grid);
-    ui.renderer = gtk_combo_box_text_new();
-    attach(ui, 0, "_Renderer:", ui.renderer, "Only native game backends reported by pusu-game are listed. Hardware errors are reported without fallback.");
-    ui.width = number(ui, 1, "Window _width:", 320, 16384, 1, 0, ui.settings.width, "Rendering width in pixels; does not change the desktop display mode.");
-    ui.height = number(ui, 2, "Window _height:", 200, 16384, 1, 0, ui.settings.height, "Rendering height in pixels.");
-    ui.mode = gtk_combo_box_text_new();
-    attach(ui, 3, "Window _mode:", ui.mode, "A refresh rate requests an exclusive fullscreen mode where supported.");
-    ui.vsync = toggle(ui, 4, "_Vertical sync:", ui.settings.vsync, "Synchronize presentation if the selected native renderer supports it.");
-    ui.fov = number(ui, 5, "Reference field of vie_w:", 45, 130, 1, 1, ui.settings.reference_fov, "Horizontal degrees at 4:3. Widescreen expands horizontally while retaining the vertical field of view.");
-    ui.sensitivity = number(ui, 6, "Mouse _sensitivity:", -100, 100, .01, 9, ui.settings.mouse_sensitivity, "Original sensitivity slider units: -100..100, neutral 0; fractional values are shown and editable. This is not an angle coefficient. The original controller applies the sensitivity mapping once.");
-    ui.msaa = gtk_combo_box_text_new();
-    attach(ui, 7, "_Multisample anti-aliasing:", ui.msaa, "Only sample counts supported by the selected renderer and hardware are selectable.");
-    ui.anisotropy = gtk_combo_box_text_new();
-    attach(ui, 8, "_Anisotropic filtering:", ui.anisotropy, "Only filtering levels supported by the selected renderer and hardware are selectable.");
-    ui.gamma = number(ui, 9, "_Gamma:", .25, 4, .01, 2, ui.settings.gamma, "Native renderer gamma correction, from 0.25 to 4.");
-    ui.bloom = toggle(ui, 10, "_Bloom:", ui.settings.bloom, "Enable bloom only if implemented and supported by the selected renderer.");
-    ui.ray = toggle(ui, 11, "Vulkan hardware _ray tracing:", ui.settings.ray_tracing, "Vulkan-only master preference. Unsupported saved requests require an explicit disable; OpenGL preserves this preference without applying it.");
-    ui.ray_shadows = toggle(ui, 12, "Hardware ray _shadows:", ui.settings.ray_shadows, "Requires the ray tracing master. With Lighting quality Off, only the Enhanced directional light casts them. Other qualities also shadow level lights. Original baked shadows are kept.");
-    ui.ray_reflections = toggle(ui, 13, "Hardware ray re_flections:", ui.settings.ray_reflections, "Requires the ray tracing master. Replaces eligible original captured-cube stages with hardware ray-query reflections; authored probes remain on ray misses.");
-    ui.hdr = toggle(ui, 14, "HDR _tone mapping to SDR:", ui.settings.hdr_tonemapping, "Vulkan floating-point light, exposure, Reinhard tone mapping and display transfer. This is not HDR10 monitor output. Ordinary UI is unlit after tone mapping.");
-    ui.exposure = number(ui, 15, "Exposure (_EV):", -8, 8, .125, 6, ui.settings.exposure_ev, "Vulkan HDR exposure multiplier 2^EV; inactive when HDR tone mapping is disabled.");
-    ui.light = toggle(ui, 16, "_Enhanced directional light:", ui.settings.virtual_light_enabled, "Opt-in new directional light, not a recovered original sun. Baked lighting and shadows are preserved. Hardware ray shadows affect only this added light.");
-    ui.azimuth = number(ui, 17, "Light a_zimuth:", 0, 360, 1, 6, ui.settings.virtual_light_azimuth, "Degrees around the original Z-up world: 0 toward +X, 90 toward +Y.");
-    ui.elevation = number(ui, 18, "Light ele_vation:", -90, 90, 1, 6, ui.settings.virtual_light_elevation, "Degrees toward the light: +90 toward +Z, -90 toward -Z.");
-    ui.red = number(ui, 19, "Light _red:", 0, 1, .01, 6, ui.settings.virtual_light_red, "Added light's linear red component, 0 to 1.");
-    ui.green = number(ui, 20, "Light _green:", 0, 1, .01, 6, ui.settings.virtual_light_green, "Added light's linear green component, 0 to 1.");
-    ui.blue = number(ui, 21, "Light _blue:", 0, 1, .01, 6, ui.settings.virtual_light_blue, "Added light's linear blue component, 0 to 1.");
-    ui.strength = number(ui, 22, "Light s_trength:", 0, 16, .05, 6, ui.settings.virtual_light_strength, "Calibrated added radiance strength, 0 to 16; not an original compiler sun unit.");
-    ui.master = number(ui, 23, "Master v_olume:", 0, 1, .01, 2, ui.settings.master_volume, "Overall native audio volume, 0 silent to 1 full volume.");
-    ui.sfx = number(ui, 24, "Sound _effects volume:", 0, 1, .01, 2, ui.settings.sfx_volume, "Sound effects and dialogue volume, 0 to 1.");
-    ui.music = number(ui, 25, "M_usic volume:", 0, 1, .01, 2, ui.settings.music_volume, "Music volume, 0 to 1.");
-    ui.restore_dialogue = toggle(ui, 26, "Restore missing opening dialogue", ui.settings.restore_opening_dialogue,
-        "Use the matching Turkish recording in the bot directory when the opening script's path is missing.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 14);
-    ui.ray_ao = toggle(ui, 14, "Ray-traced ambient occlusion", ui.settings.ray_ao,
-        "Use Vulkan ray queries to shade nearby occluded surfaces. Independent of the enhanced directional light.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 15);
-    ui.ray_gi = toggle(ui, 15, "Ray-traced indirect diffuse lighting", ui.settings.ray_gi,
-        "Gather one bounce of nearby surface color from game materials and baked lighting.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 16);
-    ui.ray_contacts = toggle(ui, 16, "Ray-traced contact shadows", ui.settings.ray_contacts,
-        "Cast short shadows beneath animated models on nearby floors.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 17);
-    ui.ray_area_lights = toggle(ui, 17, "Ray-traced area lights", ui.settings.ray_area_lights,
-        "Add light from visible authored emissive windows with distance falloff and occlusion.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 18);
-    ui.ray_ao_filter = toggle(ui, 18, "Filter ray-traced ambient occlusion", ui.settings.ray_ao_filter,
-        "Stabilize occlusion on static surfaces using previous frames. Requires ray-traced ambient occlusion.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 16);
-    ui.ray_gi_second_bounce = toggle(ui, 16, "Second diffuse bounce", ui.settings.ray_gi_second_bounce,
-        "Trace an additional ray at diffuse hits. Requires indirect diffuse lighting and increases GPU cost.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 20);
-    ui.ray_gi_filter = toggle(ui, 20, "Filter indirect diffuse lighting", ui.settings.ray_gi_filter,
-        "Accumulate diffuse lighting on static surfaces. Requires indirect diffuse lighting and filtered ambient occlusion.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 12);
-    ui.lighting = gtk_combo_box_text_new();
-    for (const char* label : {"Off", "Performance", "Balanced", "Quality", "Ultra"})
-        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.lighting), label);
-    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.lighting), std::min(ui.settings.rt_quality, 4));
-    attach(ui, 12, "Lighting quality:", ui.lighting,
-        "Off keeps the older ray effects. The other choices light the scene with traced shadows and bounce light, and set render scale, samples and the ray effects below. Higher quality costs more GPU time.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 14);
-    ui.ray_caster_shadows = toggle(ui, 14, "Character and object shadows", ui.settings.ray_caster_shadows,
-        "Characters and moving objects cast ray-traced shadows. Needs a Lighting quality other than Off.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 21);
-    ui.ray_dynamic_lights = toggle(ui, 21, "Muzzle flash and explosion lights", ui.settings.ray_dynamic_lights,
-        "Gunfire and explosions light their surroundings. Needs a Lighting quality other than Off.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 7);
-    ui.render_scale = number(ui, 7, "Vulkan render scale (%):", 50, 100, 1, 0, ui.settings.render_scale,
-        "Render the 3D scene at 50–100% of each display dimension. Menus and HUD stay at full resolution.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 8);
-    ui.temporal_upscale = toggle(ui, 8, "Temporal upscaling", ui.settings.temporal_upscale,
-        "Use recent static surfaces during camera motion below 100% Vulkan render scale. Increases GPU memory use.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 9);
-    ui.fsr_upscale = toggle(ui, 9, "FSR upscaling", ui.settings.fsr_upscale,
-        "Vulkan only. Turn off MSAA and temporal upscaling first, then choose FSR quality.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 10);
-    ui.fsr_quality = gtk_combo_box_text_new();
-    constexpr std::array labels{"Native AA", "Quality", "Balanced", "Performance", "Ultra Performance", "Custom"};
-    static_assert(labels.size() == pusu::fsr_modes.size());
-    for (std::size_t i = 0; i < labels.size(); ++i)
-        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.fsr_quality), pusu::fsr_modes[i], labels[i]);
-    gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.fsr_quality), ui.settings.fsr_quality.c_str());
-    attach(ui, 10, "FSR quality:", ui.fsr_quality,
-        "Native AA uses full resolution. Custom uses the Vulkan render scale above. Other modes use AMD's preset ratios.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 11);
-    ui.fsr_frame_generation = toggle(ui, 11, "FSR frame generation", ui.settings.fsr_frame_generation,
-        "Generate intermediate frames. Requires FSR upscaling or Native AA. Simulation rate stays unchanged.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 1);
-    ui.display = gtk_combo_box_text_new();
-    attach(ui, 1, "_Display:", ui.display, "Automatic uses the default display. Refresh options depend on the display driver.");
+    gtk_window_set_default_size(GTK_WINDOW(ui.window), 1240, 800);
+    pusu::install_setup_style(ui.window, launcher_css);
+    auto* root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_container_add(GTK_CONTAINER(ui.window), root);
+    g_signal_connect(root, "draw", G_CALLBACK(draw_backdrop), &ui);
+    auto* rail = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_size_request(rail, 300, -1);
+    gtk_box_pack_start(GTK_BOX(root), rail, FALSE, FALSE, 0);
+    auto* logo = gtk_drawing_area_new();
+    gtk_widget_set_size_request(logo, 300, 206);
+    atk_object_set_name(gtk_widget_get_accessible(logo), "Original Pusu game artwork");
+    g_signal_connect(logo, "draw", G_CALLBACK(draw_logo), &ui);
+    gtk_box_pack_start(GTK_BOX(rail), logo, FALSE, FALSE, 0);
+    ui.nav_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_widget_set_margin_start(ui.nav_box, 14);
+    gtk_widget_set_margin_end(ui.nav_box, 24);
+    gtk_box_pack_start(GTK_BOX(rail), ui.nav_box, FALSE, FALSE, 0);
+    auto* version = gtk_label_new("v" PUSU_VERSION "-linux");
+    add_class(version, "version");
+    gtk_label_set_xalign(GTK_LABEL(version), 0);
+    gtk_widget_set_margin_start(version, 56);
+    gtk_widget_set_margin_bottom(version, 22);
+    gtk_box_pack_end(GTK_BOX(rail), version, FALSE, FALSE, 0);
+    auto* main = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    gtk_widget_set_margin_top(main, 30);
+    gtk_widget_set_margin_bottom(main, 24);
+    gtk_widget_set_margin_end(main, 32);
+    gtk_box_pack_start(GTK_BOX(root), main, TRUE, TRUE, 0);
+    ui.pages_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_vexpand(ui.pages_box, TRUE);
+    gtk_box_pack_start(GTK_BOX(main), ui.pages_box, TRUE, TRUE, 0);
+
+    begin_page(ui, "PRESETS", "Presets", true);
+    section(ui, "Graphics presets");
+    auto* lede = gtk_label_new("Apply a starting point, adjust individual controls, then Save or Play.");
+    add_class(lede, "lede");
+    gtk_label_set_xalign(GTK_LABEL(lede), 0);
+    gtk_label_set_line_wrap(GTK_LABEL(lede), TRUE);
+    gtk_box_pack_start(GTK_BOX(ui.section), lede, FALSE, FALSE, 4);
+    auto* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 16);
+    gtk_box_set_homogeneous(GTK_BOX(presets), TRUE);
+    gtk_widget_set_tooltip_text(presets, "Apply a starting point, adjust individual controls, then Save or Play.");
+    ui.original = preset_card(ui, 0, "1", "Original", "Prefer OpenGL. Use native resolution without added effects or filtering enhancements.");
+    ui.enhanced = preset_card(ui, 1, "2", "Enhanced", "Prefer Vulkan raster with supported filtering, MSAA, bloom and tone mapping.");
+    ui.traced = preset_card(ui, 2, "3", "Ray-Traced", "Requires Vulkan ray queries. Select Balanced lighting quality with every supported ray effect, without adding a directional light.");
+    for (auto* card : {ui.original, ui.enhanced, ui.traced}) gtk_box_pack_start(GTK_BOX(presets), card, TRUE, TRUE, 0);
+    gtk_box_pack_start(GTK_BOX(ui.section), presets, FALSE, FALSE, 6);
+    ui.restore = gtk_button_new_with_mnemonic("_0 Restore saved");
+    add_class(ui.restore, "quiet");
+    gtk_widget_set_halign(ui.restore, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(ui.restore, "Restore the last saved preset controls. Leave display, input and audio edits unchanged.");
+    g_signal_connect(ui.restore, "clicked", G_CALLBACK(+[](GtkButton* source, gpointer data) {
+        apply_preset(*static_cast<Launcher*>(data), GTK_WIDGET(source));
+    }), &ui);
+    ui.mnemonics.push_back({GDK_KEY_0, ui.restore, ui.page});
+    gtk_box_pack_start(GTK_BOX(ui.section), ui.restore, FALSE, FALSE, 0);
+    section(ui, "Game look");
+    std::error_code pack_error;
+    const bool has_ui_pack = fs::is_regular_file(pusu::executable_directory().parent_path() / "share/pusu/enhanced-ui/font/fonts.lst", pack_error);
+    ui.game_ui = combo(ui, "Game U_I:",
+        "Choose original or higher-resolution menus and HUD. Graphics presets and renderer changes leave this choice unchanged.");
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.game_ui), has_ui_pack ? "Original" : "Original (Enhanced not installed)");
+    if (has_ui_pack) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.game_ui), "Enhanced");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.game_ui), has_ui_pack && ui.settings.enhanced_ui ? 1 : 0);
+    gtk_widget_set_sensitive(ui.game_ui, has_ui_pack);
+
+    begin_page(ui, "DISPLAY", "Display", true);
+    section(ui, "Screen");
+    ui.renderer = combo(ui, "_Renderer:", "Only native game backends reported by pusu-game are listed. Hardware errors are reported without fallback.");
+    ui.display = combo(ui, "_Display:", "Automatic uses the default display. Refresh options depend on the display driver.");
+    ui.width = number(ui, "Window _width:", 320, 16384, 1, 0, ui.settings.width, "Rendering width in pixels; does not change the desktop display mode.");
+    ui.height = number(ui, "Window _height:", 200, 16384, 1, 0, ui.settings.height, "Rendering height in pixels.");
+    ui.mode = combo(ui, "Window _mode:", "A refresh rate requests an exclusive fullscreen mode where supported.");
+    ui.vsync = toggle(ui, "_Vertical sync:", ui.settings.vsync, "Synchronize presentation if the selected native renderer supports it.");
+    ui.fov = number(ui, "Reference field of vie_w:", 45, 130, 1, 1, ui.settings.reference_fov, "Horizontal degrees at 4:3. Widescreen expands horizontally while retaining the vertical field of view.");
     gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.display), "Automatic");
     for (std::size_t i = 0; i < ui.displays.size(); ++i) {
         const auto& info = ui.displays[i];
@@ -935,87 +1263,143 @@ int graphical_launcher(Launcher& ui) {
     }
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui.display), ui.settings.display_index + 1);
     display_modes(ui, true);
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 8);
-    ui.gamepad = toggle(ui, 8, "_Gamepad:", ui.settings.gamepad, "Enable the first mapped controller during gameplay.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 9);
-    ui.buffer_use = toggle(ui, 9, "Buffer short Use taps", ui.settings.buffer_use,
+    section(ui, "Upscaling");
+    ui.render_scale = number(ui, "Vulkan render scale (%):", 50, 100, 1, 0, ui.settings.render_scale,
+        "Render the 3D scene at 50–100% of each display dimension. Menus and HUD stay at full resolution.");
+    ui.temporal_upscale = toggle(ui, "Temporal upscaling", ui.settings.temporal_upscale,
+        "Use recent static surfaces during camera motion below 100% Vulkan render scale. Increases GPU memory use.");
+    ui.fsr_upscale = toggle(ui, "FSR upscaling", ui.settings.fsr_upscale,
+        "Vulkan only. Turn off MSAA and temporal upscaling first, then choose FSR quality.");
+    ui.fsr_quality = combo(ui, "FSR quality:",
+        "Native AA uses full resolution. Custom uses the Vulkan render scale above. Other modes use AMD's preset ratios.");
+    constexpr std::array labels{"Native AA", "Quality", "Balanced", "Performance", "Ultra Performance", "Custom"};
+    static_assert(labels.size() == pusu::fsr_modes.size());
+    for (std::size_t i = 0; i < labels.size(); ++i)
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.fsr_quality), pusu::fsr_modes[i], labels[i]);
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.fsr_quality), ui.settings.fsr_quality.c_str());
+    ui.fsr_frame_generation = toggle(ui, "FSR frame generation", ui.settings.fsr_frame_generation,
+        "Generate intermediate frames. Requires FSR upscaling or Native AA. Simulation rate stays unchanged.");
+
+    begin_page(ui, "IMAGE", "Image", true);
+    section(ui, "Image quality");
+    ui.msaa = combo(ui, "_Multisample anti-aliasing:", "Only sample counts supported by the selected renderer and hardware are selectable.");
+    ui.anisotropy = combo(ui, "_Anisotropic filtering:", "Only filtering levels supported by the selected renderer and hardware are selectable.");
+    ui.gamma = number(ui, "_Gamma:", .25, 4, .01, 2, ui.settings.gamma, "Native renderer gamma correction, from 0.25 to 4.");
+    ui.bloom = toggle(ui, "_Bloom:", ui.settings.bloom, "Enable bloom only if implemented and supported by the selected renderer.");
+    ui.water = toggle(ui, "Enhanced _water (Vulkan):", ui.settings.water_quality != 0,
+        "Vulkan only. Reflective, refractive water with depth tint, glints, caustics and ripples. Off draws the original water passes.");
+    section(ui, "Tone mapping");
+    ui.hdr = toggle(ui, "HDR _tone mapping to SDR:", ui.settings.hdr_tonemapping, "Vulkan floating-point light, exposure, Reinhard tone mapping and display transfer. This is not HDR10 monitor output. Ordinary UI is unlit after tone mapping.");
+    ui.exposure = number(ui, "Exposure (_EV):", -8, 8, .125, 6, ui.settings.exposure_ev, "Vulkan HDR exposure multiplier 2^EV; inactive when HDR tone mapping is disabled.");
+
+    begin_page(ui, "LIGHTING", "Lighting", true);
+    section(ui, "Ray tracing");
+    ui.ray = toggle(ui, "Vulkan hardware _ray tracing:", ui.settings.ray_tracing, "Vulkan-only master preference. Unsupported saved requests require an explicit disable; OpenGL preserves this preference without applying it.");
+    ui.lighting = combo(ui, "Lighting quality:",
+        "Off keeps the older ray effects. The other choices light the scene with traced shadows and bounce light, and set render scale, samples and the ray effects below. Higher quality costs more GPU time.");
+    for (const char* label : {"Off", "Performance", "Balanced", "Quality", "Ultra"})
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.lighting), label);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.lighting), std::min(ui.settings.rt_quality, 4));
+    ui.ray_shadows = toggle(ui, "Hardware ray _shadows:", ui.settings.ray_shadows, "Requires the ray tracing master. With Lighting quality Off, only the Enhanced directional light casts them. Other qualities also shadow level lights. Original baked shadows are kept.");
+    ui.ray_caster_shadows = toggle(ui, "Character and object shadows", ui.settings.ray_caster_shadows,
+        "Characters and moving objects cast ray-traced shadows. Needs a Lighting quality other than Off.");
+    ui.ray_reflections = toggle(ui, "Hardware ray re_flections:", ui.settings.ray_reflections, "Requires the ray tracing master. Replaces eligible original captured-cube stages with hardware ray-query reflections; authored probes remain on ray misses.");
+    ui.ray_ao = toggle(ui, "Ray-traced ambient occlusion", ui.settings.ray_ao,
+        "Use Vulkan ray queries to shade nearby occluded surfaces. Independent of the enhanced directional light.");
+    ui.ray_ao_filter = toggle(ui, "Filter ray-traced ambient occlusion", ui.settings.ray_ao_filter,
+        "Stabilize occlusion on static surfaces using previous frames. Requires ray-traced ambient occlusion.");
+    ui.ray_gi = toggle(ui, "Ray-traced indirect diffuse lighting", ui.settings.ray_gi,
+        "Gather one bounce of nearby surface color from game materials and baked lighting.");
+    ui.ray_gi_second_bounce = toggle(ui, "Second diffuse bounce", ui.settings.ray_gi_second_bounce,
+        "Trace an additional ray at diffuse hits. Requires indirect diffuse lighting and increases GPU cost.");
+    ui.ray_gi_filter = toggle(ui, "Filter indirect diffuse lighting", ui.settings.ray_gi_filter,
+        "Accumulate diffuse lighting on static surfaces. Requires indirect diffuse lighting and filtered ambient occlusion.");
+    ui.ray_contacts = toggle(ui, "Ray-traced contact shadows", ui.settings.ray_contacts,
+        "Cast short shadows beneath animated models on nearby floors.");
+    ui.ray_area_lights = toggle(ui, "Ray-traced area lights", ui.settings.ray_area_lights,
+        "Add light from visible authored emissive windows with distance falloff and occlusion.");
+    ui.ray_dynamic_lights = toggle(ui, "Muzzle flash and explosion lights", ui.settings.ray_dynamic_lights,
+        "Gunfire and explosions light their surroundings. Needs a Lighting quality other than Off.");
+    section(ui, "Added sunlight");
+    ui.light = toggle(ui, "_Enhanced directional light:", ui.settings.virtual_light_enabled, "Opt-in new directional light, not a recovered original sun. Baked lighting and shadows are preserved. Hardware ray shadows affect only this added light.");
+    ui.azimuth = number(ui, "Light a_zimuth:", 0, 360, 1, 6, ui.settings.virtual_light_azimuth, "Degrees around the original Z-up world: 0 toward +X, 90 toward +Y.");
+    ui.elevation = number(ui, "Light ele_vation:", -90, 90, 1, 6, ui.settings.virtual_light_elevation, "Degrees toward the light: +90 toward +Z, -90 toward -Z.");
+    ui.red = number(ui, "Light _red:", 0, 1, .01, 6, ui.settings.virtual_light_red, "Added light's linear red component, 0 to 1.");
+    ui.green = number(ui, "Light _green:", 0, 1, .01, 6, ui.settings.virtual_light_green, "Added light's linear green component, 0 to 1.");
+    ui.blue = number(ui, "Light _blue:", 0, 1, .01, 6, ui.settings.virtual_light_blue, "Added light's linear blue component, 0 to 1.");
+    ui.strength = number(ui, "Light s_trength:", 0, 16, .05, 6, ui.settings.virtual_light_strength, "Calibrated added radiance strength, 0 to 16; not an original compiler sun unit.");
+
+    begin_page(ui, "GAMEPLAY", "Gameplay", true);
+    section(ui, "Controls");
+    ui.sensitivity = number(ui, "Mouse _sensitivity:", -100, 100, .01, 9, ui.settings.mouse_sensitivity, "Original sensitivity slider units: -100..100, neutral 0; fractional values are shown and editable. This is not an angle coefficient. The original controller applies the sensitivity mapping once.");
+    ui.gamepad = toggle(ui, "_Gamepad:", ui.settings.gamepad, "Enable the first mapped controller during gameplay.");
+    ui.buffer_use = toggle(ui, "Buffer short Use taps", ui.settings.buffer_use,
         "Remember Use presses between movement updates. The action still occurs on release.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 10);
-    ui.ragdolls = toggle(ui, 10, "Ragdoll bodies", ui.settings.ragdolls,
+    section(ui, "Physics");
+    ui.ragdolls = toggle(ui, "Ragdoll bodies", ui.settings.ragdolls,
         "Dead enemies fall as physical bodies after their dying animation, slide off stairs and react to shots. "
         "Off keeps the original frozen pose.");
-    {
-        int bloom_row{};
-        gtk_container_child_get(GTK_CONTAINER(ui.grid), ui.bloom, "top-attach", &bloom_row, nullptr);
-        gtk_grid_insert_row(GTK_GRID(ui.grid), bloom_row + 1);
-        ui.water = toggle(ui, bloom_row + 1, "Enhanced _water (Vulkan):", ui.settings.water_quality != 0,
-            "Vulkan only. Reflective, refractive water with depth tint, glints, caustics and ripples. Off draws the original water passes.");
-    }
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 0);
-    auto* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
-    attach(ui, 0, "Graphics presets", presets, "Apply a starting point, adjust individual controls, then Save or Play.");
-    auto preset = [&](const char* title, const char* help) {
-        auto* button = gtk_button_new_with_mnemonic(title);
-        gtk_widget_set_tooltip_text(button, help);
-        gtk_box_pack_start(GTK_BOX(presets), button, TRUE, TRUE, 0);
-        g_signal_connect(button, "clicked", G_CALLBACK(+[](GtkButton* source, gpointer data) {
-            apply_preset(*static_cast<Launcher*>(data), GTK_WIDGET(source));
-        }), &ui);
-        return button;
-    };
-    ui.original = preset("_1 Original", "Prefer OpenGL. Use native resolution without added effects or filtering enhancements.");
-    ui.enhanced = preset("_2 Enhanced", "Prefer Vulkan raster with supported filtering, MSAA, bloom and tone mapping.");
-    ui.traced = preset("_3 Ray-Traced", "Requires Vulkan ray queries. Select Balanced lighting quality with every supported ray effect, without adding a directional light.");
-    ui.restore = preset("_0 Restore saved", "Restore the last saved preset controls. Leave display, input and audio edits unchanged.");
-    gtk_grid_insert_row(GTK_GRID(ui.grid), 1);
-    std::error_code pack_error;
-    const bool has_ui_pack = fs::is_regular_file(artwork / "enhanced-ui/font/fonts.lst", pack_error);
-    ui.game_ui = gtk_combo_box_text_new();
-    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.game_ui), has_ui_pack ? "Original" : "Original (Enhanced not installed)");
-    if (has_ui_pack) gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.game_ui), "Enhanced");
-    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.game_ui), has_ui_pack && ui.settings.enhanced_ui ? 1 : 0);
-    gtk_widget_set_sensitive(ui.game_ui, has_ui_pack);
-    attach(ui, 1, "Game U_I:", ui.game_ui,
-        "Choose original or higher-resolution menus and HUD. Graphics presets and renderer changes leave this choice unchanged.");
-    gtk_widget_set_sensitive(ui.grid, FALSE);
-    ui.status = gtk_label_new("Querying native renderers and actual hardware capabilities…");
-    gtk_label_set_line_wrap(GTK_LABEL(ui.status), TRUE);
-    gtk_label_set_max_width_chars(GTK_LABEL(ui.status), 80);
-    gtk_label_set_selectable(GTK_LABEL(ui.status), TRUE);
-    gtk_box_pack_start(GTK_BOX(box), ui.status, FALSE, FALSE, 0);
+
+    begin_page(ui, "AUDIO", "Audio", true);
+    section(ui, "Volume");
+    ui.master = number(ui, "Master v_olume:", 0, 1, .01, 2, ui.settings.master_volume, "Overall native audio volume, 0 silent to 1 full volume.");
+    ui.sfx = number(ui, "Sound _effects volume:", 0, 1, .01, 2, ui.settings.sfx_volume, "Sound effects and dialogue volume, 0 to 1.");
+    ui.music = number(ui, "M_usic volume:", 0, 1, .01, 2, ui.settings.music_volume, "Music volume, 0 to 1.");
+    section(ui, "Dialogue");
+    ui.restore_dialogue = toggle(ui, "Restore missing opening dialogue", ui.settings.restore_opening_dialogue,
+        "Use the matching Turkish recording in the bot directory when the opening script's path is missing.");
+
+    begin_page(ui, "UPDATES", "Updates", false);
+    section(ui, "Updates");
     ui.update_status = gtk_label_new("Installed v" PUSU_VERSION "-linux. Updates are checked manually against the public GitHub stable release.");
     gtk_label_set_line_wrap(GTK_LABEL(ui.update_status), TRUE);
     gtk_label_set_selectable(GTK_LABEL(ui.update_status), TRUE);
-    gtk_box_pack_start(GTK_BOX(box), ui.update_status, FALSE, FALSE, 0);
+    gtk_label_set_xalign(GTK_LABEL(ui.update_status), 0);
+    gtk_box_pack_start(GTK_BOX(ui.section), ui.update_status, FALSE, FALSE, 4);
     ui.update_progress = gtk_progress_bar_new();
     atk_object_set_name(gtk_widget_get_accessible(ui.update_progress), "GitHub update progress");
-    gtk_box_pack_start(GTK_BOX(box), ui.update_progress, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ui.section), ui.update_progress, FALSE, FALSE, 8);
     auto* update_buttons = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_button_box_set_layout(GTK_BUTTON_BOX(update_buttons), GTK_BUTTONBOX_START);
+    gtk_box_set_spacing(GTK_BOX(update_buttons), 10);
     ui.check_update = gtk_button_new_with_mnemonic("_Check for updates");
     ui.install_update = gtk_button_new_with_mnemonic("_Download and install update");
     gtk_widget_set_sensitive(ui.check_update, FALSE);
     gtk_widget_set_sensitive(ui.install_update, FALSE);
     gtk_container_add(GTK_CONTAINER(update_buttons), ui.check_update);
     gtk_container_add(GTK_CONTAINER(update_buttons), ui.install_update);
-    gtk_box_pack_start(GTK_BOX(box), update_buttons, FALSE, FALSE, 0);
+    gtk_box_pack_start(GTK_BOX(ui.section), update_buttons, FALSE, FALSE, 0);
+    ui.mnemonics.push_back({GDK_KEY_c, ui.check_update, ui.page});
+    ui.mnemonics.push_back({GDK_KEY_d, ui.install_update, ui.page});
     g_signal_connect(ui.check_update, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) {
         start_update(*static_cast<Launcher*>(value), false);
     }), &ui);
     g_signal_connect(ui.install_update, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) {
         start_update(*static_cast<Launcher*>(value), true);
     }), &ui);
-    auto* buttons = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
-    gtk_button_box_set_layout(GTK_BUTTON_BOX(buttons), GTK_BUTTONBOX_END);
-    ui.save = gtk_button_new_with_mnemonic("_Save settings");
-    ui.play = gtk_button_new_with_mnemonic("_Play Pusu");
+    show_page(ui, 0);
+    set_settings_sensitive(ui, false);
+
+    auto* footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 14);
+    add_class(footer, "footer");
+    gtk_box_pack_start(GTK_BOX(main), footer, FALSE, FALSE, 0);
+    ui.status = gtk_label_new("Querying native renderers and actual hardware capabilities…");
+    add_class(ui.status, "status");
+    gtk_label_set_line_wrap(GTK_LABEL(ui.status), TRUE);
+    gtk_label_set_max_width_chars(GTK_LABEL(ui.status), 80);
+    gtk_label_set_selectable(GTK_LABEL(ui.status), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ui.status), 0);
+    gtk_widget_set_valign(ui.status, GTK_ALIGN_CENTER);
+    gtk_box_pack_start(GTK_BOX(footer), ui.status, TRUE, TRUE, 0);
+    ui.play = game_button(ui, "_Play Pusu", "PLAY PUSU", 34, {"primary", "play"});
+    ui.save = game_button(ui, "_Save settings", "SAVE SETTINGS", 24, {"ghost", "save"});
+    for (auto* button : {ui.save, ui.play}) gtk_widget_set_valign(button, GTK_ALIGN_CENTER);
     gtk_widget_set_sensitive(ui.save, FALSE);
     gtk_widget_set_sensitive(ui.play, FALSE);
     gtk_widget_set_can_default(ui.play, TRUE);
     gtk_window_set_default(GTK_WINDOW(ui.window), ui.play);
-    gtk_container_add(GTK_CONTAINER(buttons), ui.save);
-    gtk_container_add(GTK_CONTAINER(buttons), ui.play);
-    gtk_box_pack_end(GTK_BOX(box), buttons, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(footer), ui.play, FALSE, FALSE, 0);
+    gtk_box_pack_end(GTK_BOX(footer), ui.save, FALSE, FALSE, 0);
     g_signal_connect(ui.display, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) {
         auto& state = *static_cast<Launcher*>(value);
         display_modes(state, false);
@@ -1068,10 +1452,7 @@ int graphical_launcher(Launcher& ui) {
         }
         return FALSE;
     }), &ui);
-    g_signal_connect(ui.window, "key-press-event", G_CALLBACK(+[](GtkWidget* window, GdkEventKey* event, gpointer) -> gboolean {
-        if (event->keyval == GDK_KEY_Escape) { gtk_window_close(GTK_WINDOW(window)); return TRUE; }
-        return FALSE;
-    }), nullptr);
+    g_signal_connect(ui.window, "key-press-event", G_CALLBACK(launcher_key), &ui);
     g_signal_connect(ui.window, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) { gtk_main_quit(); }), nullptr);
     guint update_timer = g_timeout_add(100, +[](gpointer value) -> gboolean {
         auto& state = *static_cast<Launcher*>(value);
@@ -1084,6 +1465,7 @@ int graphical_launcher(Launcher& ui) {
         return G_SOURCE_CONTINUE;
     }, &ui);
     gtk_widget_show_all(ui.window);
+    show_page(ui, 0);
     auto* task = g_task_new(nullptr, nullptr, discover_complete, &ui);
     g_task_set_task_data(task, &ui, nullptr);
     g_task_run_in_thread(task, discover_worker);
