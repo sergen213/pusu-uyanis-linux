@@ -2,9 +2,10 @@
 
 With `water_quality=1` (the default) and the Vulkan renderer, every visible liquid is drawn as real water: you see
 the bed through shallow pools, deep water takes the liquid's own colour, the room is mirrored in it, lamps glint on
-it, light ripples over the bed, and footsteps, landings, bullets and drips leave rings that spread and bounce off the
-pool's walls. Almost all water in this game is still, so pools stay nearly flat. Only the canal in Sur içi drifts,
-and the open harbour sea moves in a slow, low swell.
+it, and landings, bodies, bullets and drips leave rings that spread, bounce off the pool's walls and throw light
+patterns on the bed. Almost all water in this game is still, and still water stays still: nothing moves on it or
+under it until something disturbs it. Only the canal in Sur içi drifts, with light rippling over its bed, and the
+open harbour sea moves in a slow, low swell.
 
 `water_quality=0`, the launcher's "1 Original" preset and the OpenGL renderer draw the original water passes,
 pixel for pixel. The launcher toggle is "Enhanced water (Vulkan)" under Bloom; it is greyed out for OpenGL.
@@ -29,14 +30,20 @@ view from below the surface, since the camera never goes under water here.
   and the last 2 cm of water blend softly into the bed.
 - **Glints.** The light grid's dominant light gives a broad sheen, the added directional light (when enabled) a sharp
   highlight, and the level's emissive lamps a highlight each.
-- **Caustics.** Light focused by the surface ripples over the bed, sharpest about a third of a metre down and fading
-  past ten metres. Rings focus the same light. The deep open sea has none.
-- **Waves.** Two slow, crossing noise layers (read from a small tiling texture drawn once). Puddles ripple least,
-  still pools a little more, the canal drifts with its authored scroll, and the sea adds two long crossing swells.
-- **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera. Footsteps
-  and standing bodies, landings, bodies falling in, bullets and colliding particles kick it. Cells outside every water
-  surface at the field's height are walls, so rings bounce off pool edges and never cross into the next room. The field
-  rests 12 seconds after the last disturbance and costs nothing then. The original splash particles still play.
+- **Caustics.** In the canal, light focused by its moving surface ripples over the bed, sharpest about a third of a
+  metre down and fading past ten metres. In still water the bed shows light patterns only under rings: they appear
+  where something disturbed the water and fade as the rings settle. The deep open sea has none.
+- **Waves.** Two crossing noise layers (read from a small tiling texture drawn once). On still water they stand still,
+  a faint fixed texture; puddles show it least. The canal's layers drift with its authored scroll, and the sea's move
+  and add two long crossing swells.
+- **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera and lies on
+  the water nearest the camera. Bodies wading or standing in it, landings, bodies falling in, bullets and colliding
+  particles kick it; while you walk through the water, your wake keeps spreading for the whole walk and the rings
+  already made travel on as the field follows you. What happens on other water (another floor, the far end of the
+  level) does not touch it. Moving to other water starts that water from calm; walking back and forth near the
+  boundary between two pools does not. Cells outside every water surface at the field's height are walls, so rings
+  bounce off pool edges and never cross into the next room. The field rests 12 seconds after the last disturbance and
+  costs nothing then. The original splash particles still play.
 
 Still pools and the canal are drawn from their rest pose: the authored vertex wave would open cracks between a
 surface's patch strips. The sea keeps its authored heave.
@@ -92,7 +99,11 @@ A view without water costs nothing: no pass split, no copy, no field step.
 ## How it is checked
 
 - `check_water` (CTest `water`): classification, the event recorder, the wave field's rest/kick/idle rules, bodies
-  and rings, the wall sheets and dropping events while no water is in view.
+  and rings, the wall sheets, dropping events while no water is in view, and a canal walk with a body standing in a
+  pool on another floor (the field stays on the canal and never starts over).
+- [`checks/water_seq.py`](../checks/water_seq.py): frame sequences. `still --view V` measures how much the water
+  changes between frames with nobody disturbing it, then after one splash; `walk --place X Y Z` walks the player
+  through the water with the game's own camera (`--debug 8` logs the wave field each frame).
 - [`checks/water_view.py`](../checks/water_view.py): fixed cameras over every water spot. Each view captures the
   original passes, the enhanced surface and two frames of a ring, under Vulkan synchronization validation. Options:
   `--rays`, `--preset`, `--msaa`, `--scale`, `--fsr`, `--framegen`, `--hdr 0`, `--fog` (forced linear fog),

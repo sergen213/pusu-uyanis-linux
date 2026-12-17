@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace pusu {
 namespace {
@@ -81,22 +82,53 @@ const Sheet* surface_at(std::span<const Sheet> surfaces, Vec3 point, float below
     }
     return best;
 }
+// Distance from the view to a sheet: to the nearest point of its top rectangle.
+float sheet_distance(const Sheet& s, Vec3 p) {
+    const float x = std::clamp(p.x, s.bounds.minimum.x, s.bounds.maximum.x), y = std::clamp(p.y, s.bounds.minimum.y, s.bounds.maximum.y);
+    return std::hypot(p.x - x, p.y - y, p.z - s.bounds.maximum.z);
+}
+// A second water takes the field over only when it lies this much nearer than the one carrying it, so a view
+// between two pools does not hand the field back and forth.
+constexpr float switch_margin = 2.0f * metre;
 } // namespace
 
 std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const Sheet> surfaces,
                                     std::span<const WaterDisturbance> events, std::span<const WaterWader> waders) {
     kicks_.clear(); bodies_.clear();
-    std::optional<float> input_z;
-    auto kick = [&](float x, float y, float amplitude, float sigma, float z) {
+    // The field rides on the water nearest the view, whatever happens on other water elsewhere in the level. Only
+    // what meets that water inside the field's window touches it: a body standing in a pool on another floor, or far
+    // along the level, neither moves the field to its height nor keeps it awake.
+    float rest = rest_z_;
+    {
+        const Sheet* best = nullptr;
+        float best_distance = 0, current = std::numeric_limits<float>::infinity();
+        for (const auto& s : surfaces) {
+            const float d = sheet_distance(s, focus);
+            if (!best || d < best_distance) { best = &s; best_distance = d; }
+            if (std::abs(s.bounds.maximum.z - rest_z_) <= 8.0f) current = std::min(current, d);
+        }
+        if (!best) { skip(events); time_ = seconds; return std::nullopt; }
+        if (!has_rest_ || best_distance + switch_margin < current) { rest = best->bounds.maximum.z; has_rest_ = true; }
+    }
+    const float half = 0.5f * cells * cell_size;
+    const std::array<int, 2> corner{int(std::lround((focus.x - half) / cell_size)), int(std::lround((focus.y - half) / cell_size))};
+    const float x0 = corner[0] * cell_size, y0 = corner[1] * cell_size, x1 = x0 + cells * cell_size, y1 = y0 + cells * cell_size;
+    const auto in_window = [&](float x, float y, float reach) { return x > x0 - reach && x < x1 + reach && y > y0 - reach && y < y1 + reach; };
+    level_.clear();
+    for (const auto& s : surfaces)
+        if (std::abs(s.bounds.maximum.z - rest) <= 8.0f) level_.push_back(s);
+    bool input = false;
+    auto kick = [&](float x, float y, float amplitude, float sigma) {
+        if (!in_window(x, y, 4.0f * sigma)) return;
         if (kicks_.size() < max_kicks) kicks_.push_back({x, y, amplitude, sigma});
-        input_z = z;
+        input = true;
     };
     for (const auto& event : events) {
         if (event.serial <= consumed_) continue;
         consumed_ = event.serial;
         // The trace ends on the bed or on a sound marker; step back along the
         // shot to where it crossed the surface.
-        const auto* surface = surface_at(surfaces, event.position, 72.0f, 12.0f);
+        const auto* surface = surface_at(level_, event.position, 72.0f, 12.0f);
         if (!surface) continue;
         const float z = surface->bounds.maximum.z;
         Vec3 entry = event.position;
@@ -105,13 +137,14 @@ std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const 
             if (back < 256.0f) { entry.x -= event.direction.x * back; entry.y -= event.direction.y * back; }
         }
         // OpenUnderworld WaterSim::ripple: strength 1 is a 15 cm crater 22 cm wide.
-        kick(entry.x, entry.y, -0.155f * metre * std::pow(event.strength, 0.7f), (0.132f + 0.088f * event.strength) * metre, z);
+        kick(entry.x, entry.y, -0.155f * metre * std::pow(event.strength, 0.7f), (0.132f + 0.088f * event.strength) * metre);
     }
     std::erase_if(bobs_, [&](const Bob& b) {
         return std::none_of(waders.begin(), waders.end(), [&](const WaterWader& w) { return w.id == b.id; });
     });
     for (const auto& wader : waders) {
-        const auto* surface = surface_at(surfaces, {wader.feet.x, wader.feet.y, wader.feet.z + 0.5f * wader.height},
+        if (!in_window(wader.feet.x, wader.feet.y, 0.0f)) continue;
+        const auto* surface = surface_at(level_, {wader.feet.x, wader.feet.y, wader.feet.z + 0.5f * wader.height},
                                          0.5f * wader.height, 0.5f * wader.height - 2.0f);
         if (!surface || bodies_.size() == max_bodies) continue;
         const float z = surface->bounds.maximum.z, depth = z - wader.feet.z;
@@ -128,27 +161,26 @@ std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const 
         const float dip = std::min(draft + stroke_draft * smoothstep(0.0f, stroke_speed, speed), 0.6f * depth);
         bodies_.push_back({wader.feet.x, wader.feet.y, std::min(wader.radius, legs), dip, velocity.x, velocity.y,
                            1.0f - smoothstep(wall_slow, wall_fast, speed), 0.0f});
-        if (entry == bobs_.end()) { bobs_.push_back({wader.id, seconds, seconds, wader.feet}); input_z = z; continue; }
+        if (entry == bobs_.end()) { bobs_.push_back({wader.id, seconds, seconds, wader.feet}); input = true; continue; }
         if (seconds > entry->seen) { entry->seen = seconds; entry->feet = wader.feet; }
         // A standing body breathes a faint ring every 1.2 to 1.5 s, phased per body.
         const double period = 1.2 + 0.3 * double(wader.id % 7) / 6.0;
-        if (speed > wall_slow) { entry->last = seconds; input_z = z; }
+        if (speed > wall_slow) { entry->last = seconds; input = true; }
         else if (seconds - entry->last >= period) {
             entry->last = seconds;
-            kick(wader.feet.x, wader.feet.y, -std::min(bob, 0.5f * depth), bob_sigma, z);
+            kick(wader.feet.x, wader.feet.y, -std::min(bob, 0.5f * depth), bob_sigma);
         }
     }
-    if (input_z) last_input_ = seconds;
+    if (input) last_input_ = seconds;
     const bool rewound = seconds < time_;
-    if (!input_z && (!active_ || rewound || seconds - last_input_ > idle_seconds)) {
-        active_ = false; time_ = seconds;
+    // A new height (the view moved to other water) starts that water from rest.
+    const bool moved = std::abs(rest - rest_z_) > 8.0f;
+    if (!input && (!active_ || rewound || moved || seconds - last_input_ > idle_seconds)) {
+        active_ = false; time_ = seconds; rest_z_ = rest;
         return std::nullopt;
     }
-    const float half = 0.5f * cells * cell_size;
-    const std::array<int, 2> corner{int(std::lround((focus.x - half) / cell_size)), int(std::lround((focus.y - half) / cell_size))};
     std::array<int, 2> shift{corner[0] - corner_[0], corner[1] - corner_[1]};
-    const float rest = input_z.value_or(rest_z_);
-    const bool reset = !active_ || rewound || std::abs(rest - rest_z_) > 8.0f ||
+    const bool reset = !active_ || rewound || moved ||
                        std::abs(shift[0]) >= cells || std::abs(shift[1]) >= cells;
     float dt = float(seconds - time_);
     if (reset) { shift = {0, 0}; dt = 0; }
@@ -162,7 +194,6 @@ std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const 
     out.push.damp = {base_damping, viscosity, grid_damping, sponge_cells};
     // Sheets at the rest height that reach into the window (the surface shader's own tolerance).
     sheets_.clear();
-    const float x0 = corner[0] * cell_size, y0 = corner[1] * cell_size, x1 = x0 + cells * cell_size, y1 = y0 + cells * cell_size;
     for (const auto& s : surfaces) {
         const auto& b = s.bounds;
         if (std::abs(b.maximum.z - rest) > 24.0f || b.maximum.x < x0 || b.minimum.x > x1 || b.maximum.y < y0 || b.minimum.y > y1) continue;
