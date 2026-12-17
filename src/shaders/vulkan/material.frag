@@ -106,13 +106,27 @@ void main() {
         // is a mirror only in its Fresnel share. Taking the traced image at full
         // strength turned the dark recess around each pane (and the curtain
         // alpha pattern) into black stripes. Blend them in linear light.
-        vec3 traced=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
         vec3 normal=pusu_ray_unit(cross(dx,dy)),toward=pusu_ray_unit(frame.camera_time.xyz-s.position);
-        float ior=p.pbr.z>1.0?p.pbr.z:1.5,f0=mix(pow((ior-1.0)/(ior+1.0),2.0),1.0,p.pbr.y);
-        float fresnel=dot(normal,normal)>0.0?f0+(1.0-f0)*pow(1.0-abs(dot(normal,toward)),5.0):1.0;
-        // Metal and mirrors reflect fully. Water (IOR below 1.4) keeps its full
-        // traced reflection: its look belongs to the water renderer.
-        if(ior<1.4)fresnel=1.0;
+        if(dot(normal,toward)<0.0)normal=-normal;
+        // A smooth vertex normal can bend the mirror direction below the real
+        // face at grazing angles; that ray hits the surface itself and drew
+        // dotted dark bands. Reflect about the face there instead.
+        PusuSurface mirror=s;
+        vec3 n=pusu_ray_unit(s.normal);
+        if(dot(n,normal)<0.0)n=-n;
+        if(dot(normal,normal)>0.0&&(dot(n,n)==0.0||dot(reflect(-toward,n),normal)<=0.0))mirror.normal=normal;
+        vec3 traced=pusu_ray_reflection(draw.instance,draw.pass,mirror,s.position-frame.camera_time.xyz,raw.rgb,0);
+        float rough=p.pbr.x,ior=p.pbr.z>1.0?p.pbr.z:1.5,f0=mix(pow((ior-1.0)/(ior+1.0),2.0),1.0,p.pbr.y);
+        // Fresnel limited by roughness (a rough coat never reaches full grazing
+        // reflectance), and the single traced ray only for smooth finishes: it
+        // has no blur of its own, so painted metal, plastic or worn steel took a
+        // sharp mirror image. Rough surfaces keep their authored blurry cube.
+        float c0=dot(normal,normal)>0.0?abs(dot(normal,toward)):1.0;
+        float fresnel=f0+(max(1.0-rough,f0)-f0)*pow(1.0-c0,5.0);
+        fresnel*=1.0-smoothstep(0.2,0.45,rough);
+        // Water (smooth, IOR below 1.4) keeps its full traced reflection: its
+        // look belongs to the water renderer. A wet rough wall is not water.
+        if(ior<1.4&&rough<0.2)fresnel=1.0;
         raw.rgb=pusu_encode(mix(pusu_decode(raw.rgb),pusu_decode(traced),fresnel));
     }
 #endif

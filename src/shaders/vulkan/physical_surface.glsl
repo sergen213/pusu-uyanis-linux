@@ -14,8 +14,12 @@ vec3 reflectedLight(vec3 position,vec3 n,vec3 facet,vec3 view,vec3 paint,vec4 ma
         vec3 ray=count==1&&!referenceMode()?reflect(-view,n):glossyDirection(n,view,material.x,u,phi);
         if(dot(ray,facet)<=0.0)continue;
         float unused;
+        // Real-time: Fresnel limited by roughness, so a rough coat never turns
+        // into a mirror at grazing angles.
+        vec3 f0=physicalFresnel(paint,material,1.0);
+        float edge=pow(1.0-clamp(dot(n,view),0.0,1.0),5.0);
         vec3 weight=referenceMode()?glossyWeight(n,view,ray,paint,material):
-            physicalFresnel(paint,material,dot(n,view));
+            f0+(max(vec3(1.0-material.x),f0)-f0)*edge;
         result+=weight*tracePath(position,facet,ray,referenceMode()?8:1,true,seed,unused);
     }
     return result/float(count);
@@ -105,15 +109,27 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
         float filtered=-1.0;
         if((frame.flags.y&32u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u)
             filtered=pusu_ao_spatial(s.position,facet,incoming);
-        if(filtered<0.0||((frame.flags.y&4u)!=0u&&frame.ao.w==0u))
+        if(filtered<0.0||((frame.flags.y&4u)!=0u&&frame.ao.w==0u)) {
+            // Without the accumulated, per-pixel stratified gather (characters,
+            // props and ship hulls are not history receivers; disoccluded pixels;
+            // filters off) every pixel would shoot the same few directions and
+            // project sharp pinhole images of nearby lit geometry, with dotted
+            // bands where those rays graze an edge. Such pixels keep the bake's
+            // own stand-in for bounce (flat floor, or the light grid for objects)
+            // and only take occlusion. The offline reference gathers everywhere.
+            pusuGatherBounce=referenceMode();
             ao=pusu_ray_ambient_visibility(s.position,facet,incoming);
+            pusuGatherBounce=true;
+        }
         if(filtered>=0.0)ao=filtered;
     }
     // The upward contact patch predates object shadows, which replace it.
     if((frame.flags.y&8u)!=0u&&(traits&4u)!=0u&&(int(lightData[4].z)&1)==0)
         ao=min(ao,pusu_contact_visibility(s.position,facet));
     vec3 spec=vec3(0);
-    float gloss=referenceMode()?1.0:1.0-smoothstep(0.35,0.82,mat.x);
+    // One reflection ray per pixel (Performance, Balanced) has no blur of its
+    // own: only smooth finishes may show it. Several rays spread a rougher lobe.
+    float gloss=referenceMode()?1.0:frame.transport.x<3u?1.0-smoothstep(0.2,0.45,mat.x):1.0-smoothstep(0.35,0.82,mat.x);
     if(frame.flags.z!=0u&&gloss>0.0&&dot(facet,facet)>0.0)
         spec=gloss*reflectedLight(s.position,n,facet,view,paint,mat);
     vec3 indirect=paint*(1.0-f)*(1.0-mat.y)*incoming;

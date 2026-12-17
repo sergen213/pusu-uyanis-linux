@@ -147,6 +147,8 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
 // Joint filtering distributes paths across nearby receivers, never skipping
 // a receiver: a new blocker must be visible even at a fixed camera.
 int receiverSamples=0;
+// False: trace occlusion only, return no gathered bounce (see physicalSurface).
+bool pusuGatherBounce=true;
 // Interpolated vertex normal of the pixel being shaded, zero when unknown.
 vec3 pusuShadingNormal=vec3(0);
 float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
@@ -167,7 +169,7 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
 #else
     bool guide=draw.flags==4u;
 #endif
-    bool gi=(frame.flags.y&4u)!=0u&&(!guide||frame.ao.w!=0u);
+    bool gi=(frame.flags.y&4u)!=0u&&(!guide||frame.ao.w!=0u)&&pusuGatherBounce;
     int depth=(frame.flags.y&64u)==0u?1:referenceMode()?8:frame.transport.x>=4u?3:2;
     int count=guide&&receiverSamples>0?receiverSamples:int(frame.transport.z);
     uint seed=17u;

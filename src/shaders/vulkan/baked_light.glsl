@@ -263,9 +263,20 @@ vec3 bakedObjectLight(vec3 pos,vec3 n,vec3 facet) {
         for(int k=0;k<2;++k) {
             if(slot[k]<0)break;
             vec4 a=lightData[lightHeader+3*slot[k]];
-            vec3 target=a.xyz+bakedDisk(a.xyz-pos,a.w,float(k*17))-origin;
-            float reach=length(target);
-            float open=(switches&1)==0||bakedTrace(origin,target/reach,reach-lightData[lightHeader+3*slot[k]+2].z,0xffu,false)<0.0?1.0:0.0;
+            // The fraction of fixed ring probes that see the lamp, the same way
+            // in neighbouring pixels: one random disk point per pixel drew a
+            // dotted band wherever an object's soft shadow crossed a prop.
+            float open=1.0;
+            if((switches&1)!=0) {
+                mat3 facing=bakedBasis(normalize(a.xyz-pos));
+                float clear=0.0;
+                for(int s=0;s<bakedProbes;++s) {
+                    vec3 target=a.xyz+facing*vec3(0.7*a.w*bakedRing[s],0.0)-origin;
+                    float reach=length(target);
+                    if(bakedTrace(origin,target/reach,reach-lightData[lightHeader+3*slot[k]+2].z,0xffu,false)<0.0)clear+=1.0;
+                }
+                open=clear/float(bakedProbes);
+            }
             lamps+=lightData[lightHeader+3*slot[k]+1].rgb*(best[k]*open);
             seen+=best[k]*open;weight+=best[k];
         }
@@ -285,9 +296,14 @@ vec3 bakedObjectLight(vec3 pos,vec3 n,vec3 facet) {
             vec3 axis=g.direction;
             float tangent=mix(0.07,0.6,spread),range=mix(448.0,224.0,spread);
             if(lightData[3].w>0.0&&spread<0.2&&dot(axis,lightData[3].xyz)>0.985){axis=lightData[3].xyz;tangent=0.03;range=900.0;}
-            float r=tangent*sqrt(bakedNoise(41.0)),phi=6.28318530718*bakedNoise(43.0);
-            vec3 ray=normalize(bakedBasis(axis)*vec3(r*cos(phi),r*sin(phi),1.0));
-            if(dot(ray,facet)>0.0&&bakedTrace(origin,ray,range,objectMask,false)>=0.0)open=0.0;
+            // Fixed ring probes over the light's cone, as for lamps above.
+            mat3 basis=bakedBasis(axis);
+            float blocked=0.0;
+            for(int s=0;s<bakedProbes;++s) {
+                vec3 ray=normalize(basis*vec3(0.7*tangent*bakedRing[s],1.0));
+                if(dot(ray,facet)>0.0&&bakedTrace(origin,ray,range,objectMask,false)>=0.0)blocked+=1.0;
+            }
+            open=1.0-blocked/float(bakedProbes);
         }
         light+=g.directed*((1.0-known)*cosine*open);
     }
