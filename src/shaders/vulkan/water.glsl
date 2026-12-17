@@ -256,7 +256,8 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     float nfade=1.0/(1.0+dist/(60.0*kWaterM));
     float calm=kind==1?0.45:1.0;
     vec2 drift=p.xy-body.flow.xy*t;
-    vec3 la=waterLayerA(drift,t*calm),lb=waterLayerB(drift,t*calm);
+    float tn=(int(water.clock.w+0.5)&2)!=0?0.0:t; // probe: frozen noise layers
+    vec3 la=waterLayerA(drift,tn*calm),lb=waterLayerB(drift,tn*calm);
     vec2 slope=0.5*(la.yz+lb.yz)*nfade*body.flow.w;
     if(body.shape.x>0.0) {
         // A slow harbour swell: two long crossing waves, slopes only (the authored mesh already heaves).

@@ -162,6 +162,8 @@ def run(binary, data, out, chapter, values, args):
                SDL_AUDIODRIVER="dummy", PUSU_WATER_SEQ=" ".join(str(float(v)) for v in values))
     if args.debug:
         env["PUSU_WATER_DEBUG"] = str(args.debug)
+    if args.freeze:
+        env["PUSU_WATER_FREEZE"] = str(args.freeze)
     log = out / "game.log"
     with log.open("w") as stream:
         subprocess.run([binary, "--data", data, "--chapter", chapter, "--settings", settings],
@@ -203,6 +205,7 @@ if __name__ == "__main__":
     parser.add_argument("--rays", action="store_true")
     parser.add_argument("--quality", type=int, default=1)
     parser.add_argument("--debug", type=int, default=0, help="PUSU_WATER_DEBUG")
+    parser.add_argument("--freeze", type=int, default=0, help="PUSU_WATER_FREEZE: 1 caustic clock, 2 noise layers")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--probe", type=Path, help="directory holding bin/probe; built there when missing")

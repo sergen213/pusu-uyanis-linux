@@ -154,7 +154,7 @@ struct VulkanRenderer::State::Water {
     VkRenderPass caustics_pass{},noise_pass{};VkFramebuffer caustics_framebuffer{},noise_framebuffer{};VkImageView caustics_base{},noise_base{};
     VkSampler linear{},nearest{},tile{},noise_sampler{};
     Image caustics,field,noise;Buffer state,work,mask;
-    bool field_ready{};int debug_view{};
+    bool field_ready{};int debug_view{},freeze{};
     // Target lifetime.
     Image copy_color,copy_depth;VkRenderPass copy_pass{},scene_store{},scene_resume{};
     VkFramebuffer copy_framebuffer{};VkPipeline copy_pipeline{};VkImageView scene_depth{};
@@ -187,6 +187,7 @@ void VulkanRenderer::State::initialize_water() {
         w.caustics_vertex=module(vk_shaders::water_caustics_vertex_spv);w.caustics_fragment=module(vk_shaders::water_caustics_fragment_spv);
         w.field_compute=module(vk_shaders::water_field_compute_spv);w.noise_fragment=module(vk_shaders::water_noise_fragment_spv);
         if(const char* view=std::getenv("PUSU_WATER_DEBUG"))w.debug_view=std::atoi(view);
+        if(const char* freeze=std::getenv("PUSU_WATER_FREEZE"))w.freeze=std::atoi(freeze); // probe: 1 caustics, 2 noise layers
         auto layout=[&](std::span<const VkDescriptorSetLayoutBinding> bindings,const char* name) {
             VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
             info.bindingCount=std::uint32_t(bindings.size());info.pBindings=bindings.data();
@@ -545,7 +546,7 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
             draw_tile(w.caustics,w.caustics_pass,w.caustics_framebuffer,caustic_size,caustic_levels,[&] {
                 vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,w.caustics_pipeline);
                 // The waves never repeat exactly; wrap the clock where single precision would start to coarsen them.
-                const float time=float(std::fmod(seconds,2048.0));
+                const float time=(w.freeze&1)?0.0f:float(std::fmod(seconds,2048.0));
                 vkCmdPushConstants(command,w.caustics_layout,VK_SHADER_STAGE_VERTEX_BIT,0,sizeof(time),&time);
                 vkCmdDraw(command,caustic_vertices,1,0,0);
             });
@@ -605,7 +606,7 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
         gpu->ray_x={right.x,right.y,right.z,0};gpu->ray_y={upward.x,upward.y,upward.z,0};gpu->ray_z={forward.x,forward.y,forward.z,0};
         const auto size=scene_target.extent;
         gpu->screen={float(size.width),float(size.height),1.0f/size.width,1.0f/size.height};
-        gpu->clock={float(seconds),1.0f,float(w.debug_view),0};
+        gpu->clock={float(seconds),1.0f,float(w.debug_view),float(w.freeze)};
         const bool rippled=w.field_ready&&w.stepper.active();
         const auto origin=w.stepper.origin();
         gpu->ripple={origin.x,origin.y,water_field::cell_size,w.stepper.rest_z()};
