@@ -33,7 +33,22 @@ vec3 glossyWeight(vec3 n,vec3 view,vec3 ray,vec3 paint,vec4 mat) {
     float vh=max(0.0,dot(view,h));
     return physicalFresnel(paint,mat,vh)*(2.0*nl*vh/max(dot(n,h)*(nl*sv+nv*sl),1e-8));
 }
+// Smooth shading normal on the viewed side of the geometric one. Where the
+// interpolated normal leans too far from the face (or is missing) the face wins.
+vec3 pusu_shading_normal(vec3 smooth_normal,vec3 facet,vec3 view) {
+    vec3 n=pusu_ray_unit(smooth_normal);
+    if(dot(n,facet)<0.0)n=-n;
+    return dot(n,facet)<0.25||dot(n,view)<=0.0?facet:n;
+}
+// A direction sampled around a smooth normal may dip under the real face:
+// mirror it back above the face instead of shooting into the surface.
+vec3 pusu_above(vec3 ray,vec3 facet) {
+    float below=dot(ray,facet);
+    return below<0.0?ray-2.0*below*facet:ray;
+}
 vec3 tracedSky=vec3(0);
+// Footprint growth per unit distance of a reflection ray (radians, roughly).
+float pusuSpecularSpread=0.004;
 vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint seed,out float occlusion) {
     vec3 sum=vec3(0),throughput=vec3(1);
     occlusion=0.0;
@@ -59,7 +74,7 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         if(!pusu_ray_triangle(q,true,id,tri))break;
         PusuSurface hit=pusu_triangle_surface(tri,rayQueryGetIntersectionBarycentricsEXT(q,true));
         if(!pusu_ray_surface_valid(hit))break;
-        cone+=distance*(specular?0.004:0.15);
+        cone+=distance*(specular?pusuSpecularSpread:0.15);
         vec3 paint;
         vec3 baked=pusu_evaluate_hit(id,hit,origin,ray,-2.0-cone,true,paint).rgb;
         if(!pusu_finite(baked))break;
@@ -77,8 +92,11 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         vec3 facet;
         pusu_bounce_direction(tri,ray,0,facet);
         if(dot(facet,facet)==0.0)break;
+        // Shade with the interpolated vertex normal so low-poly curves light
+        // smoothly; the triangle's own normal still offsets the next ray.
+        vec3 shading=pusu_shading_normal(hit.normal,facet,-ray);
         float visibility;
-        vec3 outgoing=physicalDirect(hit.position,facet,facet,-ray,paint,material,1,visibility);
+        vec3 outgoing=physicalDirect(hit.position,shading,facet,-ray,paint,material,1,visibility);
         // Quads sampled explicitly by NEE must not also contribute on a diffuse hit.
         bool explicitLight=false;
         if(!specular&&material.w>0.0) {
@@ -93,17 +111,17 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         sum+=throughput*outgoing;
         if(last)break;
         pos=hit.position;normal=facet;
-        vec3 f=physicalFresnel(paint,material,max(0.0,-dot(facet,ray)));
+        vec3 f=physicalFresnel(paint,material,max(0.0,-dot(shading,ray)));
         float probability=referenceMode()?clamp(max(f.r,max(f.g,f.b)),0.05,0.95):0.0;
         specular=pathRandom(seed)<probability;
         float u=pathRandom(seed),angle=tau*pathRandom(seed);
         if(specular) {
             vec3 view=-ray;
-            ray=glossyDirection(normal,view,material.x,u,angle);
+            ray=glossyDirection(shading,view,material.x,u,angle);
             if(dot(ray,normal)<=0.0)break;
-            throughput*=glossyWeight(normal,view,ray,paint,material)/probability;
+            throughput*=glossyWeight(shading,view,ray,paint,material)/probability;
         } else {
-            ray=hemisphere(normal,u,angle);
+            ray=pusu_above(hemisphere(shading,u,angle),normal);
             throughput*=paint*(1.0-f)*((1.0-material.y)/(1.0-probability));
         }
         if(referenceMode()&&bounce>=2) {
@@ -117,11 +135,17 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
 // Joint filtering distributes paths across nearby receivers, never skipping
 // a receiver: a new blocker must be visible even at a fixed camera.
 int receiverSamples=0;
+// Interpolated vertex normal of the pixel being shaded, zero when unknown.
+vec3 pusuShadingNormal=vec3(0);
 float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
     indirect=vec3(0);
     vec3 n=pusu_ray_unit(face);
     if(dot(n,n)==0.0)return 1.0;
-    if(dot(n,frame.camera_time.xyz-position)<0.0)n=-n;
+    vec3 toward=frame.camera_time.xyz-position;
+    if(dot(n,toward)<0.0)n=-n;
+    // Gather around the smooth normal, start every ray off the real face.
+    vec3 around=dot(pusuShadingNormal,pusuShadingNormal)>0.0?
+        pusu_shading_normal(pusuShadingNormal,n,pusu_ray_unit(toward)):n;
 #ifdef PUSU_EARLY
 #ifdef PUSU_GUIDE
     const bool guide=true;
@@ -153,7 +177,7 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
     float blocked=0.0;
     for(int i=0;i<count;++i) {
         float u=(float(i)+(referenceMode()?pathRandom(seed):xi.x))/float(count);
-        vec3 ray=hemisphere(n,u,rotation+2.39996323*float(i));
+        vec3 ray=pusu_above(hemisphere(around,u,rotation+2.39996323*float(i)),n);
         float occ;
         // One path into a lamp face must not outweigh every other frame.
         if(gi)indirect+=min(tracePath(position,n,ray,depth,false,seed,occ),vec3(referenceMode()?1e6:1.0));

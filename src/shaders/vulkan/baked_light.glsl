@@ -56,6 +56,10 @@ float bakedNoise(float k) {
     vec2 p=floor(gl_FragCoord.xy);
     return fract(52.9829189*fract(dot(p,vec2(0.06711056,0.00583715)))+k*0.61803399+lightData[5].x);
 }
+// Fixed shadow probes: four points of the unit disk, 90 degrees apart.
+const int bakedProbes=4;
+const vec2 bakedRing[4]=vec2[4](vec2(0.70710678,0.70710678),vec2(-0.70710678,0.70710678),
+                                vec2(-0.70710678,-0.70710678),vec2(0.70710678,-0.70710678));
 // Distance to the first hit among `mask` instances, negative for none.
 float bakedTrace(vec3 origin,vec3 direction,float extent,uint mask,bool nearest) {
     float bias=pusu_ray_epsilon(origin);
@@ -70,6 +74,14 @@ float bakedTrace(vec3 origin,vec3 direction,float extent,uint mask,bool nearest)
         if(pusu_ray_candidate(query,origin,direction,pusu_ray_receiver_footprint))rayQueryConfirmIntersectionEXT(query);
     if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT)return -1.0;
     return rayQueryGetIntersectionTEXT(query,true);
+}
+// Shadow-ray origin for a pixel shaded with a smooth normal on a low-poly
+// curve. Off the real face, then toward the smooth normal by as much as the
+// normals disagree (bounded at 1.5 units): a lit side's rays then clear the
+// neighbouring facets instead of cutting a jagged terminator into the mesh.
+vec3 bakedOrigin(vec3 pos,vec3 n,vec3 facet) {
+    float lean=max(1.0-dot(n,facet),0.0);
+    return pos+facet*pusu_ray_epsilon(pos)+n*min(1.5,3.0*lean);
 }
 mat3 bakedBasis(vec3 axis) {
     vec3 u=normalize(cross(abs(axis.z)<0.9?vec3(0,0,1):vec3(1,0,0),axis));
@@ -123,15 +135,23 @@ float bakedObjectShadow(vec3 pos,vec3 n,vec3 facet,float above,out vec3 glint,ve
         if(slot[k]<0||best[k]<0.02*above)break;
         vec4 a=lightData[lightHeader+3*slot[k]];
         float clearance=lightData[lightHeader+3*slot[k]+2].z;
-        // One ray finds the shadow; the rest of the lamp's rays are spent
-        // only where it does, which is where the edge needs them.
-        int total=1;
+        // Four fixed probes on a ring find any edge covering more than a fifth
+        // of the lamp, the same way in neighbouring pixels. A single random
+        // probe left lit dots wherever it missed a partly covered lamp. The
+        // rest of the rays are spent only where a probe is blocked.
+        int total=bakedProbes;
         float hits=0.0;
+        mat3 facing=bakedBasis(normalize(a.xyz-pos));
+        // Refinement: a rotated golden-angle spiral covers the disk evenly,
+        // which leaves far less grain in the penumbra than random points.
+        float turn=6.28318530718*bakedNoise(float(k*17)),spiral=float(2*samples);
         for(int s=0;s<total;++s) {
-            vec3 target=a.xyz+bakedDisk(a.xyz-pos,a.w,float(k*17+s))-origin;
+            float j=float(max(s-bakedProbes,0)),r=a.w*sqrt((j+0.5)/spiral),phi=turn+2.39996323*j;
+            vec3 offset=facing*vec3(s<bakedProbes?0.7*a.w*bakedRing[s&3]:r*vec2(cos(phi),sin(phi)),0.0);
+            vec3 target=a.xyz+offset-origin;
             float reach=length(target);
             if(bakedTrace(origin,target/reach,reach-clearance,objectMask,false)>=0.0)hits+=1.0;
-            if(s==0&&hits>0.0)total=1+2*samples;
+            if(s+1==bakedProbes&&hits>0.0)total=bakedProbes+2*samples;
         }
         blocked[k]=hits/float(total);
         hit=hit||hits>0.0;
@@ -179,12 +199,12 @@ float bakedObjectShadow(vec3 pos,vec3 n,vec3 facet,float above,out vec3 glint,ve
             }
             mat3 basis=bakedBasis(axis);
             float occlusion=0.0,hits=0.0;
-            int total=1,full=1+2*samples;
+            int full=max(1+2*samples,bakedProbes),probes=bakedProbes,total=probes;
             float turn=6.28318530718*bakedNoise(37.0);
             for(int s=0;s<total;++s) {
-                // The probe ray is a random point of the same spiral the
-                // refinement then fills in.
-                float index=s==0?floor(bakedNoise(31.0)*float(full)):float(s);
+                // The outermost points of the spiral probe the whole light; the
+                // refinement then fills in the inner points.
+                float index=s<probes?float(full-1-s):float(s-probes);
                 float r=tangent*sqrt((index+0.5)/float(full)),phi=turn+2.39996323*index;
                 vec3 ray=normalize(basis*vec3(r*cos(phi),r*sin(phi),1.0));
                 if(dot(ray,facet)>0.0) {
@@ -192,7 +212,7 @@ float bakedObjectShadow(vec3 pos,vec3 n,vec3 facet,float above,out vec3 glint,ve
                     // Under a broad light a distant object covers little of it.
                     if(t>=0.0){occlusion+=1.0-spread*smoothstep(0.25,1.0,t/range);hits+=1.0;}
                 }
-                if(s==0&&hits>0.0)total=full;
+                if(s+1==probes&&hits>0.0)total=full;
             }
             gridRemoved=rest*share*occlusion/float(max(total,1));
         }
@@ -209,8 +229,7 @@ vec3 bakedObjectLight(vec3 pos,vec3 n,vec3 facet) {
     if(g.weight<=0.0)return vec3(-1);
     bakedObjectAmbient=g.ambient;
     int switches=int(lightData[4].z);
-    float bias=pusu_ray_epsilon(pos);
-    vec3 origin=pos+facet*bias;
+    vec3 origin=bakedOrigin(pos,n,facet);
     float directed=dot(g.directed,lightLuma);
     vec3 lamps=vec3(0);
     float nominal=0.0;
@@ -270,8 +289,7 @@ vec3 bakedEffectLights(vec3 pos,vec3 n,vec3 facet,vec3 view,vec3 albedo,vec4 pbr
     int count=(switches&4)!=0?int(lightData[4].y):0;
     if(count<=0)return vec3(0);
     int first=lightHeader+3*int(lightData[4].x);
-    float bias=pusu_ray_epsilon(pos);
-    vec3 origin=pos+facet*bias,sum=vec3(0);
+    vec3 origin=bakedOrigin(pos,n,facet),sum=vec3(0);
     float nv=clamp(dot(n,view),0.0,1.0);
     float alpha=max(pbr.x*pbr.x,0.0025),a2=alpha*alpha;
     for(int i=0;i<count;++i) {

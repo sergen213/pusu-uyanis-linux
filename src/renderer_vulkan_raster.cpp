@@ -182,6 +182,83 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
     }))gi.metadata[3]|=16u;
     s.gpu_instances.push_back(gi);s.prepared_instances.push_back(i);
 }
+// Level faces are flat polygons, so a round pillar built from eight brush faces
+// carries eight constant normals. For lighting and rays, average the face
+// normals meeting at one position on one shader, weighted by corner angle,
+// but only those within the crease angle of the vertex's own face: wall
+// corners, steps and box edges stay sharp. Only surfaces whose shading never
+// reads normals in the original renderer are touched (no environment or
+// cube coordinates, no deforms), so raster output stays the same.
+std::size_t smooth_flat_normals(const Level& level,std::vector<RenderVertex>& vertices,
+                                const std::function<bool(std::uint32_t shader)>& eligible) {
+    constexpr float crease=0.57357644f; // cos 55 degrees
+    struct Key {
+        std::uint32_t shader;std::int32_t x,y,z;
+        bool operator==(const Key&) const=default;
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key& k) const {
+            std::uint64_t h=k.shader*0x9e3779b97f4a7c15ull;
+            for(auto v:{k.x,k.y,k.z})h=(h^std::uint32_t(v))*0x100000001b3ull;
+            return std::size_t(h^(h>>29));
+        }
+    };
+    struct Corner { Vec3 normal;float angle; };
+    std::unordered_map<Key,std::vector<Corner>,KeyHash> corners;
+    std::vector<std::uint32_t> owner(vertices.size(),std::numeric_limits<std::uint32_t>::max());
+    auto key=[&](std::uint32_t shader,Vec3 p) {
+        // Quarter-unit grid: BSP vertices meeting at one point agree far closer.
+        return Key{shader,std::int32_t(std::lround(p.x*4)),std::int32_t(std::lround(p.y*4)),std::int32_t(std::lround(p.z*4))};
+    };
+    for(const auto& surface:level.surfaces) {
+        if(surface.type!=SurfaceType::planar&&surface.type!=SurfaceType::triangle_soup)continue;
+        if(!eligible(surface.shader)||surface.first_vertex+std::uint64_t(surface.vertex_count)>vertices.size()||
+           surface.first_index+std::uint64_t(surface.index_count)>level.indices.size())continue;
+        for(std::uint32_t k=0;k<surface.vertex_count;++k)owner[surface.first_vertex+k]=surface.shader;
+        for(std::uint32_t t=0;t+2<surface.index_count;t+=3) {
+            std::array<std::uint32_t,3> id{};
+            bool valid=true;
+            for(int c=0;c<3;++c) {
+                id[c]=surface.first_vertex+level.indices[surface.first_index+t+c];
+                valid=valid&&level.indices[surface.first_index+t+c]<surface.vertex_count;
+            }
+            if(!valid)continue;
+            const Vec3 a=vertices[id[0]].position,b=vertices[id[1]].position,c=vertices[id[2]].position;
+            const Vec3 face=cross(b-a,c-a);
+            const float area=length(face);
+            if(!(area>1e-6f)||!std::isfinite(area))continue;
+            // Winding is not a reliable side; the stored vertex normals are.
+            const Vec3 stored=vertices[id[0]].normal+vertices[id[1]].normal+vertices[id[2]].normal;
+            const Vec3 normal=face*((dot(face,stored)<0?-1.f:1.f)/area);
+            const std::array<Vec3,3> p{a,b,c};
+            for(int corner=0;corner<3;++corner) {
+                const Vec3 u=p[(corner+1)%3]-p[corner],v=p[(corner+2)%3]-p[corner];
+                const float lu=length(u),lv=length(v);
+                if(!(lu>0&&lv>0))continue;
+                const float angle=std::acos(std::clamp(dot(u,v)/(lu*lv),-1.f,1.f));
+                corners[key(surface.shader,p[corner])].push_back({normal,angle});
+            }
+        }
+    }
+    std::size_t changed=0;
+    for(std::size_t i=0;i<vertices.size();++i) {
+        if(owner[i]==std::numeric_limits<std::uint32_t>::max())continue;
+        auto& vertex=vertices[i];
+        const Vec3 own=normalized(vertex.normal);
+        if(!(dot(own,own)>0.5f))continue;
+        const auto found=corners.find(key(owner[i],vertex.position));
+        if(found==corners.end())continue;
+        Vec3 sum{};
+        for(const auto& c:found->second)
+            if(dot(c.normal,own)>=crease)sum=sum+c.normal*c.angle;
+        const float size=length(sum);
+        if(!(size>1e-6f)||!std::isfinite(size))continue;
+        const Vec3 smooth=sum*(1.f/size);
+        if(dot(smooth,own)<0.9999f)++changed;
+        vertex.normal=smooth;
+    }
+    return changed;
+}
 }
 
 void VulkanRenderer::State::initialize_raster() {
@@ -412,6 +489,15 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
     for(auto& shader:next.shaders)resolve_material(*this,shader.name,false);
     prepare_level_lights(next);
     world_vertices.reserve(next.vertices.size());for(auto& v:next.vertices)world_vertices.push_back(from_world(v));
+    if(rt_enabled)smooth_flat_normals(next,world_vertices,[&](std::uint32_t shader) {
+        const auto& m=pass_materials.at(resolve_material(*this,next.shaders.at(shader).name,false));
+        // Lamp quads keep their face normal: legacy area lights read it.
+        return m.deforms.empty()&&m.sky==MaterialSky::none&&!m.passes.empty()&&!(m.surface_light>0)&&
+            std::none_of(m.passes.begin(),m.passes.end(),[](const auto& p) {
+                return p.tc_gen!=MaterialTcGen::base||p.source_mode==MaterialSourceMode::environment||
+                    p.source_mode==MaterialSourceMode::cube;
+            });
+    });
     world_vertex_buffer=immutable_buffer(*this,std::span<const RenderVertex>(world_vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     // PL indices already form one immutable uint16 allocation; surfaces borrow
     // their original local-index slices instead of allocating/submitting each tiny list.

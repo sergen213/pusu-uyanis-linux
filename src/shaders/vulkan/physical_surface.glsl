@@ -4,6 +4,10 @@ vec3 reflectedLight(vec3 position,vec3 n,vec3 facet,vec3 view,vec3 paint,vec4 ma
     // A common phase produces several displaced copies of each reflected edge.
     float shift=fract(dot(floor(gl_FragCoord.xy),vec2(0.75487767,0.56984029)));
     vec3 result=vec3(0);
+    // One mirror ray per pixel cannot show a blurred reflection by scattering;
+    // widen its footprint with roughness instead, so hits are read from a
+    // blurrier mip. Polished tile stays crisp, worn metal and wood go soft.
+    if(count==1&&!referenceMode())pusuSpecularSpread=0.004+0.5*material.x*material.x;
     for(int i=0;i<count;++i) {
         float u=referenceMode()?pathRandom(seed):(float(i)+0.5)/float(count);
         float phi=referenceMode()?tau*pathRandom(seed):tau*shift+2.39996323*float(i);
@@ -75,6 +79,7 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
     vec3 n=pusu_ray_unit(s.normal);
     if(dot(n,facet)<0.0)n=-n;
     if(dot(n,view)<=0.0||dot(n,facet)<0.25)n=facet;
+    pusuShadingNormal=n;
     paint=clamp(paint,0.0,0.95);
     vec4 mat=p.pbr;
     vec3 f=physicalFresnel(paint,mat,max(dot(n,view),0.0));

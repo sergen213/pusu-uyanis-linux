@@ -70,8 +70,12 @@ void main() {
 #endif
         if((p.modes.z&16u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u) {
 #ifdef PUSU_RAY_QUERY
-            if((frame.flags.y&32u)!=0u)
+            if((frame.flags.y&32u)!=0u) {
+#ifdef PUSU_PHYSICAL
+                pusuShadingNormal=s.normal;
+#endif
                 output_color=pusu_ao_receiver(s.position,cross(dx,dy));
+            }
             else
 #endif
             if(instances[draw.instance].metadata.x<0xffffffu)
@@ -84,12 +88,25 @@ void main() {
 #ifndef PUSU_GUIDE
 #ifdef PUSU_RAY_QUERY
 #ifdef PUSU_PHYSICAL
-    if((p.modes.z&16u)!=0u) {
+    // An authored cube base pass (window glass) is a reflection, not a lit
+    // albedo: it takes the traced mirror image below in place of its probe.
+    if((p.modes.z&16u)!=0u&&p.binding.z==0u) {
         output_color=physicalSurface(s,p,raw,cross(dx,dy),fog_depth);
         return;
     }
 #endif
-    if((p.modes.z&8u)!=0u&&frame.flags.z!=0u)raw.rgb=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
+    if(((p.modes.z&8u)!=0u||(frame.transport.x!=0u&&p.binding.z!=0u))&&frame.flags.z!=0u) {
+        raw.rgb=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
+        // Physical path: authored glass reflects the same amount at every
+        // angle. Weight it by Schlick's Fresnel term relative to a 60 degree
+        // view, so panes seen head-on are clearer and grazing ones mirror-like.
+        if(frame.transport.x!=0u) {
+            vec3 normal=pusu_ray_unit(cross(dx,dy)),toward=pusu_ray_unit(frame.camera_time.xyz-s.position);
+            float c=abs(dot(normal,toward)),f0=pow((p.pbr.z-1.0)/(p.pbr.z+1.0),2.0);
+            float fresnel=f0+(1.0-f0)*pow(1.0-c,5.0);
+            if(dot(normal,normal)>0.0&&p.pbr.z>1.0)raw.rgb*=clamp(fresnel/(f0+(1.0-f0)*0.03125),0.5,2.5);
+        }
+    }
 #endif
     vec4 c=pusu_modulate_pass(draw.instance,draw.pass,s,raw);
     if(!pusu_pass_accepts_alpha(draw.pass,c.a))discard;

@@ -400,11 +400,15 @@ float pusu_ao_spatial(vec3 position,vec3 face,out vec3 indirect) {
     return clamp(total/weight,0.70,1.0);
 }
 vec3 pusu_ray_reflection(uint instance_id,uint pass_id,PusuSurface surface,vec3 incident,vec3 probe_rgb,float lod) {
-    if(frame.flags.z==0u||(passes[pass_id].modes.z&8u)==0u)return probe_rgb;
+    // The physical path traces every authored cube pass, captured or not.
+    if(frame.flags.z==0u||((passes[pass_id].modes.z&8u)==0u&&
+       (frame.transport.x==0u||passes[pass_id].binding.z==0u)))return probe_rgb;
     vec3 normal=pusu_ray_unit(surface.normal),incoming=pusu_ray_unit(incident);
     vec3 direction=reflect(incoming,normal);
     // Derivatives precede every per-pixel exit and divergent traversal.
     float spread=max(length(dFdx(direction)),length(dFdy(direction)));
+    // Physical path: a rougher pane or polish reads its reflection from a wider cone.
+    if(frame.transport.x!=0u)spread+=0.5*passes[pass_id].pbr.x*passes[pass_id].pbr.x;
     float initial=max(length(dFdx(surface.position)),length(dFdy(surface.position)));
     if(!pusu_ray_surface_valid(surface)||dot(normal,normal)==0||dot(incoming,incoming)==0||
        !pusu_ray_finite(spread)||!pusu_ray_finite(initial))return probe_rgb;

@@ -90,6 +90,20 @@ DRIVER = r"""
                       << "\nRtv sun " << lights.sun << "\nRtv flat_floor " << lights.flat_floor
                       << "\nRtv floor " << lights.floor << "\nRtv particles " << scene.particles.size()
                       << "\nRtv objects " << scene.objects.size() << '\n';
+            // PUSU_RTV_MATERIALS: list each level shader containing this text with its passes
+            // (blend, depth write, alpha test, source, coordinates, image) and its material label.
+            if (const char* want = std::getenv("PUSU_RTV_MATERIALS")) {
+                for (const auto& shader : scene.level->shaders) {
+                    if (shader.name.find(want) == std::string::npos) continue;
+                    const auto& m = materials.resolve(shader.name, false);
+                    std::cerr << "Rtm " << shader.name << " tag " << m.physical_material_name;
+                    for (const auto& p : m.passes)
+                        std::cerr << " | blend " << p.blend << ' ' << int(p.blend_source) << ' ' << int(p.blend_destination)
+                                  << " dw " << p.depth_write << " at " << p.alpha_test.has_value() << " src " << int(p.source_mode)
+                                  << " tc " << int(p.tc_gen) << " tex " << p.texture.image;
+                    std::cerr << '\n';
+                }
+            }
             // No simulation, camera or input changes below: one frozen scene per switch.
             auto capture = [&](const std::string& name, auto change) {
                 auto cfg = settings;
@@ -119,9 +133,13 @@ DRIVER = r"""
                 no_rays(c);
                 c.hdr_tonemapping = c.bloom = false;
             });
-            for (int mode : {7, 8, 9, 10, 11, 14}) {
-                const char* debug = std::getenv("PUSU_RTV_DEBUG");
-                if (!debug) break;
+            // PUSU_RTV_DEBUG: comma-separated rt_debug views, or 1 for the default set.
+            std::string views = std::getenv("PUSU_RTV_DEBUG") ? std::getenv("PUSU_RTV_DEBUG") : "";
+            if (views == "1") views = "7,8,9,10,11,14";
+            for (std::size_t at = 0; at < views.size();) {
+                const auto end = std::min(views.find(',', at), views.size());
+                const int mode = std::atoi(views.substr(at, end - at).c_str());
+                at = end + 1;
                 capture("debug" + std::to_string(mode), [mode](auto& c) { c.rt_debug = mode; });
             }
             break;
@@ -154,8 +172,10 @@ def main():
     parser.add_argument("--turn", type=int, default=0, help="Total horizontal mouse counts during the first 20 frames")
     parser.add_argument("--pitch", type=int, default=0, help="Total vertical mouse counts during the first 20 frames")
     parser.add_argument("--fire", action="store_true", help="Shoot and freeze on a frame that shows the muzzle light sprite")
-    parser.add_argument("--debug-views", action="store_true")
+    parser.add_argument("--debug-views", nargs="?", const="1", default="",
+                        help="rt_debug views to capture: comma-separated numbers; bare flag = 7,8,9,10,11,14")
     parser.add_argument("--validate", action="store_true", help="Run under the Khronos validation layer")
+    parser.add_argument("--materials", default="", help="Print level shaders whose name contains this text")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Extra settings lines")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -167,7 +187,9 @@ def main():
                SDL_AUDIODRIVER="dummy", PUSU_RTV_WALK=str(args.walk), PUSU_RTV_TURN=str(args.turn),
                PUSU_RTV_PITCH=str(args.pitch), PUSU_RTV_IDLE=str(args.idle), PUSU_RTV_FIRE=str(int(args.fire)))
     if args.debug_views:
-        env["PUSU_RTV_DEBUG"] = "1"
+        env["PUSU_RTV_DEBUG"] = args.debug_views
+    if args.materials:
+        env["PUSU_RTV_MATERIALS"] = args.materials
     for key in ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_LOADER_LAYERS_ENABLE", "PUSU_GPU_CSV"):
         env.pop(key, None)
     if args.validate:
