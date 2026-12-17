@@ -422,11 +422,12 @@ def package(args):
         for name in ("LICENSE.txt", "SOURCE.txt"):
             shutil.copyfile(HERE.parent / "third_party/fidelityfx" / name, amd / name)
         # Jolt Physics (MIT) is linked statically into pusu-game for the corpse ragdolls.
-        # cmake/Jolt.cmake writes its licence and the pinned source record beside the build.
+        # cmake/Jolt.cmake writes its licence and the pinned source record to
+        # <build>/share/licenses/JoltPhysics; --build-dir is <build>/bin.
         jolt = appdir / "usr/share/licenses/JoltPhysics"
         jolt.mkdir()
         for name in ("LICENSE", "SOURCE.txt"):
-            notice = args.build_dir.resolve() / "share/licenses/JoltPhysics" / name
+            notice = args.build_dir.resolve().parent / "share/licenses/JoltPhysics" / name
             if not notice.is_file() or not notice.stat().st_size:
                 raise ValueError(f"Missing Jolt Physics notice from the build: {notice}")
             shutil.copyfile(notice, jolt / name)
