@@ -532,6 +532,23 @@ void game_trigger_check() {
             file.write(reinterpret_cast<const char*>(mesh.data()),
                        static_cast<std::streamsize>(mesh.size()));
         }
+        // A floor: the same triangle laid flat at z 0, collision box z -1..1.
+        put("object/po/query_floor.po","{\npart query_floor check/query_initial\n}\n");
+        mesh.clear();
+        for (const auto c : std::string_view("PUPM0300")) mesh.push_back(c);
+        word(mesh,3); word(mesh,3); word(mesh,0);
+        for (float value : {-100.f,-100.f,-1.f,100.f,100.f,1.f}) f32(value);
+        for (float value : {-100.f,-100.f,0.f,100.f,-100.f,0.f,0.f,100.f,0.f}) f32(value);
+        for (unsigned i = 0; i != 6; ++i) f32(0);
+        for (unsigned i = 0; i != 3; ++i) { f32(0); f32(0); f32(1); }
+        for (std::uint8_t value : {0,0,1,0,2,0}) mesh.push_back(value);
+        {
+            std::ofstream file;
+            file.exceptions(std::ios::failbit | std::ios::badbit);
+            file.open(temporary / "object/pm/query_floor.pm",std::ios::binary);
+            file.write(reinterpret_cast<const char*>(mesh.data()),
+                       static_cast<std::streamsize>(mesh.size()));
+        }
         SDL_setenv("XDG_DATA_HOME",temporary.c_str(),1);
         SDL_setenv("XDG_CONFIG_HOME",temporary.c_str(),1);
         SDL_setenv("SDL_VIDEODRIVER","dummy",1);
@@ -605,6 +622,58 @@ void game_trigger_check() {
         game.collision_ = std::make_unique<CollisionWorld>(*game.level_,materials);
         const auto world_seeded = game.host_create_entity("query_world",0,"query_world");
         assert_queries(world_seeded,"check/query_world",false,true);
+        game.host_delete_entity(world_seeded);
+
+        // Footsteps (00414240): the walk clip's two windows each sweep the owner hull 25 units down
+        // through 00424790 (scene flags 7). Each step that finds the floor reports a water
+        // disturbance at the feet; a floor out of reach reports none.
+        const auto floor = game.host_create_entity("query_floor",0,"query_floor");
+        constexpr EntityHandle walker_id = 900000;
+        auto& walker = game.actors_.actors().emplace_back();
+        walker.entity = walker_id;
+        walker.kind = ActorKind::player;
+        walker.hull = standing;
+        walker.orientation = identity_matrix();
+        const auto stand = [&](float clearance) { walker.orientation[14] = 1 - standing.minimum.z + clearance; };
+        Animation cycle;
+        cycle.header_word = 100; cycle.frame_count = 11; // 1000 ms
+        game.animations_["fatih/leg/walk"] = cycle;
+        Game::CharacterPlayback walk;
+        walk.entity = walker_id; walk.channel = 0; walk.clip = "fatih/leg/walk";
+        walk.animation_mode = 2; walk.flags = 0;
+        game.character_playbacks_.push_back(walk);
+        const auto events = [&] { return game.water_events_.recent().size(); };
+        const auto walk_cycles = [&](int cycles) {
+            for (int tick = 0; tick < cycles * 1000; tick += 33) {
+                game.character_playbacks_.back().sample_tick = static_cast<std::uint32_t>(tick % 1000);
+                game.actors_.animation_footstep(walker, "fatih/leg/walk");
+            }
+        };
+        stand(6);
+        walk_cycles(2);
+        assert(events() == 4);
+        for (const auto& step : game.water_events_.recent()) {
+            assert(std::abs(step.position.x) < 1e-3f && std::abs(step.position.y) < 1e-3f);
+            assert(std::abs(step.position.z - 1) < .05f); // the feet on the floor's top
+            assert(step.strength == .25f && step.direction.z == -1);
+        }
+        stand(30); // hull bottom 30 above the floor: beyond the 25-unit sweep
+        walk_cycles(2);
+        assert(events() == 4);
+        // The dying fall (00415447) uses the same query: one disturbance at the feet, once.
+        Animation dying;
+        dying.header_word = 100; dying.frame_count = 31; // 3000 ms
+        game.animations_["fatih/leg/die"] = dying;
+        auto& die = game.character_playbacks_.back();
+        die.clip = "fatih/leg/die"; die.animation_mode = 1; die.start_tick = 0; die.sample_tick = 0;
+        stand(6);
+        walker.combat_state = 4;
+        game.actors_.dispatch_animation(walker, 1500);
+        game.actors_.dispatch_animation(walker, 1600);
+        assert(events() == 5);
+        const auto& fall = game.water_events_.recent().back();
+        assert(fall.strength == 1 && std::abs(fall.position.z - 1) < .05f);
+        game.host_delete_entity(floor);
     }
 }
 }

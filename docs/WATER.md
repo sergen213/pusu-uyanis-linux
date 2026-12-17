@@ -2,7 +2,7 @@
 
 With `water_quality=1` (the default) and the Vulkan renderer, every visible liquid is drawn as real water: you see
 the bed through shallow pools, deep water takes the liquid's own colour, the room is mirrored in it, lamps glint on
-it, and landings, bodies, bullets and drips leave rings that spread, bounce off the pool's walls and throw light
+it, and footsteps, landings, bodies, bullets and drips leave rings that spread, bounce off the pool's walls and throw light
 patterns on the bed. Almost all water in this game is still, and still water stays still: nothing moves on it or
 under it until something disturbs it. Only the canal in Sur içi drifts, with light rippling over its bed, and the
 open harbour sea moves in a slow, low swell.
@@ -37,8 +37,8 @@ view from below the surface, since the camera never goes under water here.
   a faint fixed texture; puddles show it least. The canal's layers drift with its authored scroll, and the sea's move
   and add two long crossing swells.
 - **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera and lies on
-  the water nearest the camera. Bodies wading or standing in it, landings, bodies falling in, bullets and colliding
-  particles kick it; while you walk through the water, your wake keeps spreading for the whole walk and the rings
+  the water nearest the camera. Bodies wading or standing in it, each footstep, landings, bodies falling in, bullets
+  and colliding particles kick it; while you walk through the water, your wake keeps spreading for the whole walk and the rings
   already made travel on as the field follows you. What happens on other water (another floor, the far end of the
   level) does not touch it. Moving to other water starts that water from calm; walking back and forth near the
   boundary between two pools does not. Cells outside every water surface at the field's height are walls, so rings
@@ -123,6 +123,12 @@ cave pool 0.07 → 0.00, well 0.06 → 0.00, puddle 0.03 → 0.00. The canal is 
 makes rings that change the water by 0.2 to 3.4 over the next two seconds. Walking 12 seconds through the canal, the
 rings round the player never go out; before, the field started over every 1.3 seconds.
 
+Each footstep in water kicks the field once, at the foot (strength 0.25: a dip 6 cm deep, 15 cm across). On the same
+slow canal walk (`walk --place 400 304 70 --frames 420 --slow`) the field received 25 kicks, one every half second
+of walking (frames 10, 25, 40, …), where it received 1 before the footstep fix; the cell stays at 0.00 with nobody
+in it. `checks/game_triggers.cpp` covers the step itself: a walk cycle on a floor gives two steps at the feet, and
+none when the floor is out of reach.
+
 These scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. After the
 still-water change every view ran clean under validation with the default settings, as did the cell, canal, cave lake
 and harbour with the Ray-Traced preset (Balanced); the harbour and open sea were pixel-identical to before. The full
@@ -138,8 +144,6 @@ the bodies and how many surfaces were deferred each frame.
 ## Limits
 
 - The camera never goes under water, so the view from below is not drawn.
-- Footsteps make no rings of their own: the footstep trace finds no ground under the player, so walking rings come
-  from the body's wake. Landings, bullets and drips do kick the water.
 - `shd_sea_01` is classified but unchecked: karadeniz cannot be started with `--chapter`.
 - A translucent surface that reaches below the water and stands in front of it is still drawn before the water.
 - In dim, very shallow water (the cell) rings read mainly where a lamp or window is mirrored.

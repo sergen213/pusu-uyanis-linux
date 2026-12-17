@@ -880,8 +880,10 @@ void ActorRuntime::animation_footstep(ActorState& actor, std::string_view clip) 
         actor.footstep_first = false;
         actor.footstep_second = true;
     } else return;
+    // 004143c9 pushes 0x200/0x600, but the owner-hull wrapper 00424790 ignores both and
+    // queries shader mask 0x200 with scene flags 7 (004247b1/004247d5): world, objects, actors.
     const auto hit = combat_.trace_motion(combat_position(actor), {0, 0, -1}, 25, actor.hull,
-                                          0, 0x200, 0x600, true, actor.entity, true);
+                                          0, 0x200, 7, true, actor.entity, true);
     if (hit.hit && combat_.animation_surface_sound)
         combat_.animation_surface_sound(actor.entity, false, actor.kind == ActorKind::player,
                                         combat_position(actor), hit, &actor.footstep_variant);
@@ -929,8 +931,9 @@ void ActorRuntime::dispatch_animation(ActorState& actor, std::uint32_t tick) {
         if (live(state) && tick - state.start_tick >= std::max(state.duration_ms, 1u) - 2000u &&
             !actor.death_surface_sound) {
             actor.death_surface_sound = true;
+            // 00415447: the same 00424790 owner-hull query as the footstep (scene flags 7).
             const auto hit = combat_.trace_motion(combat_position(actor), {0, 0, -1}, 25, actor.hull,
-                                                  0, 0x200, 0x600, true, actor.entity, true);
+                                                  0, 0x200, 7, true, actor.entity, true);
             if (hit.hit && actor.kind == ActorKind::player && combat_.animation_surface_sound)
                 combat_.animation_surface_sound(actor.entity, true, true, combat_position(actor), hit, nullptr);
         }

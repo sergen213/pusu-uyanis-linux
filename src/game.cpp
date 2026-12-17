@@ -64,12 +64,19 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
             hooks.animation_controller=[this](std::uint32_t id,int channel){
                 return animation_controller(id,channel);
             };
-            hooks.animation_surface_sound=[this](std::uint32_t,bool death,bool positional,Vec3 position,
+            hooks.animation_surface_sound=[this](std::uint32_t id,bool death,bool player,Vec3 position,
                                                  const ActorHit& hit,std::uint32_t* previous){
-                const auto origin=positional?position:Vec3{};
-                if(death) physical_materials_.death(hit.shader,origin,{},hit.normal);
-                else physical_materials_.footstep(hit.shader,origin,{},hit.normal,previous);
-                if(hit.hit) water_events_.emit(hit.position,{0,0,-1},death?1.0f:0.25f);
+                const auto* walker=actors_.find(id);
+                const float feet=walker?walker->hull.minimum.z:0.0f;
+                // Deliberate deviation: 00414423/00414433 place only the player's step; every other actor
+                // passes a null position and 00437f50 plays it through the flat 2D path 00437a90 at full
+                // volume, with no distance or listener test (00436e60). Enemy steps are placed at their
+                // feet here so a level's walking enemies do not all sound in the player's ears.
+                if(death) physical_materials_.death(hit.shader,position,{},hit.normal);
+                else physical_materials_.footstep(hit.shader,player?position:Vec3{position.x,position.y,position.z+feet},
+                                                  {},hit.normal,previous);
+                // The owner-hull sweep ends at the hull centre; the water wants the feet.
+                water_events_.emit({hit.position.x,hit.position.y,hit.position.z+feet},{0,0,-1},death?1.0f:0.25f);
             };
             hooks.trace_motion=[this](Vec3 start,Vec3 direction,float distance,Bounds hull,
                     std::uint32_t source,std::uint32_t mask,std::uint32_t flags,

@@ -255,6 +255,7 @@ public:
     void swap_state(ActorRuntime& other) noexcept;
     static WeaponKind weapon_kind(std::string_view name);
 private:
+    friend void game_trigger_check(); // Drives footsteps and the dying fall on a synthetic floor.
     AssetStore& assets_;
     EventSink events_;
     CombatHooks combat_;
