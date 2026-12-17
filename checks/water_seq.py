@@ -38,7 +38,7 @@ INPUT = r"""
 PROBE = r"""
         {
             // PUSU_WATER_SEQ: mode (0 still, 1 walk), eye xyz, target xyz, splash xyz, tick, frames, every, splash
-            // frames; walk: place xyz yaw (degrees, nan keeps the player's own).
+            // frames; walk: place xyz yaw (degrees; 1e30 keeps the player's own).
             static const auto seq = [] {
                 std::array<float, 18> v{};
                 std::istringstream in(std::getenv("PUSU_WATER_SEQ") ? std::getenv("PUSU_WATER_SEQ") : "");
@@ -88,11 +88,11 @@ PROBE = r"""
             const auto* player = game.controlled_player();
             if (seq[0] == 1 && water_seq_frames < 0 && scene.level && player && scene.tick_milliseconds >= std::uint32_t(seq[10])) {
                 auto* placed = const_cast<pusu::ActorState*>(player);
-                if (!std::isnan(seq[14])) {
+                if (seq[14] < 1.0e29f) {
                     placed->position = {seq[14], seq[15], seq[16]};
                     placed->previous_position = placed->position;
                 }
-                if (!std::isnan(seq[17])) placed->angles.z = seq[17];
+                if (seq[17] < 1.0e29f) placed->angles.z = seq[17];
                 water_seq_frames = 0;
                 water_seq_walk = frames;
                 std::cerr << "Water device " << renderer.hardware().renderer << '\n';
@@ -210,7 +210,7 @@ if __name__ == "__main__":
     if args.build_only:
         print(binary)
         raise SystemExit(0)
-    nan = float("nan")
+    nan = 1.0e30  # "keep": the probe reads plain numbers
     place = (args.place + [nan] * 4)[:4] if args.place else [nan] * 4
     if args.mode == "still":
         chapter, eye, target, splash, tick = VIEWS[args.view]
