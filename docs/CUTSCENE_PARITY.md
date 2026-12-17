@@ -15,7 +15,9 @@ A cinematic without such a clip keeps showing the player camera, frozen where it
 
 - `surlar_3`, 0 to 24.5 s: the camera sits at the world origin, facing +X, inside solid brushes (cluster -1). The screen is black only for the first 3 s, so the wall is visible for 21.5 s. This is the reported shot.
 - `surlar_1` 0 to 1.1 s, 51.0 to 53.1 s and 71.0 to 74.0 s, and the first second of `laboratuar` after `surlar_4`: the same origin camera, but always behind an authored black screen.
-- All authored camera tracks in the Surlar levels stay inside open space. No frame of them was flagged.
+- All authored camera tracks in the Surlar levels (the intro, the taxi, the phone call, the mystic door and the taxi leaving) stay inside open space. No frame of them was flagged, in Vulkan or OpenGL.
+- The other chapter openings and white-room levels show the same origin camera at their start. It is hidden by a black or white screen everywhere except one visible flash: in `beyaz_oda_askeri_us_1`, at 13.7 s, the origin view shows for about 130 ms between the end of `anm_merdivenden_cikma` and the start of `anm_cave_pass`. A clip's camera takes over only after 125 ms, and the camera it falls back to was never placed.
+- In the same level, `anm_cave_pass` (camera_29) flies through an open, dark gap under the floating floor for about 4 s (15.3 to 19.3 s), where the BSP has no visible cluster. The frames show the dream room's platforms from below and look authored; they were not compared with the original.
 
 ## Root cause
 The original creates one main camera at startup (`00432b29`..`00432b6d`: field of view 90, near plane 4, far plane 20000, 0.75 aspect factor). A level load binds it to the player without placing it (`00435e31`..`00435e3f`, `0041f5a0`).
@@ -33,6 +35,6 @@ The port calls `before_first_rendered_frame` inside `Game::update` before it pub
 
 ## Ruled out
 - Field of view and aspect: the projection uses the original 90 degree reference with the same 0.75 factor. Wider screens add width (Hor+). The surveyed authored shots show no unbuilt set edges.
-- Near plane: 4 units, as in the original. No authored frame came within twice the near plane of a brush.
+- Near plane: 4 units, as in the original. No authored Surlar frame came within twice the near plane of a brush.
 - Keyframe space and interpolation: the authored tracks stay inside open space for their whole length.
-- Camera collision: neither the original nor the port pushes an authored or frozen camera out of walls.
+- Camera collision: the original skips its whole camera step (`0041f780`) while the camera is blocked, so a frozen camera is never pushed out of walls. Authored cameras are keyframed scene entities. The port does the same.

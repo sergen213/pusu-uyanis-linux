@@ -343,6 +343,16 @@ use synchronous readback, which changes frame scheduling. Inspect the PNGs
 for artifacts outside the sampled seams. Display presentation needs a
 separate check.
 
+### Survey cutscene cameras
+
+Run on an isolated display with a Ninja build and imported data. Use a new output directory.
+
+```sh
+python3 checks/cutscene_camera.py build "$ASSET_ROOT" /var/tmp/pusu-cutscenes --renderer vulkan
+```
+
+The script compiles a private driver that plays the four Surlar chapters on a fixed 1/30 s clock and calls the authored cutscene functions that the chapter start does not reach. Pass `--level` for other chapters and white-room levels. Each `<level>-<renderer>/probe.log` holds one camera line per cinematic frame. A line ends in `BAD` when the eye is at the world origin, inside solid brushes or outside every visible cluster, or when most view rays hit back faces, nothing or geometry closer than twice the near plane. Flagged frames and one frame every 2 s of a cinematic are captured. See [cutscene parity](CUTSCENE_PARITY.md).
+
 ## Interpreting shutdown measurements
 
 Each normal `--self-test` report records `shutdown.game_us` from loop exit
