@@ -262,6 +262,7 @@ def main():
     parser.add_argument("--sun", action="store_true")
     parser.add_argument("--rt-off", action="store_true", help="Benchmark the same scaling and post settings without ray tracing")
     parser.add_argument("--max-height", type=int, default=0)
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Extra benchmark settings lines")
     args = parser.parse_args()
     if (args.preset or args.adapt) and not args.bench:
         parser.error("Preset and exposure benchmarks require --bench")
@@ -287,6 +288,9 @@ def main():
         if args.fsr:
             with settings.open("a") as stream:
                 stream.write(f"temporal_upscale=0\nfsr_upscale=1\nfsr_quality={args.fsr}\n")
+        if args.set:
+            with settings.open("a") as stream:
+                stream.write("".join(line + "\n" for line in args.set))
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
                XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy")
     csv_path = out / "gpu.csv"

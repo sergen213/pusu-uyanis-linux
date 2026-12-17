@@ -32,6 +32,7 @@ int main() {
     assert(!missing.restore_opening_dialogue);
     assert(!missing.enhanced_ui);
     assert(!missing.buffer_use);
+    assert(missing.ray_caster_shadows && missing.ray_dynamic_lights && missing.lighting_bounce == 1.0f);
     auto expected = missing;
     expected.restore_opening_dialogue = true;
     expected.enhanced_ui = true;
@@ -53,6 +54,9 @@ int main() {
     expected.ray_contacts = true;
     expected.ray_area_lights = true;
     expected.ray_ao_filter = true;
+    expected.ray_caster_shadows = false;
+    expected.ray_dynamic_lights = false;
+    expected.lighting_bounce = 1.625f;
     expected.temporal_upscale = true;
     expected.rt_quality = 3; expected.rt_debug = 14; expected.rt_samples = 7;
     expected.rt_max_height = 720;
@@ -86,6 +90,8 @@ int main() {
         assert(a.ray_contacts == b.ray_contacts);
         assert(a.ray_area_lights == b.ray_area_lights);
         assert(a.ray_ao_filter == b.ray_ao_filter);
+        assert(a.ray_caster_shadows == b.ray_caster_shadows && a.ray_dynamic_lights == b.ray_dynamic_lights);
+        assert(a.lighting_bounce == b.lighting_bounce);
         assert(a.temporal_upscale == b.temporal_upscale);
         assert(a.rt_quality == b.rt_quality && a.rt_debug == b.rt_debug && a.rt_samples == b.rt_samples);
         assert(a.rt_max_height == b.rt_max_height);
@@ -122,6 +128,8 @@ int main() {
     inverse.ray_contacts = !inverse.ray_contacts;
     inverse.ray_area_lights = !inverse.ray_area_lights;
     inverse.ray_ao_filter = !inverse.ray_ao_filter;
+    inverse.ray_caster_shadows = !inverse.ray_caster_shadows;
+    inverse.ray_dynamic_lights = !inverse.ray_dynamic_lights;
     inverse.temporal_upscale = !inverse.temporal_upscale;
     inverse.rt_volume = !inverse.rt_volume;
     inverse.auto_exposure = !inverse.auto_exposure;
@@ -162,6 +170,7 @@ int main() {
     assert(!legacy.temporal_upscale);
     assert(!legacy.fsr_upscale && !legacy.fsr_frame_generation);
     assert(!legacy.rt_quality && !legacy.rt_debug && !legacy.auto_exposure && !legacy.rt_volume);
+    assert(legacy.ray_caster_shadows && legacy.ray_dynamic_lights && legacy.lighting_bounce == 1.0f);
     { std::ofstream stream(file); stream << "renderer=vulkan\nray_tracing=1\nray_gi=1\n"; }
     const auto legacy_rt = pusu::read_settings(file);
     assert(legacy_rt.rt_quality == 0 && legacy_rt.ray_tracing && legacy_rt.ray_gi && !legacy_rt.ray_ao_filter);
@@ -169,6 +178,7 @@ int main() {
     const auto original = pusu::read_settings(file);
     assert(!original.ray_tracing && !original.rt_quality && original.render_scale == 100);
     assert(!original.temporal_upscale && !original.fsr_frame_generation && !original.hdr_tonemapping);
+    assert(!original.ray_caster_shadows && !original.ray_dynamic_lights && original.lighting_bounce == 1.0f);
     struct Tier { const char* name; int quality, scale, samples; };
     for (const auto& tier : {Tier{"performance",1,50,1}, Tier{"balanced",2,67,2}, Tier{"quality",3,83,4},
                              Tier{"ultra",4,100,8}, Tier{"reference",5,100,1}}) {
@@ -179,6 +189,7 @@ int main() {
         assert(preset.ray_shadows && preset.ray_reflections && preset.ray_gi && preset.ray_ao);
         assert(preset.ray_gi_filter == (tier.quality != 5) && preset.ray_ao_filter == (tier.quality != 5));
         assert(preset.ray_gi_second_bounce == (tier.quality >= 3) && preset.rt_volume == (tier.quality >= 3));
+        assert(preset.ray_caster_shadows && preset.ray_dynamic_lights && preset.lighting_bounce == 1.0f);
         assert(!preset.fsr_upscale && !preset.fsr_frame_generation && preset.temporal_upscale == (tier.scale < 100));
         pusu::write_settings(file, preset);
         same_enhancements(pusu::read_settings(file), preset);
@@ -194,6 +205,19 @@ int main() {
         const auto custom = pusu::read_settings(file);
         assert(!custom.ray_gi && custom.render_scale == 77 && custom.ray_ao_filter && custom.rt_quality == 2);
     }
+    { std::ofstream stream(file); stream << "lighting_bounce=1.5\nray_caster_shadows=0\nlighting_preset=balanced\n"; }
+    const auto dimmed = pusu::read_settings(file);
+    assert(dimmed.lighting_bounce == 1.5f && !dimmed.ray_caster_shadows && dimmed.ray_dynamic_lights);
+    // The launcher selects a tier by its rt_quality; the name table must stay in that order.
+    for (std::size_t quality = 0; quality < pusu::lighting_tiers.size(); ++quality) {
+        pusu::Settings tier;
+        tier.lighting_bounce = 1.75f;
+        pusu::apply_lighting_preset(tier, pusu::lighting_tiers[quality]);
+        assert(tier.rt_quality == static_cast<int>(quality) && tier.lighting_bounce == 1.0f);
+        assert(tier.ray_tracing == (quality != 0));
+        assert(tier.ray_caster_shadows == (quality != 0) && tier.ray_dynamic_lights == (quality != 0));
+    }
+    rejects([] { pusu::Settings tier; pusu::apply_lighting_preset(tier, "unknown"); });
     for (int scale : {50, 67, 100}) for (bool generate : {false, true}) {
         auto fsr = expected;
         fsr.render_scale = scale;
@@ -226,7 +250,7 @@ int main() {
         const auto recovered = pusu::read_settings(file);
         assert(!recovered.fsr_upscale && !recovered.fsr_frame_generation);
     }
-    for (const auto& key : {"enhanced_ui", "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce", "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "rt_volume", "auto_exposure", "temporal_upscale", "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping", "virtual_light_enabled"}) {
+    for (const auto& key : {"enhanced_ui", "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce", "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "ray_caster_shadows", "ray_dynamic_lights", "rt_volume", "auto_exposure", "temporal_upscale", "fsr_upscale", "fsr_frame_generation", "hdr_tonemapping", "virtual_light_enabled"}) {
         for (const auto& value : {"true", "-1", "2"}) {
             { std::ofstream stream(file); stream << key << '=' << value << '\n'; }
             rejects([&] { (void)pusu::read_settings(file); });
@@ -268,6 +292,7 @@ int main() {
     for (const auto& range : {
         Range{"exposure_ev", &pusu::Settings::exposure_ev, -8, 8},
         Range{"rt_radius", &pusu::Settings::rt_radius, 1, 1024},
+        Range{"lighting_bounce", &pusu::Settings::lighting_bounce, 0, 2},
         Range{"sun_angle", &pusu::Settings::sun_angle, 0, 20},
         Range{"sky_strength", &pusu::Settings::sky_strength, 0, 16},
         Range{"adaptation_speed", &pusu::Settings::adaptation_speed, .01f, 20},

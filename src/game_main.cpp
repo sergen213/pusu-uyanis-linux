@@ -403,6 +403,7 @@ struct SelfTest {
     std::optional<std::uint32_t> first_update_tick;
     int width{}, height{}, internal_width{}, internal_height{}, msaa{};
     bool rays{}, ray_ao{}, ray_gi{}, ray_gi_second_bounce{}, ray_gi_filter{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, temporal_upscale{}, menu{}, intro{}, walking{}, paused{}, resumed{};
+    bool ray_caster_shadows{}, ray_dynamic_lights{};
     enum class Restore { idle, pause, select, load, done } restore{};
     std::uint64_t walk_generation{}, restored_generation{};
     double restore_distance{}, checkpoint_error{}, checkpoint_ms{};
@@ -432,6 +433,7 @@ struct SelfTest {
     }
     // Repeat the imported Harabe controller test at its original simulation cadence.
     bool harabe{}, walked{}, reloading{};
+    bool hold_fire{}; // Capture probes hold the trigger without a pointer device.
     int hud_checks{};
     int sample{-1}, magazine{}, reserve{}, spent{-1}, reload_start{-1}, refilled{-1}, changed_poses{};
     int initial_magazine{}, initial_reserve{}, shot_magazine{}, shot_reserve{};
@@ -690,6 +692,8 @@ struct SelfTest {
              << R"(,"ray_gi_second_bounce":)" << ray_gi_second_bounce
              << R"(,"ray_gi_filter":)" << ray_gi_filter
              << R"(,"ray_area_lights":)" << ray_area_lights
+             << R"(,"ray_caster_shadows":)" << ray_caster_shadows
+             << R"(,"ray_dynamic_lights":)" << ray_dynamic_lights
              << R"(,"ray_ao_filter":)" << ray_ao_filter
              << R"(,"temporal_upscale":)" << temporal_upscale
              << R"(,"fsr_upscale":)" << fsr_upscale
@@ -1004,7 +1008,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             const auto down = [&](std::string_view action) { return interface.action_down(action, keyboard, buttons); };
             input.forward_down = down("forward"); input.backward_down = down("back");
             input.right_down = down("right"); input.left_down = down("left");
-            input.fire = down("fire"); input.crouch = down("crouch"); input.walk = down("walk");
+            input.fire = down("fire") || (test && test->hold_fire); input.crouch = down("crouch"); input.walk = down("walk");
             // Gameplay owns each original action's edge, repeat and toggle semantics.
             input.use = down("use"); input.jump = down("jump");
             input.reload = down("reload"); input.change_weapon = down("next_weapon");
@@ -1196,7 +1200,9 @@ int main(int argc, char** argv) {
                 "Unsupported saved MSAA, anisotropy, VSync or ray-query requests fail explicitly.\n"
                 "Disable ray_tracing explicitly on devices without hardware ray queries.\n"
                 "HDR tone mapping outputs SDR, not HDR10; virtual lighting is opt-in.\n"
-                "Ray shadows affect only the enabled virtual light, not original baked lighting.\n";
+                "With rt_quality 0, ray shadows affect only the enabled virtual light.\n"
+                "With rt_quality 1-5, characters, objects and level lights also cast ray shadows.\n"
+                "Original baked lighting is kept in both cases.\n";
             return 0;
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
@@ -1227,6 +1233,9 @@ int main(int argc, char** argv) {
         test.ray_gi_filter=test.ray_gi && test.ray_ao && settings.ray_ao_filter && settings.ray_gi_filter;
         test.ray_contacts=test.rays && settings.ray_contacts;
         test.ray_area_lights=test.rays && settings.ray_area_lights;
+        // Both belong to the physical pipeline; the legacy path ignores them.
+        test.ray_caster_shadows=test.rays && settings.rt_quality && settings.ray_caster_shadows;
+        test.ray_dynamic_lights=test.rays && settings.rt_quality && settings.ray_dynamic_lights;
         test.ray_ao_filter=test.ray_ao && settings.ray_ao_filter;
         test.temporal_upscale=settings.renderer=="vulkan" && settings.render_scale<100 && settings.temporal_upscale;
         test.msaa=settings.msaa;

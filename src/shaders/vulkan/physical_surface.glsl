@@ -44,12 +44,27 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
     vec4 c=pusu_modulate_pass(draw.instance,draw.pass,s,raw);
     vec3 baked=pusu_decode(c.rgb),paint=pusu_decode(raw.rgb);
     uint paired=instances[draw.instance].ranges.z;
+    uint traits=instances[draw.instance].metadata.w;
+    // The bake as two factors: what the surface looks like unlit, and the
+    // light on it in displayed lightmap units. Without both it stays whole.
+    vec3 lightmap=vec3(0),surface=vec3(0);
+    bool split=false,object=false;
     if(paired!=0u) {
         vec4 texel=pusu_sample_texture(draw.instance,paired,s,frame.camera_time.xyz,vec3(0),-1.0);
         vec4 second=pusu_modulate_pass(draw.instance,paired,s,texel);
         baked*=pusu_decode(second.rgb);
         if(p.binding.w==1u)paint=pusu_decode(texel.rgb);
+        lightmap=p.binding.w==1u?c.rgb:second.rgb;
+        surface=p.binding.w==1u?second.rgb:c.rgb;
+        split=true;
     } else if(p.binding.w==1u)paint=vec3(0.5);
+    else if(p.modes.x==1u&&(traits&36u)!=0u) {
+        // Vertex-lit level surfaces and grid-lit objects carry their light in the vertex colour.
+        lightmap=clamp(s.color.rgb,0.0,1.0);
+        surface=c.rgb/max(lightmap,vec3(1.0/255.0));
+        object=(traits&32u)!=0u;
+        split=true;
+    }
     // The paired texture above uses implicit derivatives. Ray hits below
     // use explicit mips, so no covered pixel needs a helper's lighting.
     if(gl_HelperInvocation)return vec4(0);
@@ -66,6 +81,19 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
     float visible;
     int samples=frame.transport.x==1u?1:frame.transport.x==2u?4:frame.transport.x==3u?8:referenceMode()?1:16;
     vec3 direct=physicalDirect(s.position,n,facet,view,paint,mat,samples,visible);
+    direct+=bakedEffectLights(s.position,n,facet,view,paint,mat);
+    float floorLight=lightData[0].w,objectShadow=1.0;
+    vec3 glint=vec3(0);
+    if(split) {
+        if(object) {
+            vec3 relit=bakedObjectLight(s.position,n,facet);
+            if(relit.x>=0.0)lightmap=relit/max(1.0,max(relit.r,max(relit.g,relit.b)));
+        } else {
+            float above=dot(lightmap,lightLuma)-floorLight;
+            objectShadow=bakedObjectShadow(s.position,n,facet,above,glint,view,mat);
+            lightmap=min(lightmap,vec3(floorLight))+max(lightmap-floorLight,vec3(0))*objectShadow;
+        }
+    }
     vec3 incoming=vec3(0);
     float ao=1.0;
     if((frame.flags.y&6u)!=0u) {
@@ -76,18 +104,44 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
             ao=pusu_ray_ambient_visibility(s.position,facet,incoming);
         if(filtered>=0.0)ao=filtered;
     }
-    if((frame.flags.y&8u)!=0u&&(instances[draw.instance].metadata.w&4u)!=0u)
+    // The upward contact patch predates object shadows, which replace it.
+    if((frame.flags.y&8u)!=0u&&(traits&4u)!=0u&&(int(lightData[4].z)&1)==0)
         ao=min(ao,pusu_contact_visibility(s.position,facet));
     vec3 spec=vec3(0);
     float gloss=referenceMode()?1.0:1.0-smoothstep(0.35,0.82,mat.x);
     if(frame.flags.z!=0u&&gloss>0.0&&dot(facet,facet)>0.0)
         spec=gloss*reflectedLight(s.position,n,facet,view,paint,mat);
     vec3 indirect=paint*(1.0-f)*(1.0-mat.y)*incoming;
-    // The retail bake is not decomposable. Replace a fraction instead of
-    // adding another complete lighting solution. AO touches only the residual.
-    float replace=(frame.flags.y&4u)!=0u?0.22:0.0;
     vec3 emission=paint*mat.w;
-    vec3 lit=baked*(1.0-f*gloss)*(ao*(1.0-replace))+indirect*replace+spec+direct+emission;
+    // Rays report at most 0.22 of occlusion; here it is the full ambient term.
+    float occluded=clamp((1.0-ao)/0.22,0.0,1.0);
+    vec3 lit;
+    if(split) {
+        // The bake has direct light and a flat floor where real light would
+        // have bounced. Bounce replaces that floor, it is never added to it,
+        // and occlusion acts on this ambient share alone.
+        vec3 body=pusu_decode(surface);
+        vec3 whole=pusu_decode(lightmap);
+        vec3 floorPart,ambient;
+        if(lightData[2].w>0.0||object) {
+            // An object's ambient is what the grid holds beside its directed light.
+            floorPart=pusu_decode(min(lightmap,object?bakedObjectAmbient:vec3(floorLight)));
+            ambient=max(floorPart,incoming*lightData[1].w)*(1.0-0.72*occluded);
+        } else {
+            // No flat floor in this level: its lightmaps vary everywhere, so
+            // the bake already carries soft light. Occlusion then takes a
+            // fixed modest share, and bounce shows only where it exceeds
+            // everything the bake put there.
+            floorPart=0.3*whole;
+            ambient=max(floorPart*(1.0-0.72*occluded),incoming*lightData[1].w-(whole-floorPart));
+        }
+        vec3 directPart=max(whole-floorPart,vec3(0));
+        indirect=body*ambient;
+        lit=body*(1.0-f*gloss)*(directPart+ambient)+spec+direct+glint+emission;
+    } else {
+        // No separate light factor (unlit, overlays): only occlusion applies.
+        lit=baked*(1.0-f*gloss)*ao+spec+direct+emission;
+    }
     if((p.modes.z&4u)!=0u)lit=physicalFog(lit,s.position,depth);
     uint debug=frame.transport.y;
     if(debug==1u)lit=pusu_encode(paint);
@@ -102,7 +156,7 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
     if(debug==7u)lit=pusu_encode(direct);
     if(debug==8u)lit=pusu_encode(indirect);
     if(debug==9u)lit=pusu_encode(spec);
-    if(debug==10u)lit=vec3(visible);
+    if(debug==10u)lit=vec3(visible*objectShadow);
     if(debug==11u)lit=vec3(ao);
     if(debug==12u)lit=pusu_encode(emission);
     if(debug==13u)lit=pusu_encode(tracedSky);

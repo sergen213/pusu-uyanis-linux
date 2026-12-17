@@ -46,7 +46,8 @@ function(pusu_shader name source stage)
     endif()
     if(name MATCHES "^material_physical")
         list(APPEND dependencies "${PUSU_SHADER_SOURCE}/physical_direct.glsl"
-             "${PUSU_SHADER_SOURCE}/transport.glsl" "${PUSU_SHADER_SOURCE}/physical_surface.glsl")
+             "${PUSU_SHADER_SOURCE}/transport.glsl" "${PUSU_SHADER_SOURCE}/physical_surface.glsl"
+             "${PUSU_SHADER_SOURCE}/baked_light.glsl")
     endif()
     if(name MATCHES "^material_(physical|ray)")
         list(APPEND dependencies "${PUSU_SHADER_SOURCE}/ray_query.glsl")

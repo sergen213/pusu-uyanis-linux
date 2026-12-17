@@ -148,6 +148,8 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
         s.gpu_coverage.push_back(gc);
     }
     GpuInstance gi;gi.model=i.model;auto nm=material_normal_matrix(i.model);for(unsigned col=0;col<3;++col)for(unsigned row=0;row<3;++row)gi.normal_matrix[col*4+row]=nm[col*3+row];gi.entity_color=i.color;gi.ranges={i.first_pass,i.pass_count,0,std::uint32_t(s.gpu_triangles.size())};gi.metadata={i.geometry,i.coverage,i.lightmap,i.interface?1u:(i.world?4u:0u)};
+    // Vertex colours of this instance come from the light grid: the physical path relights it per pixel.
+    if(grid&&!i.world&&!i.interface&&!i.particle)gi.metadata[3]|=32u;
     if(i.interface) {
         s.gpu_instances.push_back(gi);s.prepared_instances.push_back(i);
         return;
@@ -195,10 +197,10 @@ void VulkanRenderer::State::initialize_raster() {
     if(limits.maxPerStageResources<=resource_reserve||limits.maxPerStageDescriptorSamplers<19||limits.maxDescriptorSetSamplers<19||limits.maxPerStageDescriptorStorageBuffers<storage)throw std::runtime_error("Vulkan material descriptor limits cannot hold original raster tables");
     image_descriptor_capacity=std::min({limits.maxPerStageDescriptorSampledImages/2,limits.maxDescriptorSetSampledImages/2,(limits.maxPerStageResources-resource_reserve)/2,4096u});
     if(image_descriptor_capacity<2)throw std::runtime_error("Vulkan sampled-image table capacity is insufficient");
-    std::array<VkDescriptorSetLayoutBinding,11> binding{};unsigned count=rt_enabled?11:10;
-    for(unsigned k=0;k<count;++k){binding[k].binding=k;binding[k].descriptorCount=1;binding[k].stageFlags=VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT;binding[k].descriptorType=k==0?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:k==5||k==6?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:k==7?VK_DESCRIPTOR_TYPE_SAMPLER:k==10?VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;}
+    std::array<VkDescriptorSetLayoutBinding,14> binding{};unsigned count=rt_enabled?14:10;
+    for(unsigned k=0;k<count;++k){binding[k].binding=k;binding[k].descriptorCount=1;binding[k].stageFlags=VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT;binding[k].descriptorType=k==0?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:k==5||k==6?VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:k==7?VK_DESCRIPTOR_TYPE_SAMPLER:k==10||k==13?VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;}
     binding[5].descriptorCount=binding[6].descriptorCount=image_descriptor_capacity;binding[7].descriptorCount=19;
-    std::array<VkDescriptorBindingFlags,11> flags{};flags[5]=flags[6]=VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+    std::array<VkDescriptorBindingFlags,14> flags{};flags[5]=flags[6]=VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo indexed{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};indexed.bindingCount=count;indexed.pBindingFlags=flags.data();VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};info.pNext=&indexed;info.bindingCount=count;info.pBindings=binding.data();checked(vkCreateDescriptorSetLayout(device,&info,nullptr,&material_descriptors),"Create original material descriptors");
     VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(FsrInputPush)};VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layout_info.setLayoutCount=1;layout_info.pSetLayouts=&material_descriptors;layout_info.pushConstantRangeCount=1;layout_info.pPushConstantRanges=&push;checked(vkCreatePipelineLayout(device,&layout_info,nullptr,&material_layout),"Create original material layout");
     refresh_samplers();
@@ -223,7 +225,7 @@ void VulkanRenderer::State::refresh_samplers() {
     }
 }
 void VulkanRenderer::State::destroy_raster() noexcept {
-    for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}destroy_buffer(world_vertex_buffer);for(auto& i:images)destroy_image(i.image);
+    for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}destroy_buffer(world_vertex_buffer);destroy_buffer(light_grid_buffer);for(auto& i:images)destroy_image(i.image);
     destroy_buffer(world_index_buffer);destroy_buffer(patch_index_buffer);
     destroy_buffer(interface_index_buffer);
     destroy_buffer(particle_triangle_index_buffer);
@@ -330,7 +332,7 @@ void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* nex
     ray_pipelines_ready=false;
     // A dirty-resource rebuild retains this scene's remembered BSP; a real transition (including null) cannot.
     wait_idle();destroy_ray_tracing();if(generation!=next||level!=next_level)reflection_path.clear();
-    for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();dynamic_geometry_ids.clear();destroy_buffer(world_vertex_buffer);world_vertices.clear();
+    for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();dynamic_geometry_ids.clear();destroy_buffer(world_vertex_buffer);destroy_buffer(light_grid_buffer);world_vertices.clear();
     destroy_buffer(world_index_buffer);destroy_buffer(patch_index_buffer);
     for(auto& i:images)destroy_image(i.image);images.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();
     if(pass_materials.size()>1)pass_materials.resize(1);
@@ -339,6 +341,55 @@ void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* nex
     leaf_culls.clear();node_culls.clear();node_parents.clear();leaf_parents.clear();surface_stamps.clear();node_stamps.clear();leaf_stamps.clear();
     sky_centers={};sky_radii={};generation=next;level=next_level;resources_dirty=false;reflections_pending=true;reset_history();
     admit_texture("$whiteimage",false,false);admit_texture("yellowimage",false,false);
+}
+namespace {
+// Names the retail data gives to lamp faces. A name only nominates a
+// candidate; the light grid decides whether a baked light is really there.
+bool lamp_name(std::string_view name) {
+    std::string lower(name);
+    for(auto& c:lower)c=char(std::tolower(static_cast<unsigned char>(c)));
+    for(std::string_view reject:{"nolight","volume_light","lightmap","lightsandy","highlight"})
+        if(lower.find(reject)!=std::string::npos)return false;
+    for(std::string_view accept:{"light","lamp","lamba","flour","flores","neon","bulb","ampul"})
+        if(lower.find(accept)!=std::string::npos)return true;
+    return false;
+}
+}
+bool VulkanRenderer::State::lamp_candidate(std::uint32_t material) const {
+    const auto& m=pass_materials.at(material);
+    return m.sky==MaterialSky::none&&(m.pbr[3]>0||m.surface_light>0||lamp_name(m.name));
+}
+void VulkanRenderer::State::prepare_level_lights(const Level& next) {
+    level_lamps.clear();object_lamps.clear();level_sun.reset();light_floor={};light_counts={};
+    if(!rt_enabled||!level_lights::grid_usable(next.light_grid))return;
+    const auto words=level_lights::pack_grid(next.light_grid);
+    light_grid_buffer=immutable_buffer(*this,std::span<const std::uint32_t>(words),VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    light_floor=level_lights::lightmap_floor(next);
+    level_sun=level_lights::recover_sun(next);
+    std::vector<Lamp> found;
+    for(const auto& surface:next.surfaces) {
+        if(!surface.vertex_count||surface.type==SurfaceType::patch)continue;
+        const auto material=resolve_material(*this,next.shaders.at(surface.shader).name,false);
+        if(!lamp_candidate(material))continue;
+        Vec3 low=next.vertices.at(surface.first_vertex).position,high=low,sum{};
+        for(std::uint32_t k=0;k<surface.vertex_count;++k) {
+            const auto p=next.vertices.at(surface.first_vertex+k).position;
+            sum=sum+p;
+            low={std::min(low.x,p.x),std::min(low.y,p.y),std::min(low.z,p.z)};
+            high={std::max(high.x,p.x),std::max(high.y,p.y),std::max(high.z,p.z)};
+        }
+        const Vec3 center=sum/float(surface.vertex_count);
+        if(!std::isfinite(dot(center,center)))continue;
+        if(const auto fit=level_lights::fit_light(next,center))
+            found.push_back({center,std::clamp(length(high-low)*0.25f,2.f,24.f),std::clamp(length(high-low)+8,20.f,72.f),*fit});
+    }
+    // One fixture is often several faces; every face measured the same light.
+    std::sort(found.begin(),found.end(),[](const Lamp& a,const Lamp& b){return a.fit.cells*a.fit.aligned>b.fit.cells*b.fit.aligned;});
+    for(const auto& lamp:found) {
+        const bool duplicate=std::any_of(level_lamps.begin(),level_lamps.end(),[&](const Lamp& kept){return length(kept.position-lamp.position)<40;});
+        if(!duplicate)level_lamps.push_back(lamp);
+    }
+    light_counts[0]=unsigned(level_lamps.size());
 }
 void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint64_t next_generation,LevelProgress progress,void* context) {
     begin_generation(next_generation,&next);if(!world_geometry.empty()||preparing_level)return;
@@ -359,6 +410,7 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
     }
     notify(0.5f);
     for(auto& shader:next.shaders)resolve_material(*this,shader.name,false);
+    prepare_level_lights(next);
     world_vertices.reserve(next.vertices.size());for(auto& v:next.vertices)world_vertices.push_back(from_world(v));
     world_vertex_buffer=immutable_buffer(*this,std::span<const RenderVertex>(world_vertices),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     // PL indices already form one immutable uint16 allocation; surfaces borrow
@@ -628,15 +680,16 @@ void VulkanRenderer::State::upload_material_tables(VkCommandBuffer) {
     triangles_range=upload(4,gpu_triangles);
     coverage_range=upload(8,gpu_coverage);
     coverage_passes_range=upload(9,coverage_passes);
+    if(rt_enabled)lights_range=upload(12,gpu_lights);
     VkImageView previous{};
     if((gpu_frame.flags[1]&32u)&&gpu_frame.ao[1])previous=ao_history.targets[ao_history.write^1u].color.view;
     bind_material_tables(previous);
 }
 void VulkanRenderer::State::bind_material_tables(VkImageView ao) {
     VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};allocation.descriptorPool=frames[frame_index].descriptors;allocation.descriptorSetCount=1;allocation.pSetLayouts=&material_descriptors;checked(vkAllocateDescriptorSets(device,&allocation,&active_material_set),"Allocate slot-owned material set");
-    std::array<BufferRange,10> ranges{};ranges[0]=frame_range;ranges[1]=passes_range;ranges[2]=instances_range;ranges[3]=ray_instances_range;ranges[4]=triangles_range;ranges[8]=coverage_range;ranges[9]=coverage_passes_range;
-    std::array<VkDescriptorBufferInfo,10> buffers{};std::array<VkWriteDescriptorSet,11> writes{};unsigned count=0;
-    for(unsigned k=0;k<ranges.size();++k){if(k>=5&&k<=7)continue;buffers[k]={ranges[k].buffer,ranges[k].offset,ranges[k].size};auto& w=writes[count++];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=active_material_set;w.dstBinding=k;w.descriptorCount=1;w.descriptorType=k==0?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&buffers[k];}
+    std::array<BufferRange,13> ranges{};ranges[11]=light_grid_buffer.handle?vk_detail::BufferRange{light_grid_buffer.handle,0,light_grid_buffer.size,0}:lights_range;ranges[12]=lights_range;ranges[0]=frame_range;ranges[1]=passes_range;ranges[2]=instances_range;ranges[3]=ray_instances_range;ranges[4]=triangles_range;ranges[8]=coverage_range;ranges[9]=coverage_passes_range;
+    std::array<VkDescriptorBufferInfo,13> buffers{};std::array<VkWriteDescriptorSet,15> writes{};unsigned count=0;
+    for(unsigned k=0;k<ranges.size();++k){if((k>=5&&k<=7)||k==10||(k>10&&(!rt_enabled||!ranges[k].buffer)))continue;buffers[k]={ranges[k].buffer,ranges[k].offset,ranges[k].size};auto& w=writes[count++];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.dstSet=active_material_set;w.dstBinding=k;w.descriptorCount=1;w.descriptorType=k==0?VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER:VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w.pBufferInfo=&buffers[k];}
     descriptor_images_2d.resize(images.size());descriptor_images_cube.resize(images.size());
     VkImageView white=images.at(0).image.view,cube{};
     for(auto& r:images)if(r.image.layers==6){cube=r.image.view;break;}
@@ -649,6 +702,8 @@ void VulkanRenderer::State::bind_material_tables(VkImageView ao) {
     std::array<VkDescriptorImageInfo,19> sampler_info{};for(unsigned k=0;k<18;++k)sampler_info[k].sampler=samplers[k];sampler_info[18].sampler=font_sampler;image_write(7,sampler_info.data(),19,VK_DESCRIPTOR_TYPE_SAMPLER);
     VkWriteDescriptorSetAccelerationStructureKHR acceleration{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
     if(rt_enabled&&tlas[frame_index].handle){acceleration.accelerationStructureCount=1;acceleration.pAccelerationStructures=&tlas[frame_index].handle;auto& w=writes[count++];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.pNext=&acceleration;w.dstSet=active_material_set;w.dstBinding=10;w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;}
+    VkWriteDescriptorSetAccelerationStructureKHR object_acceleration{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+    if(rt_enabled&&tlas[frame_index].handle){object_acceleration.accelerationStructureCount=1;object_acceleration.pAccelerationStructures=object_tlas[frame_index].handle?&object_tlas[frame_index].handle:&tlas[frame_index].handle;auto& w=writes[count++];w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;w.pNext=&object_acceleration;w.dstSet=active_material_set;w.dstBinding=13;w.descriptorCount=1;w.descriptorType=VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;}
     vkUpdateDescriptorSets(device,count,writes.data(),0,nullptr);
 }
 VkPipeline VulkanRenderer::State::material_pipeline(const PipelineKey& key) {

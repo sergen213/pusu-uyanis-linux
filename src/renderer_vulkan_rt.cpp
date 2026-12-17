@@ -111,6 +111,7 @@ void VulkanRenderer::State::destroy_ray_tracing() noexcept {
         };
         for(auto& acceleration:blas[slot])release(acceleration);
         blas[slot].clear();release(tlas[slot]);destroy_buffer(tlas_instances[slot]);ray_build_instances[slot].clear();
+        release(object_tlas[slot]);destroy_buffer(object_tlas_instances[slot]);object_build_instances[slot].clear();
         destroy_buffer(acceleration_scratch[slot]);
         for(auto* arena:{&acceleration_storage[slot],&acceleration_indices[slot]}) {
             for(auto& block:arena->blocks)destroy_buffer(block.buffer);
@@ -379,7 +380,9 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         // Full-scene rays keep mask 0xff. Contact rays only see skinned instances.
         const bool skinned=!instance.world&&!instance.particle&&instance.frame_ordinal<scene.objects.size()&&
             !scene.objects[instance.frame_ordinal].bones.empty();
-        build.mask=skinned?2u:1u;
+        // Rigid placed objects (props, doors) are mask 4: with the skinned mask
+        // they are everything the bake never saw. The level itself stays 1.
+        build.mask=skinned?2u:(!instance.world&&!instance.particle?4u:1u);
         // All traversal requests back-face culling. For an opaque front-cull
         // material invert facing once more. Masked stacks keep the original
         // front-face bit for shader coverage and reject faces there instead.
@@ -412,6 +415,21 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
     instance_geometry.geometry.instances.data.deviceAddress=tlas_instances[frame_index].address;
     const auto count=static_cast<std::uint32_t>(instances_to_build.size());
     allocate(top,VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,instance_geometry,count,top.handle&&top.primitive_count==count);
+    // The same instances and custom indices, without the level.
+    auto& objects=object_tlas[frame_index];
+    auto& object_instances=object_build_instances[frame_index];
+    object_instances.clear();
+    for(const auto& build:instances_to_build)if(build.mask&6u)object_instances.push_back(build);
+    const auto object_bytes=std::as_bytes(std::span(object_instances));
+    grow(object_tlas_instances[frame_index],object_bytes.size(),VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if(!object_bytes.empty()) {std::memcpy(object_tlas_instances[frame_index].mapped,object_bytes.data(),object_bytes.size());flush_buffer(object_tlas_instances[frame_index],0,object_bytes.size());}
+    VkAccelerationStructureGeometryKHR object_geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+    object_geometry.geometryType=VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    object_geometry.geometry.instances.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    object_geometry.geometry.instances.data.deviceAddress=object_tlas_instances[frame_index].address;
+    const auto object_count=static_cast<std::uint32_t>(object_instances.size());
+    allocate(objects,VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,object_geometry,object_count,false);
+    objects.primitive_count=object_count;
     if(peak>std::numeric_limits<VkDeviceSize>::max()-(alignment-1))throw std::runtime_error("Vulkan batch scratch size overflow");
     grow(acceleration_scratch[frame_index],peak+alignment-1,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     top.primitive_count=count;
@@ -472,8 +490,147 @@ void VulkanRenderer::State::record_acceleration(VkCommandBuffer command) {
     VkAccelerationStructureBuildRangeInfoKHR range{};range.primitiveCount=top.primitive_count;
     const VkAccelerationStructureBuildRangeInfoKHR* top_range=&range;
     cmd_build_acceleration(command,1,&info,&top_range);top.needs_build=false;
+    auto& objects=object_tlas[frame_index];
+    if(objects.handle&&objects.needs_build) {
+        // Both top levels build from scratch offset zero, one after the other.
+        vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+                             VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,0,1,&scratch_reuse,0,nullptr,0,nullptr);
+        VkAccelerationStructureGeometryKHR object_geometry{VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR};
+        object_geometry.geometryType=VK_GEOMETRY_TYPE_INSTANCES_KHR;
+        object_geometry.geometry.instances.sType=VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+        object_geometry.geometry.instances.data.deviceAddress=object_tlas_instances[frame_index].address;
+        auto object_info=build_info(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,objects,object_geometry);
+        object_info.scratchData.deviceAddress=scratch;
+        VkAccelerationStructureBuildRangeInfoKHR object_range{};object_range.primitiveCount=objects.primitive_count;
+        const VkAccelerationStructureBuildRangeInfoKHR* object_ranges=&object_range;
+        cmd_build_acceleration(command,1,&object_info,&object_ranges);objects.needs_build=false;
+    }
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,0,1,&built,0,nullptr,0,nullptr);
+}
+
+namespace {
+enum class EffectLight { none, flash, fire, spark };
+// Authored sprites that depict light. The original draws them as glow only.
+EffectLight effect_light(std::string_view material) {
+    std::string lower(material);
+    for(auto& c:lower)c=char(std::tolower(static_cast<unsigned char>(c)));
+    const auto has=[&](std::string_view word){return lower.find(word)!=std::string::npos;};
+    if(has("smoke")||has("duman")||has("steam")||has("dust"))return EffectLight::none;
+    if(has("particle_light")||has("lensflare")||has("explo")||has("patla"))return EffectLight::flash;
+    if(has("fire")||has("flame")||has("alev")||has("ates"))return EffectLight::fire;
+    if(has("spark")||has("particle_arc"))return EffectLight::spark;
+    return EffectLight::none;
+}
+}
+// Header, recovered lamps near the camera, then effect lights. Layout: baked_light.glsl.
+void VulkanRenderer::State::update_level_lights(const RenderScene& scene) {
+    gpu_lights.assign(6,{});
+    light_counts[1]=light_counts[2]=light_counts[3]=0;
+    if(capture_mode!=CaptureMode::ordinary||!scene.level||scene.level!=level||!settings.ray_tracing||
+       !settings.rt_quality||!light_grid_buffer.handle)return;
+    const auto& grid=scene.level->light_grid;
+    const Vec3 origin=level_lights::grid_origin(grid);
+    gpu_lights[0]={origin.x,origin.y,origin.z,light_floor.value};
+    gpu_lights[1]={float(grid.spacing[0]),float(grid.spacing[1]),float(grid.spacing[2]),settings.ray_gi?settings.lighting_bounce:0.f};
+    gpu_lights[2]={float(grid.dimensions[0]),float(grid.dimensions[1]),float(grid.dimensions[2]),light_floor.flat?1.f:0.f};
+    if(level_sun)gpu_lights[3]={level_sun->direction.x,level_sun->direction.y,level_sun->direction.z,1.f};
+    const Vec3 eye=finite(scene.camera.position)?scene.camera.position:Vec3{};
+    struct Listed { float score;const Lamp* lamp; };
+    std::vector<Listed> listed;
+    const auto range_of=[](const Lamp& lamp){return std::clamp(std::sqrt(lamp.fit.intensity/0.03f),96.f,640.f);};
+    const auto consider=[&](const Lamp& lamp) {
+        const float distance=length(lamp.position-eye);
+        if(distance>range_of(lamp)+1400)return;
+        listed.push_back({lamp.fit.intensity/std::max(distance*distance,64.f*64.f),&lamp});
+    };
+    if(settings.ray_area_lights) {
+        for(const auto& lamp:level_lamps)consider(lamp);
+        for(const auto& instance:prepared_instances) {
+            if(instance.world||instance.particle||instance.interface||!lamp_candidate(instance.material))continue;
+            if(instance.frame_ordinal<scene.objects.size()&&!scene.objects[instance.frame_ordinal].bones.empty())continue;
+            const Vec3 middle=(instance.part_bounds.minimum+instance.part_bounds.maximum)*0.5f;
+            const Vec3 center=transform_point(instance.model,middle);
+            if(!finite(center))continue;
+            const auto cell=[](float v){return std::uint64_t(std::int64_t(std::floor(v/8))&0x1fffff);};
+            const auto key=cell(center.x)|cell(center.y)<<21|cell(center.z)<<42;
+            if(object_lamps.size()>8192)object_lamps.clear();
+            const auto [slot,fresh]=object_lamps.try_emplace(key);
+            if(fresh)
+                if(const auto fit=level_lights::fit_light(*scene.level,center))
+                {
+                    const float size=length(instance.part_bounds.maximum-instance.part_bounds.minimum);
+                    // The cage and housing around the lit face are separate parts of the same fixture.
+                    slot->second=Lamp{center,std::clamp(size*0.25f,2.f,16.f),std::clamp(size+8,20.f,72.f),*fit};
+                }
+            if(slot->second){consider(*slot->second);++light_counts[1];}
+        }
+    }
+    std::sort(listed.begin(),listed.end(),[](const Listed& a,const Listed& b){return a.score>b.score;});
+    std::vector<const Lamp*> kept;
+    for(const auto& entry:listed) {
+        if(kept.size()==40)break;
+        // A lamp object and the lit face inside it are the same baked light.
+        if(std::any_of(kept.begin(),kept.end(),[&](const Lamp* other){return length(other->position-entry.lamp->position)<40;}))continue;
+        kept.push_back(entry.lamp);
+    }
+    for(const auto* lamp:kept) {
+        gpu_lights.push_back({lamp->position.x,lamp->position.y,lamp->position.z,lamp->radius});
+        gpu_lights.push_back({lamp->fit.color.r,lamp->fit.color.g,lamp->fit.color.b,lamp->fit.intensity});
+        gpu_lights.push_back({range_of(*lamp),0,lamp->clearance,0});
+    }
+    light_counts[2]=unsigned(kept.size());
+    struct Effect { Vec3 position{};std::array<float,3> color{};float weight{},intensity{}; };
+    std::vector<Effect> effects;
+    if(settings.ray_dynamic_lights) {
+        for(const auto& p:scene.particles) {
+            const auto kind=effect_light(p.material);
+            if(kind==EffectLight::none)continue;
+            // An oversize sprite is one triangle around the same square.
+            const Vec3 place=p.triangle?(p.triangle_positions[0]+p.triangle_positions[1]+p.triangle_positions[2])/3.f:p.position;
+            if(!finite(place))continue;
+            const float brightness=std::max(0.f,p.color[3])*(0.2126f*p.color[0]+0.7152f*p.color[1]+0.0722f*p.color[2]);
+            const float extent=p.triangle?0.25f*length(cross(p.triangle_positions[1]-p.triangle_positions[0],p.triangle_positions[2]-p.triangle_positions[0])):p.size.x*p.size.y;
+            const float area=std::clamp(extent,0.f,300.f*300.f);
+            // Scene-linear light times squared distance: a full muzzle flash
+            // reaches a wall 100 units away about as strongly as direct light.
+            const float gain=kind==EffectLight::flash?8.f:kind==EffectLight::fire?1.2f:2.f;
+            const float intensity=gain*brightness*area;
+            if(!(intensity>1))continue;
+            auto target=std::find_if(effects.begin(),effects.end(),[&](const Effect& e){return length(e.position/std::max(e.weight,1e-6f)-place)<56;});
+            if(target==effects.end()){effects.emplace_back();target=effects.end()-1;}
+            target->position=target->position+place*intensity;target->weight+=intensity;
+            target->intensity+=intensity;
+            for(unsigned k=0;k<3;++k)target->color[k]+=p.color[k]*intensity;
+        }
+        for(auto& e:effects) {
+            e.position=e.position/e.weight;
+            e.intensity=std::min(e.intensity,22000.f);
+            const float peak=std::max({e.color[0],e.color[1],e.color[2],1e-6f});
+            // The sprites are near white; real flame and powder light is warm.
+            e.color={e.color[0]/peak,0.74f*e.color[1]/peak,0.42f*e.color[2]/peak};
+        }
+        std::sort(effects.begin(),effects.end(),[&](const Effect& a,const Effect& b) {
+            const float da=length(a.position-eye),db=length(b.position-eye);
+            return a.intensity/std::max(da*da,4096.f)>b.intensity/std::max(db*db,4096.f);
+        });
+        if(effects.size()>6)effects.resize(6);
+        for(const auto& e:effects) {
+            gpu_lights.push_back({e.position.x,e.position.y,e.position.z,6.f});
+            gpu_lights.push_back({e.color[0],e.color[1],e.color[2],e.intensity});
+            // Clearance: the weapon and hand holding a flash do not shadow it.
+            gpu_lights.push_back({std::clamp(std::sqrt(e.intensity/0.02f),96.f,700.f),1,14,0});
+        }
+    }
+    light_counts[3]=unsigned(effects.size());
+    const unsigned switches=(settings.ray_shadows&&settings.ray_caster_shadows?1u:0u)|(settings.ray_area_lights?2u:0u)|
+        (settings.ray_dynamic_lights?4u:0u);
+    const float rays=settings.rt_quality<=1?1.f:settings.rt_quality==2?2.f:settings.rt_quality==3?4.f:settings.rt_quality==4?6.f:1.f;
+    gpu_lights[4]={float(kept.size()),float(effects.size()),float(switches),rays};
+    // Shadow edges keep one fixed pattern per pixel: nothing downstream
+    // averages frames, so a moving pattern would shimmer. Only the offline
+    // reference accumulates and wants a new phase per sample.
+    gpu_lights[5]={settings.rt_quality==5?float(double(submission_serial%64u)*0.6180339887):0.f,0,0,0};
 }
 
 void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
@@ -489,7 +646,9 @@ void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
         gpu_frame.ao={std::uint32_t(images.size()),valid?1u:0u,valid?ao_history.phase:0u,0u};
         gpu_frame.flags[1]|=32u;
     }
-    if(ordinary&&scene.level&&settings.ray_tracing&&settings.ray_area_lights)gpu_frame.area_lights=area_lights;
+    // The physical path recovers lamps from the bake instead (update_level_lights):
+    // adding a panel's direct light again would light the room twice.
+    if(ordinary&&scene.level&&settings.ray_tracing&&settings.ray_area_lights&&!settings.rt_quality)gpu_frame.area_lights=area_lights;
     if(ordinary&&scene.level&&settings.ray_tracing&&settings.rt_quality) {
         if(settings.ray_area_lights)append_physical_lights(gpu_frame.area_lights,scene);
         gpu_frame.transport={unsigned(settings.rt_quality),unsigned(settings.rt_debug),
@@ -520,5 +679,6 @@ void VulkanRenderer::State::update_ray_parameters(const RenderScene& scene) {
     gpu_frame.light_direction[3]=static_cast<float>(extent);
     // Local float ULP offset is added in the shader; this is the absolute floor only.
     gpu_frame.quality[3]=0.0001f;
+    update_level_lights(scene);
 }
 } // namespace pusu

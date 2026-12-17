@@ -502,6 +502,8 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
         config.ray_shadows!=settings.ray_shadows||config.ray_reflections!=settings.ray_reflections||
         config.ray_ao!=settings.ray_ao||config.ray_contacts!=settings.ray_contacts||
         config.ray_area_lights!=settings.ray_area_lights||config.ray_gi!=settings.ray_gi||
+        config.ray_caster_shadows!=settings.ray_caster_shadows||config.ray_dynamic_lights!=settings.ray_dynamic_lights||
+        config.lighting_bounce!=settings.lighting_bounce||
         (config.ray_gi&&config.ray_gi_second_bounce!=settings.ray_gi_second_bounce)||
         (config.ray_gi&&config.ray_ao&&config.ray_ao_filter&&config.ray_gi_filter!=settings.ray_gi_filter)||
         config.virtual_light_enabled!=settings.virtual_light_enabled||
@@ -977,6 +979,10 @@ VulkanRenderer::FrameCounts VulkanRenderer::frame_counts() const noexcept{return
 void VulkanRenderer::readback_generated(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch,false,true);}
 bool VulkanRenderer::present(){return state_->present();}
 bool VulkanRenderer::frame_ready() const noexcept{return state_->acquired&&state_->frame_rendered;}
+VulkanRenderer::LevelLighting VulkanRenderer::level_lighting() const noexcept {
+    const auto& c=state_->light_counts;
+    return {c[0],c[1],c[2],c[3],state_->level_sun.has_value(),state_->light_floor.flat,state_->light_floor.value};
+}
 void VulkanRenderer::scene_size(int& width,int& height) const noexcept {
     width=int(state_->scene_target.extent.width);
     height=int(state_->scene_target.extent.height);

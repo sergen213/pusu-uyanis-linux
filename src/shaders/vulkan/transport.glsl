@@ -46,7 +46,9 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         rayQueryInitializeEXT(q,pusu_tlas,gl_RayFlagsCullBackFacingTrianglesEXT,0xff,origin,eps*0.25,ray,frame.light_direction.w);
         while(rayQueryProceedEXT(q))if(pusu_ray_candidate(q,origin,ray,cone))rayQueryConfirmIntersectionEXT(q);
         if(rayQueryGetIntersectionTypeEXT(q,true)==gl_RayQueryCommittedIntersectionNoneEXT) {
-            vec3 sky=throughput*skyRadiance(ray);
+            // Sky light is direct light in the bake. A diffuse gather must not
+            // collect it a second time; reflections still see the sky.
+            vec3 sky=specular?throughput*skyRadiance(ray):vec3(0);
             tracedSky+=sky;
             sum+=sky;
             break;
@@ -63,6 +65,9 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         if(!pusu_finite(baked))break;
         if(frame.flags.x==0u)baked=pusu_decode(baked);
         vec4 material=passes[instances[id].ranges.x].pbr;
+        // A lamp face seen by a diffuse ray is that lamp's direct light, which
+        // the bake already put on the receiver. Only reflections show it.
+        if(!specular&&material.w>0.0&&!referenceMode())break;
         bool last=bounce+1==limit||!any(greaterThan(paint,vec3(0)));
         // With no explicit emitters, a terminal hit only needs its material.
         if(last&&!hasDirectSources()) {
@@ -138,6 +143,11 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
     if(guide&&!referenceMode()) {
         vec2 p=floor(gl_FragCoord.xy);
         xi=fract(vec2(dot(p,vec2(0.75487767,0.56984029)),dot(p,vec2(1.0,3.0))/9.0)+0.5);
+        // With a valid history every frame contributes new directions.
+        if(frame.ao.y!=0u) {
+            xi=fract(xi+float(frame.ao.z&1023u)*vec2(0.61803399,0.38196601));
+            seed+=frame.ao.z*1299709u;
+        }
     }
     float rotation=tau*(referenceMode()?pathRandom(seed):xi.y);
     float blocked=0.0;
@@ -145,7 +155,8 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
         float u=(float(i)+(referenceMode()?pathRandom(seed):xi.x))/float(count);
         vec3 ray=hemisphere(n,u,rotation+2.39996323*float(i));
         float occ;
-        if(gi)indirect+=tracePath(position,n,ray,depth,false,seed,occ);
+        // One path into a lamp face must not outweigh every other frame.
+        if(gi)indirect+=min(tracePath(position,n,ray,depth,false,seed,occ),vec3(referenceMode()?1e6:1.0));
         else occ=1.0-pusu_ray_visibility(position,n,ray,frame.optics.x);
         blocked+=occ;
     }

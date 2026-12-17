@@ -96,15 +96,19 @@ void main() {
     vec3 legacy_albedo_proxy=c.rgb;
 #ifdef PUSU_RAY_QUERY
 #ifndef PUSU_PHYSICAL
-    if((p.modes.z&128u)!=0u&&frame.area_lights[0].center_area.w>0) {
+    // An authored cube base pass (window glass) is drawn by this variant on
+    // the physical path too: it gets the traced reflection above and nothing
+    // from the legacy lighting, whose guide encoding differs.
+    bool legacy=frame.transport.x==0u;
+    if(legacy&&(p.modes.z&128u)!=0u&&frame.area_lights[0].center_area.w>0) {
         vec3 gain=pusu_area_lighting(s.position,cross(dx,dy));
         if(any(greaterThan(gain,vec3(0))))c.rgb=pusu_encode(pusu_decode(c.rgb)+gain);
     }
-    if((p.modes.z&16u)!=0u&&(frame.flags.y&8u)!=0u&&(instances[draw.instance].metadata.w&4u)!=0u) {
+    if(legacy&&(p.modes.z&16u)!=0u&&(frame.flags.y&8u)!=0u&&(instances[draw.instance].metadata.w&4u)!=0u) {
         float contact=pusu_contact_visibility(s.position,cross(dx,dy));
         if(contact<1.0)c.rgb=pusu_encode(pusu_decode(c.rgb)*contact);
     }
-    if((p.modes.z&16u)!=0u&&(frame.flags.y&6u)!=0u) {
+    if(legacy&&(p.modes.z&16u)!=0u&&(frame.flags.y&6u)!=0u) {
         vec3 indirect=vec3(0);
         float filtered=-1.0;
         if((frame.flags.y&32u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u)

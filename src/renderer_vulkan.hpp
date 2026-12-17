@@ -38,6 +38,13 @@ public:
     void render_loading(std::span<const InterfaceQuad>);
     // An acquire skipped by resize/minimize has no screenshot/presentation to consume.
     bool frame_ready() const noexcept;
+    // Light recovered from the current level's bake for the physical path.
+    struct LevelLighting {
+        unsigned level_lamps{},object_lamps{},listed_lamps{},effect_lights{};
+        bool sun{},flat_floor{};
+        float floor{};
+    };
+    LevelLighting level_lighting() const noexcept;
     struct FrameCounts {
         std::uint64_t upscaled{}, native{}, generated{};
         std::uint64_t warmed_ray_pipelines{}, lazy_ray_pipelines{};
