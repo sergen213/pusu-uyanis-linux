@@ -2,7 +2,7 @@
 
 With `water_quality=1` (the default) and the Vulkan renderer, every visible liquid is drawn as real water: you see
 the bed through shallow pools, deep water takes the liquid's own colour, the room is mirrored in it, lamps glint on
-it, and landings, bodies, bullets and drips leave rings that spread, bounce off the pool's walls and throw light
+it, and footsteps, landings, bodies, bullets and drips leave rings that spread, bounce off the pool's walls and throw light
 patterns on the bed. Almost all water in this game is still, and still water stays still: nothing moves on it or
 under it until something disturbs it. Only the canal in Sur içi drifts, with light rippling over its bed, and the
 open harbour sea moves in a slow, low swell.
@@ -37,8 +37,8 @@ view from below the surface, since the camera never goes under water here.
   a faint fixed texture; puddles show it least. The canal's layers drift with its authored scroll, and the sea's move
   and add two long crossing swells.
 - **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera and lies on
-  the water nearest the camera. Bodies wading or standing in it, landings, bodies falling in, bullets and colliding
-  particles kick it; while you walk through the water, your wake keeps spreading for the whole walk and the rings
+  the water nearest the camera. Bodies wading or standing in it, each footstep, landings, bodies falling in, bullets
+  and colliding particles kick it; while you walk through the water, your wake keeps spreading for the whole walk and the rings
   already made travel on as the field follows you. What happens on other water (another floor, the far end of the
   level) does not touch it. Moving to other water starts that water from calm; walking back and forth near the
   boundary between two pools does not. Cells outside every water surface at the field's height are walls, so rings
@@ -138,8 +138,6 @@ the bodies and how many surfaces were deferred each frame.
 ## Limits
 
 - The camera never goes under water, so the view from below is not drawn.
-- Footsteps make no rings of their own: the footstep trace finds no ground under the player, so walking rings come
-  from the body's wake. Landings, bullets and drips do kick the water.
 - `shd_sea_01` is classified but unchecked: karadeniz cannot be started with `--chapter`.
 - A translucent surface that reaches below the water and stands in front of it is still drawn before the water.
 - In dim, very shallow water (the cell) rings read mainly where a lamp or window is mirrored.

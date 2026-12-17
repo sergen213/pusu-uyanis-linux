@@ -880,19 +880,10 @@ void ActorRuntime::animation_footstep(ActorState& actor, std::string_view clip) 
         actor.footstep_first = false;
         actor.footstep_second = true;
     } else return;
+    // 004143c9 pushes 0x200/0x600, but the owner-hull wrapper 00424790 ignores both and
+    // queries shader mask 0x200 with scene flags 7 (004247b1/004247d5): world, objects, actors.
     const auto hit = combat_.trace_motion(combat_position(actor), {0, 0, -1}, 25, actor.hull,
-                                          0, 0x200, 0x600, true, actor.entity, true);
-    // TEMPORARY step-1 probe (PUSU_STEP_PROBE=1): port flags 0x600 versus 00424790's hard-coded scene flags 7.
-    if (std::getenv("PUSU_STEP_PROBE") && actor.kind == ActorKind::player) {
-        const auto p = combat_position(actor);
-        const auto seven = combat_.trace_motion(p, {0, 0, -1}, 25, actor.hull,
-                                                0, 0x200, 7, true, actor.entity, true);
-        std::fprintf(stderr, "STEPPROBE clip %.*s phase %.3f pos %.1f %.1f %.1f hull %.1f..%.1f "
-                     "port0x600 hit %d | flags7 hit %d dist %.2f z %.1f shader %.*s entity %u\n",
-                     int(clip.size()), clip.data(), phase, p.x, p.y, p.z, actor.hull.minimum.z,
-                     actor.hull.maximum.z, hit.hit ? 1 : 0, seven.hit ? 1 : 0, seven.distance,
-                     seven.position.z, int(seven.shader.size()), seven.shader.data(), unsigned(seven.entity));
-    }
+                                          0, 0x200, 7, true, actor.entity, true);
     if (hit.hit && combat_.animation_surface_sound)
         combat_.animation_surface_sound(actor.entity, false, actor.kind == ActorKind::player,
                                         combat_position(actor), hit, &actor.footstep_variant);
@@ -940,8 +931,9 @@ void ActorRuntime::dispatch_animation(ActorState& actor, std::uint32_t tick) {
         if (live(state) && tick - state.start_tick >= std::max(state.duration_ms, 1u) - 2000u &&
             !actor.death_surface_sound) {
             actor.death_surface_sound = true;
+            // 00415447: the same 00424790 owner-hull query as the footstep (scene flags 7).
             const auto hit = combat_.trace_motion(combat_position(actor), {0, 0, -1}, 25, actor.hull,
-                                                  0, 0x200, 0x600, true, actor.entity, true);
+                                                  0, 0x200, 7, true, actor.entity, true);
             if (hit.hit && actor.kind == ActorKind::player && combat_.animation_surface_sound)
                 combat_.animation_surface_sound(actor.entity, true, true, combat_position(actor), hit, nullptr);
         }

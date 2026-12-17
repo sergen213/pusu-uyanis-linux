@@ -64,12 +64,15 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
             hooks.animation_controller=[this](std::uint32_t id,int channel){
                 return animation_controller(id,channel);
             };
-            hooks.animation_surface_sound=[this](std::uint32_t,bool death,bool positional,Vec3 position,
+            hooks.animation_surface_sound=[this](std::uint32_t id,bool death,bool positional,Vec3 position,
                                                  const ActorHit& hit,std::uint32_t* previous){
-                const auto origin=positional?position:Vec3{};
-                if(death) physical_materials_.death(hit.shader,origin,{},hit.normal);
-                else physical_materials_.footstep(hit.shader,origin,{},hit.normal,previous);
-                if(hit.hit) water_events_.emit(hit.position,{0,0,-1},death?1.0f:0.25f);
+                // 00414423/00414433: only the player's step is placed; other actors pass a null position.
+                if(death) physical_materials_.death(hit.shader,position,{},hit.normal);
+                else physical_materials_.footstep(hit.shader,positional?&position:nullptr,previous);
+                // The owner-hull sweep ends at the hull centre; the water wants the feet.
+                const auto* walker=actors_.find(id);
+                water_events_.emit({hit.position.x,hit.position.y,hit.position.z+(walker?walker->hull.minimum.z:0.0f)},
+                                   {0,0,-1},death?1.0f:0.25f);
             };
             hooks.trace_motion=[this](Vec3 start,Vec3 direction,float distance,Bounds hull,
                     std::uint32_t source,std::uint32_t mask,std::uint32_t flags,

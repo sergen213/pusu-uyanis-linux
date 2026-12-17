@@ -424,14 +424,14 @@ struct PhysicalMaterials::State {
             }
         });
     }
-    void sound(std::string_view material,Vec3 position,EffectKind kind,std::uint32_t* previous_variant=nullptr) {
+    void sound(std::string_view material,Vec3 position,EffectKind kind,std::uint32_t* previous_variant=nullptr,bool spatial=true) {
         const auto* definition=find(material);
         if (!definition) return;
         for (const auto& block:definition->blocks) if (block.kind==2) {
             const auto& sounds=block.alternatives[static_cast<unsigned>(kind)];
             if (sounds.empty()) continue;
             const auto event=kind==EffectKind::footstep?"footstep":kind==EffectKind::jump?"jump":kind==EffectKind::jump_up?"jump_up":"die_fall";
-            media.environment_sound(kind==EffectKind::die_fall?"bot":"material",sounds.back().name,event,1,position,true,environment,0,previous_variant);
+            media.environment_sound(kind==EffectKind::die_fall?"bot":"material",sounds.back().name,event,1,position,spatial,environment,0,previous_variant);
         }
     }
 };
@@ -465,7 +465,7 @@ void PhysicalMaterials::project_world(WorldProjection& output,Vec3 center,Vec3 n
     if (output.batches.size()!=batch_count || output.batches.data()!=batch_data) ++state_->resource_revision;
 }
 void PhysicalMaterials::set_random_source(ParticleRandomSource random) { state_->random=random; }
-void PhysicalMaterials::footstep(std::string_view m,Vec3 p,Vec3,Vec3,std::uint32_t* previous) { state_->sound(m,p,EffectKind::footstep,previous); }
+void PhysicalMaterials::footstep(std::string_view m,const Vec3* p,std::uint32_t* previous) { state_->sound(m,p?*p:Vec3{},EffectKind::footstep,previous,p!=nullptr); }
 void PhysicalMaterials::jump(std::string_view m,Vec3 p,Vec3,Vec3,std::uint32_t* previous) { state_->sound(m,p,EffectKind::jump,previous); }
 void PhysicalMaterials::jump_up(std::string_view m,Vec3 p) { state_->sound(m,p,EffectKind::jump_up); }
 void PhysicalMaterials::fall(std::string_view m,Vec3 p,Vec3,Vec3,std::uint32_t* previous) { state_->sound(m,p,EffectKind::jump,previous); }
