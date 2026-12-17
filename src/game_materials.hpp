@@ -62,9 +62,8 @@ public:
     // Inactive batches retain their allocations; indices never exceed uint16.
     void project_world(WorldProjection&, Vec3 center, Vec3 normal, Vec3 u,
                        float width, float height);
-    // 00462ac0: a null position is the original unplaced 2D cue (00437a90), used for
-    // every actor but the player.
-    void footstep(std::string_view shader_or_material, const Vec3* position,
+    void footstep(std::string_view shader_or_material, Vec3 position,
+                  Vec3 direction = {}, Vec3 normal = {0,0,1},
                   std::uint32_t* previous_variant = nullptr);
     void jump_up(std::string_view shader_or_material, Vec3 position);
     void jump(std::string_view shader_or_material, Vec3 position,
