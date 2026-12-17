@@ -84,10 +84,16 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         // the bake already put on the receiver. Only reflections show it.
         if(!specular&&material.w>0.0&&!referenceMode())break;
         bool last=bounce+1==limit||!any(greaterThan(paint,vec3(0)));
-        // With no explicit emitters, a terminal hit only needs its material.
-        if(last&&!hasDirectSources()) {
-            sum+=throughput*(max(baked,vec3(0))+paint*material.w);
-            break;
+        // With no explicit emitters every hit returns its bake, which holds its
+        // direct light and a flat ambient floor standing in for all bounced light.
+        // A further hit traces part of that bounce, so the floor it replaces is
+        // taken back out once per continued bounce. Only returning the last hit
+        // used to drop the first hit's own light (a sunlit floor seen from shade).
+        const bool bakedOnly=!hasDirectSources();
+        if(bakedOnly) {
+            vec3 floorLight=bounce>0?pusu_decode(vec3(lightData[0].w)):vec3(0);
+            sum+=throughput*(max(baked,vec3(0))-floorLight+paint*material.w);
+            if(last)break;
         }
         vec3 facet;
         pusu_bounce_direction(tri,ray,0,facet);
@@ -95,21 +101,23 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         // Shade with the interpolated vertex normal so low-poly curves light
         // smoothly; the triangle's own normal still offsets the next ray.
         vec3 shading=pusu_shading_normal(hit.normal,facet,-ray);
-        float visibility;
-        vec3 outgoing=physicalDirect(hit.position,shading,facet,-ray,paint,material,1,visibility);
-        // Quads sampled explicitly by NEE must not also contribute on a diffuse hit.
-        bool explicitLight=false;
-        if(!specular&&material.w>0.0) {
-            for(int i=0;i<frame.area_lights.length();++i) {
-                GpuAreaLight light=frame.area_lights[i];
-                if(light.center_area.w<=0.0)break;
-                if(light.normal.w==0.0&&light.axis_u.w==float(instances[id].metadata.x+1u))explicitLight=true;
+        if(!bakedOnly) {
+            float visibility;
+            vec3 outgoing=physicalDirect(hit.position,shading,facet,-ray,paint,material,1,visibility);
+            // Quads sampled explicitly by NEE must not also contribute on a diffuse hit.
+            bool explicitLight=false;
+            if(!specular&&material.w>0.0) {
+                for(int i=0;i<frame.area_lights.length();++i) {
+                    GpuAreaLight light=frame.area_lights[i];
+                    if(light.center_area.w<=0.0)break;
+                    if(light.normal.w==0.0&&light.axis_u.w==float(instances[id].metadata.x+1u))explicitLight=true;
+                }
             }
+            if(!explicitLight)outgoing+=paint*material.w;
+            if(last)outgoing+=max(baked,vec3(0));
+            sum+=throughput*outgoing;
+            if(last)break;
         }
-        if(!explicitLight)outgoing+=paint*material.w;
-        if(last)outgoing+=max(baked,vec3(0));
-        sum+=throughput*outgoing;
-        if(last)break;
         pos=hit.position;normal=facet;
         vec3 f=physicalFresnel(paint,material,max(0.0,-dot(shading,ray)));
         float probability=referenceMode()?clamp(max(f.r,max(f.g,f.b)),0.05,0.95):0.0;
@@ -130,7 +138,8 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
             throughput/=survival;
         }
     }
-    return sum;
+    // A floor taken out where the next hit is darker than it must not go below zero.
+    return max(sum,vec3(0));
 }
 // Joint filtering distributes paths across nearby receivers, never skipping
 // a receiver: a new blocker must be visible even at a fixed camera.

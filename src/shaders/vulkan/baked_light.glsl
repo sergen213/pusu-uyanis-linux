@@ -139,19 +139,21 @@ float bakedObjectShadow(vec3 pos,vec3 n,vec3 facet,float above,out vec3 glint,ve
         // of the lamp, the same way in neighbouring pixels. A single random
         // probe left lit dots wherever it missed a partly covered lamp. The
         // rest of the rays are spent only where a probe is blocked.
-        int total=bakedProbes;
+        // The strongest lamp gets all four probes; weaker lamps, whose shadows
+        // are fainter, two opposite ones.
+        int probes=k==0?bakedProbes:2,total=probes;
         float hits=0.0;
         mat3 facing=bakedBasis(normalize(a.xyz-pos));
         // Refinement: a rotated golden-angle spiral covers the disk evenly,
         // which leaves far less grain in the penumbra than random points.
         float turn=6.28318530718*bakedNoise(float(k*17)),spiral=float(2*samples);
         for(int s=0;s<total;++s) {
-            float j=float(max(s-bakedProbes,0)),r=a.w*sqrt((j+0.5)/spiral),phi=turn+2.39996323*j;
-            vec3 offset=facing*vec3(s<bakedProbes?0.7*a.w*bakedRing[s&3]:r*vec2(cos(phi),sin(phi)),0.0);
+            float j=float(max(s-probes,0)),r=a.w*sqrt((j+0.5)/spiral),phi=turn+2.39996323*j;
+            vec3 offset=facing*vec3(s<probes?0.7*a.w*bakedRing[(s*(4/probes))&3]:r*vec2(cos(phi),sin(phi)),0.0);
             vec3 target=a.xyz+offset-origin;
             float reach=length(target);
             if(bakedTrace(origin,target/reach,reach-clearance,objectMask,false)>=0.0)hits+=1.0;
-            if(s+1==bakedProbes&&hits>0.0)total=bakedProbes+2*samples;
+            if(s+1==probes&&hits>0.0)total=probes+2*samples;
         }
         blocked[k]=hits/float(total);
         hit=hit||hits>0.0;

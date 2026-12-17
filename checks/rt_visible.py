@@ -27,6 +27,8 @@ DRIVER = r"""
             static const int idle = number("PUSU_RTV_IDLE", 0);
             static const bool fire = number("PUSU_RTV_FIRE", 0) != 0;
             static const int settle = number("PUSU_RTV_SETTLE", 12);
+            // The last N frames of the walk/turn are saved as move01.png... for stability checks.
+            static const int save_moving = number("PUSU_RTV_SAVE_MOVING", 0);
             if (++updates > 4000) throw std::runtime_error("No gameplay for the ray tracing capture");
             auto* vk = renderer.vulkan();
             if (!vk || !renderer.hardware().hardware_ray_tracing) throw std::runtime_error("Vulkan ray tracing is required");
@@ -74,7 +76,8 @@ DRIVER = r"""
                 ready = false;
             }
             if (!ready) {
-                draw(settings, "");
+                const int last = frame - (walk_frames - save_moving);
+                draw(settings, last >= 1 && last <= save_moving ? "move" + std::string(last < 10 ? "0" : "") + std::to_string(last) : "");
                 interface.console_presented(scene.tick_milliseconds);
                 renderer.after_present(scene, interface.draw_data());
                 continue;
@@ -176,6 +179,7 @@ def main():
                         help="rt_debug views to capture: comma-separated numbers; bare flag = 7,8,9,10,11,14")
     parser.add_argument("--validate", action="store_true", help="Run under the Khronos validation layer")
     parser.add_argument("--materials", default="", help="Print level shaders whose name contains this text")
+    parser.add_argument("--save-moving", type=int, default=0, help="Save the last N walking frames as moveNN.png")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Extra settings lines")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -190,6 +194,7 @@ def main():
         env["PUSU_RTV_DEBUG"] = args.debug_views
     if args.materials:
         env["PUSU_RTV_MATERIALS"] = args.materials
+    env["PUSU_RTV_SAVE_MOVING"] = str(args.save_moving)
     for key in ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_LOADER_LAYERS_ENABLE", "PUSU_GPU_CSV"):
         env.pop(key, None)
     if args.validate:
