@@ -720,8 +720,19 @@ void Game::update(float seconds,const GameInput& supplied) {
         // callback (00432f99). Clips started there wait for the next pass.
         update_animations(seconds);
         update_triggers();
-        if(prerender_pending_) {
-            prerender_pending_=false;
+        const auto publish_camera=[&] {
+            if(player_&&!selected_camera_) {
+                camera_=actors_.camera(live_camera());
+                entity(main_camera_).orientation=camera_.frame0;
+                entity(main_camera_).position=camera_.position;
+            } else update_camera_scene();
+        };
+        const bool first_frame=std::exchange(prerender_pending_,false);
+        if(first_frame) {
+            // 00435ed0 ends with 0041f780, which places the camera behind the
+            // player before the draw 00432f50 runs this script. An opening
+            // cinematic then freezes a placed view, not the creation frame.
+            publish_camera();
             runtime_.invoke("before_first_rendered_frame");
             runtime_.remove_callable("before_first_rendered_frame");
         }
@@ -729,11 +740,7 @@ void Game::update(float seconds,const GameInput& supplied) {
         advance_character_controllers();
         for(auto& e:entities_)if(e.alive)evaluate_character_model(e.model,e.handle);
         update_ragdolls();
-        if(player_&&!selected_camera_) {
-            camera_=actors_.camera(live_camera());
-            entity(main_camera_).orientation=camera_.frame0;
-            entity(main_camera_).position=camera_.position;
-        } else update_camera_scene();
+        if(!first_frame) publish_camera();
         if(!fixed_effects) update_particles(seconds);
         physical_materials_.update(seconds);
         rebuild_frame();

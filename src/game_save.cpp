@@ -436,14 +436,26 @@ void game_save_check(Game& game) {
     require(game.level_ && game.collision_ && game.level_name_=="surlar_1");
     auto* player=game.actors_.find(game.player_);
     require(player && player==game.actors_.player());
-    // Authored blocked startup binds the existing raw main-camera frame; it
-    // must not run normal distance/ray/shake placement to manufacture a frame.
+    // 00435ed0 ends with 0041f780 (placement 0041ef40) before the draw runs
+    // before_first_rendered_frame, so the opening cinematic freezes a view
+    // placed behind the player, never the main camera's creation frame.
     require(game.camera_blocked_ && game.main_camera_ && !game.selected_camera_);
-    // Only normal placement writes this ray; raw camera binding leaves it alone.
-    require(player->player_camera.ray_origin.x==0 &&
-            player->player_camera.ray_origin.y==0 && player->player_camera.ray_origin.z==0);
+    const auto spawn=player->orientation;
     require(game.camera_.frame0==game.entity(game.main_camera_).orientation);
     require(player->player_camera.world==game.camera_.frame0);
+    require(game.camera_.frame0!=identity_matrix());
+    {
+        // Boom pivot 70 units above the player, at most the full boom length away.
+        const Vec3 pivot{spawn[12],spawn[13],spawn[14]+70};
+        const Vec3 offset=game.camera_.position-pivot;
+        require(std::sqrt(dot(offset,offset))<=player->player_camera.desired_distance+.01f);
+    }
+    {
+        // The blocked camera stays frozen on later updates.
+        const auto frozen=game.camera_.frame0;
+        game.update(.05f,{});
+        require(game.camera_blocked_ && game.camera_.frame0==frozen && player->player_camera.world==frozen);
+    }
     const auto call=[&](std::string_view name) {
         require(game.runtime_.contains(name));
         game.runtime_.invoke(name);
