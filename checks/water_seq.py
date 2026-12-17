@@ -101,7 +101,8 @@ PROBE = r"""
                 water_seq_turns = int(seq[17]);
                 water_seq_turn = seq[18];
                 std::cerr << "Water device " << renderer.hardware().renderer << '\n';
-            } else if (water_seq_frames >= 0) {
+            }
+            if (water_seq_frames >= 0) {
                 const int f = water_seq_frames++;
                 if (player)
                     std::cerr << "Water walk " << f << " t " << scene.time_seconds << " pos " << player->position.x << ' '
