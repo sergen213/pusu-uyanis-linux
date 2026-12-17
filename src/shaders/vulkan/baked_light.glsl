@@ -56,6 +56,10 @@ float bakedNoise(float k) {
     vec2 p=floor(gl_FragCoord.xy);
     return fract(52.9829189*fract(dot(p,vec2(0.06711056,0.00583715)))+k*0.61803399+lightData[5].x);
 }
+vec3 bakedShadowDebug=vec3(0);
+// A level whose lightmaps have no flat ambient floor was baked with soft
+// (bounced) light, so its own corners and joins are already darkened in it.
+bool bakedSoftLight() { return lightData[2].x>0.0&&lightData[2].w==0.0; }
 // Fixed shadow probes: four points of the unit disk, 90 degrees apart.
 const int bakedProbes=4;
 const vec2 bakedRing[4]=vec2[4](vec2(0.70710678,0.70710678),vec2(-0.70710678,0.70710678),
@@ -174,7 +178,10 @@ float bakedObjectShadow(vec3 pos,vec3 n,vec3 facet,float above,out vec3 glint,ve
         explained=visible+0.5*max(explained-listed,0.0);
     }
     // Lamps on the lit side of a glossy floor leave a highlight the bake never had.
-    if(pbr.x<0.6&&slot[0]>=0) {
+    // A lamp in the next room, behind a wall, leaves no highlight here: without
+    // this test its glint drew a bright streak along the foot of the wall.
+    vec3 lampAim=slot[0]>=0?lightData[lightHeader+3*slot[0]].xyz-origin:vec3(0);
+    if(pbr.x<0.6&&slot[0]>=0&&bakedTrace(origin,normalize(lampAim),length(lampAim)-lightData[lightHeader+3*slot[0]+2].z,levelMask,false)<0.0) {
         vec4 a=lightData[lightHeader+3*slot[0]],b=lightData[lightHeader+3*slot[0]+1];
         vec3 l=normalize(a.xyz-pos),h=normalize(l+view);
         float alpha=max(pbr.x*pbr.x,0.0025),a2=alpha*alpha;
@@ -220,6 +227,8 @@ float bakedObjectShadow(vec3 pos,vec3 n,vec3 facet,float above,out vec3 glint,ve
         }
     }
     float scale=above/max(explained,above);
+    // rt_debug 22: red = share taken by lamp shadows, green = by the grid direction, blue = strongest lamp blocked.
+    bakedShadowDebug=vec3(removed*scale/above,gridRemoved/above,slot[0]>=0?blocked[0]:0.0);
     return clamp(1.0-(removed*scale+gridRemoved)/above,0.0,1.0);
 }
 // Light arriving on a character or prop, in displayed lightmap units. The

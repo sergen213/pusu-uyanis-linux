@@ -249,7 +249,7 @@ Settings read_settings(const std::filesystem::path& path) {
 
 void validate_lighting(const Settings& s) {
     range(s.rt_quality, 0, 5, "rt_quality");
-    range(s.rt_debug, 0, 21, "rt_debug");
+    range(s.rt_debug, 0, 22, "rt_debug");
     range(s.rt_samples, 1, 16, "rt_samples");
     if(s.rt_max_height)range(s.rt_max_height, 360, 16384, "rt_max_height");
     range(s.rt_radius, 1.0f, 1024.0f, "rt_radius");

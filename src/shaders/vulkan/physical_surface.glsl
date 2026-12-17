@@ -131,7 +131,10 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
         if(lightData[2].w>0.0||object) {
             // An object's ambient is what the grid holds beside its directed light.
             floorPart=pusu_decode(min(lightmap,object?bakedObjectAmbient:vec3(floorLight)));
-            ambient=max(floorPart,incoming*lightData[1].w)*(1.0-0.72*occluded);
+            // Occlusion belongs to the flat stand-in, which assumed an open
+            // hemisphere. Traced bounce already returns what each blocked ray
+            // hit; darkening it again drew dark bands in recesses and joins.
+            ambient=max(floorPart*(1.0-0.72*occluded),incoming*lightData[1].w);
         } else {
             // No flat floor in this level: its lightmaps vary everywhere, so
             // the bake already carries soft light. Occlusion then takes a
@@ -171,5 +174,6 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
     if(debug==17u)lit=vec3(sqrt(localVariance)*10.0);
     if(debug==18u)lit=vec3(historyConfidence==0.0?1:0);
     if(debug==19u)lit=vec3(dot(lit,vec3(0.2126,0.7152,0.0722)));
+    if(debug==22u)lit=bakedShadowDebug;
     return vec4(frame.flags.x!=0u?lit:pusu_encode(lit),c.a);
 }

@@ -273,7 +273,7 @@ int main() {
     }
     struct IntRange { const char* key; int pusu::Settings::*field; int low, high; };
     for (const auto& range : {IntRange{"rt_quality", &pusu::Settings::rt_quality, 0, 5},
-                              IntRange{"rt_debug", &pusu::Settings::rt_debug, 0, 21},
+                              IntRange{"rt_debug", &pusu::Settings::rt_debug, 0, 22},
                               IntRange{"rt_samples", &pusu::Settings::rt_samples, 1, 16}}) {
         auto config = expected;
         for (int endpoint : {range.low, range.high}) {

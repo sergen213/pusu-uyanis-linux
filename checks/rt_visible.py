@@ -94,6 +94,19 @@ DRIVER = r"""
                       << "\nRtv sun " << lights.sun << "\nRtv flat_floor " << lights.flat_floor
                       << "\nRtv floor " << lights.floor << "\nRtv particles " << scene.particles.size()
                       << "\nRtv objects " << scene.objects.size() << '\n';
+            for (unsigned k = 0; k < lights.lamps.size() && k < lights.listed_lamps; ++k) {
+                const auto& l = lights.lamps[k];
+                std::cerr << "Rtv lamp" << k << ' ' << l[0] << ' ' << l[1] << ' ' << l[2] << " radius " << l[3]
+                          << " intensity " << l[4] << " range " << l[5] << " clearance " << l[6] << '\n';
+            }
+            // Skinned characters other than the player, with their offset from the player.
+            for (const auto& object : scene.objects) {
+                if (object.bones.empty()) continue;
+                const pusu::Vec3 at{object.transform[12], object.transform[13], object.transform[14]};
+                const pusu::Vec3 d = at - body;
+                if (d.x * d.x + d.y * d.y > 48.f * 48.f)
+                    std::cerr << "Rtv actor " << d.x << ' ' << d.y << ' ' << d.z << '\n';
+            }
             // PUSU_RTV_MATERIALS: list each level shader containing this text with its passes
             // (blend, depth write, alpha test, source, coordinates, image) and its material label.
             if (const char* want = std::getenv("PUSU_RTV_MATERIALS")) {

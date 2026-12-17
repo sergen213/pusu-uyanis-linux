@@ -35,6 +35,7 @@ inline Surface classify(const Material& m) {
         {"textures/3te_floor_flat/shd_moss_floor_",{.72f,0,1.4f,0}},
         {"textures/3te_floor_tiled/shd_tiled_floor_02_water",{.2f,0,1.333f,0}},
         {"textures/3te_liquid/",water},
+        {"textures/3te_effect/shd_mirror",{.02f,1,1.5f,0}},
         {"textures/3te_ground/shd_wet_ground_",{.24f,0,1.333f,0}},
         {"textures/3te_detail/shd_wet_",{.22f,0,1.333f,0}},
         {"textures/3te_ground/shd_cave_wall_",{.4f,0,1.333f,0}},

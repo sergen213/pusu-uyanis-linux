@@ -981,7 +981,13 @@ bool VulkanRenderer::present(){return state_->present();}
 bool VulkanRenderer::frame_ready() const noexcept{return state_->acquired&&state_->frame_rendered;}
 VulkanRenderer::LevelLighting VulkanRenderer::level_lighting() const noexcept {
     const auto& c=state_->light_counts;
-    return {c[0],c[1],c[2],c[3],state_->level_sun.has_value(),state_->light_floor.flat,state_->light_floor.value};
+    LevelLighting result{c[0],c[1],c[2],c[3],state_->level_sun.has_value(),state_->light_floor.flat,state_->light_floor.value,{}};
+    const auto& rows=state_->gpu_lights;
+    for(std::size_t k=0;k<result.lamps.size()&&k<c[2]&&6+3*k+2<rows.size();++k) {
+        const auto &a=rows[6+3*k],&b=rows[6+3*k+1],&r=rows[6+3*k+2];
+        result.lamps[k]={a[0],a[1],a[2],a[3],b[3],r[0],r[2]};
+    }
+    return result;
 }
 void VulkanRenderer::scene_size(int& width,int& height) const noexcept {
     width=int(state_->scene_target.extent.width);

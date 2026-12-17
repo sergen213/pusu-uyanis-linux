@@ -72,6 +72,9 @@ vec3 tracePath(vec3 pos,vec3 normal,vec3 ray,int limit,bool specular,inout uint 
         if(bounce==0)occlusion=1.0-smoothstep(0.0,frame.optics.x,distance);
         uint id,tri;
         if(!pusu_ray_triangle(q,true,id,tri))break;
+        // A bake that already holds soft light holds the level's own occlusion
+        // too; only characters and props, which it never saw, occlude again.
+        if(bounce==0&&bakedSoftLight()&&(instances[id].metadata.w&4u)!=0u)occlusion=0.0;
         PusuSurface hit=pusu_triangle_surface(tri,rayQueryGetIntersectionBarycentricsEXT(q,true));
         if(!pusu_ray_surface_valid(hit))break;
         cone+=distance*(specular?pusuSpecularSpread:0.15);
@@ -176,9 +179,15 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
     if(guide&&!referenceMode()) {
         vec2 p=floor(gl_FragCoord.xy);
         xi=fract(vec2(dot(p,vec2(0.75487767,0.56984029)),dot(p,vec2(1.0,3.0))/9.0)+0.5);
-        // With a valid history every frame contributes new directions.
+        // With a valid history every frame contributes new directions. Each
+        // 3x3 block shifts its strata by its own whole step per frame: the
+        // block still covers all nine, but no screen-wide diagonal pattern
+        // survives accumulation (a common shift kept it as visible stripes).
         if(frame.ao.y!=0u) {
-            xi=fract(xi+float(frame.ao.z&1023u)*vec2(0.61803399,0.38196601));
+            uvec2 block=uvec2(p)/3u;
+            uint h=block.x*0x9e3779b9u^block.y*0x85ebca6bu^frame.ao.z*0xc2b2ae35u;
+            h^=h>>16;h*=0x7feb352du;h^=h>>15;h*=0x846ca68bu;h^=h>>16;
+            xi=fract(xi+vec2(float(h&1023u)/1024.0,float((h>>10)%9u)/9.0));
             seed+=frame.ao.z*1299709u;
         }
     }
@@ -190,7 +199,10 @@ float pusu_ray_ambient_visibility(vec3 position,vec3 face,out vec3 indirect) {
         float occ;
         // One path into a lamp face must not outweigh every other frame.
         if(gi)indirect+=min(tracePath(position,n,ray,depth,false,seed,occ),vec3(referenceMode()?1e6:1.0));
-        else occ=1.0-pusu_ray_visibility(position,n,ray,frame.optics.x);
+        else if(bakedSoftLight()) {
+            float t=bakedTrace(position+n*pusu_ray_epsilon(position),ray,frame.optics.x,objectMask,true);
+            occ=t>=0.0?1.0-smoothstep(0.0,frame.optics.x,t):0.0;
+        } else occ=1.0-pusu_ray_visibility(position,n,ray,frame.optics.x);
         blocked+=occ;
     }
     indirect/=float(count);

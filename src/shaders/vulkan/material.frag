@@ -96,16 +96,18 @@ void main() {
     }
 #endif
     if(((p.modes.z&8u)!=0u||(frame.transport.x!=0u&&p.binding.z!=0u))&&frame.flags.z!=0u) {
-        raw.rgb=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
-        // Physical path: authored glass reflects the same amount at every
-        // angle. Weight it by Schlick's Fresnel term relative to a 60 degree
-        // view, so panes seen head-on are clearer and grazing ones mirror-like.
-        if(frame.transport.x!=0u) {
-            vec3 normal=pusu_ray_unit(cross(dx,dy)),toward=pusu_ray_unit(frame.camera_time.xyz-s.position);
-            float c=abs(dot(normal,toward)),f0=pow((p.pbr.z-1.0)/(p.pbr.z+1.0),2.0);
-            float fresnel=f0+(1.0-f0)*pow(1.0-c,5.0);
-            if(dot(normal,normal)>0.0&&p.pbr.z>1.0)raw.rgb*=clamp(fresnel/(f0+(1.0-f0)*0.03125),0.5,2.5);
-        }
+        // The authored cube image is the window's look at every angle; a pane
+        // is a mirror only in its Fresnel share. Taking the traced image at full
+        // strength turned the dark recess around each pane (and the curtain
+        // alpha pattern) into black stripes. Blend them in linear light.
+        vec3 traced=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
+        vec3 normal=pusu_ray_unit(cross(dx,dy)),toward=pusu_ray_unit(frame.camera_time.xyz-s.position);
+        float ior=p.pbr.z>1.0?p.pbr.z:1.5,f0=mix(pow((ior-1.0)/(ior+1.0),2.0),1.0,p.pbr.y);
+        float fresnel=dot(normal,normal)>0.0?f0+(1.0-f0)*pow(1.0-abs(dot(normal,toward)),5.0):1.0;
+        // Metal and mirrors reflect fully. Water (IOR below 1.4) keeps its full
+        // traced reflection: its look belongs to the water renderer.
+        if(ior<1.4)fresnel=1.0;
+        raw.rgb=pusu_encode(mix(pusu_decode(raw.rgb),pusu_decode(traced),fresnel));
     }
 #endif
     vec4 c=pusu_modulate_pass(draw.instance,draw.pass,s,raw);

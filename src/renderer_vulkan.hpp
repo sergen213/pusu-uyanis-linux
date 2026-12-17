@@ -43,6 +43,8 @@ public:
         unsigned level_lamps{},object_lamps{},listed_lamps{},effect_lights{};
         bool sun{},flat_floor{};
         float floor{};
+        // The first listed lamps of the last frame: position, radius, intensity, range, clearance.
+        std::array<std::array<float,7>,8> lamps{};
     };
     LevelLighting level_lighting() const noexcept;
     struct FrameCounts {
