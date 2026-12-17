@@ -283,6 +283,17 @@ if(BUILD_TESTING)
                 -Wl,--wrap=Mix_PlayChannel -Wl,--wrap=Mix_PlayChannelTimed)
         endif()
     endif()
+    # Imported-data cutscene camera replay. Set PUSU_ASSET_ROOT in the test
+    # environment to run it; without data CTest reports it as skipped.
+    add_executable(check_cutscene_camera checks/cutscene_camera.cpp)
+    target_link_libraries(check_cutscene_camera PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_cutscene_camera PRIVATE -fno-access-control)
+    endif()
+    add_test(NAME cutscene_camera COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_cutscene_camera>")
+    set_tests_properties(cutscene_camera PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)
