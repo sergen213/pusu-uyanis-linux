@@ -21,6 +21,7 @@
 !/docs/GPU_PERFORMANCE.md
 !/docs/LIGHTING_VALIDATION.md
 !/docs/RENDERING_KNOWN_ISSUES.md
+!/docs/CUTSCENE_PARITY.md
 !/LICENSE
 !/CMakeLists.txt
 !/tools/
@@ -47,6 +48,7 @@
 
 !/checks/
 !/checks/*.cpp
+!/checks/cutscene_camera.py
 !/checks/game_cli.py
 !/checks/importer_cleanup.py
 !/checks/menu_viewport.py
