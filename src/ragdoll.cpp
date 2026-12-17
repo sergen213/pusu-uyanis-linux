@@ -544,9 +544,13 @@ struct RagdollWorld::State {
                         return ValidateResult::RejectAllContactsForThisBodyPair;
             return ValidateResult::AcceptAllContactsForThisBodyPair;
         }
+        void OnContactAdded(const Body&, const Body&, const ContactManifold& manifold, ContactSettings&) override {
+            if (state->log > 1) state->deepest_contact = std::max(state->deepest_contact, manifold.mPenetrationDepth);
+        }
     } contacts;
     RagdollStats stats;
-    bool log{};
+    int log{};
+    float deepest_contact{}; // PUSU_RAGDOLL_LOG=2: deepest new contact in the last step, metres.
 
     State() {
         physics.Init(16384, 0, 16384, 8192, layers.broad, broad_filter, layers.pairs);
@@ -569,7 +573,7 @@ struct RagdollWorld::State {
         open_simulation.state = open_queries.state = this;
         physics.SetSimShapeFilter(&open_simulation);
         const char* value = std::getenv("PUSU_RAGDOLL_LOG");
-        log = value && *value && *value != '0';
+        log = value && *value ? std::atoi(value) : 0;
     }
 
     BodyInterface& bodies() { return physics.GetBodyInterfaceNoLock(); }
@@ -644,6 +648,7 @@ struct RagdollWorld::State {
     void step(unsigned count) {
         const auto begin = std::chrono::steady_clock::now();
         for (unsigned index = 0; index != count; ++index) {
+            deepest_contact = 0;
             physics.Update(step_seconds, 1, &temporary, &jobs);
             ++stats.steps;
             auto& interface = bodies();
@@ -668,6 +673,18 @@ struct RagdollWorld::State {
                 corpse.awake = true;
                 ++corpse.awake_steps;
                 if (corpse.ease_steps) --corpse.ease_steps;
+                if (log > 1 && corpse.awake_steps <= 60) {
+                    unsigned fastest_part = 0;
+                    float fastest = 0;
+                    for (std::size_t part = 0; part != corpse.bodies.size(); ++part) {
+                        const float speed = interface.GetLinearVelocity(corpse.bodies[part]).Length();
+                        if (speed > fastest) { fastest = speed; fastest_part = static_cast<unsigned>(part); }
+                    }
+                    const V3 pelvis = interface.GetLinearVelocity(corpse.bodies[0]) / unit;
+                    std::fprintf(stderr, "ragdoll: %u step %u pelvis velocity %.0f %.0f %.0f fastest part %u %.0f u/s deepest new contact %.1f\n",
+                                 corpse.owner, corpse.awake_steps, pelvis.GetX(), pelvis.GetY(), pelvis.GetZ(), fastest_part,
+                                 fastest / unit, deepest_contact / unit);
+                }
                 if (corpse.awake_steps > settle_steps) {
                     // Still twitching after a few seconds but going nowhere: calm it
                     // down so it can fall asleep. A body that is falling or sliding is left alone.
@@ -832,7 +849,14 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
                 const Shape* hull = s.level_shape->GetLeafShape(hit.mSubShapeID2, remainder);
                 if (hull && !s.is_open(hull)) {
                     s.open.push_back(hull);
-                    if (s.log) std::fprintf(stderr, "ragdoll: a level brush around actor %u is open space\n", request.owner);
+                    if (s.log) {
+                        AABox box = hull->GetLocalBounds();
+                        box.Translate(hull->GetCenterOfMass());
+                        std::fprintf(stderr, "ragdoll: a level brush around actor %u is open space (point %+.0f above the hull centre, "
+                                     "brush %.0f,%.0f,%.0f .. %.0f,%.0f,%.0f)\n", request.owner, height,
+                                     box.mMin.GetX() / unit, box.mMin.GetY() / unit, box.mMin.GetZ() / unit,
+                                     box.mMax.GetX() / unit, box.mMax.GetY() / unit, box.mMax.GetZ() / unit);
+                    }
                 }
             }
         }
@@ -954,6 +978,9 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
             linear += angular.Cross(rotation * part.shape->GetCenterOfMass());
             if (linear.Length() > 8) linear = linear.Normalized() * 8;
             if (!linear.IsNaN() && !angular.IsNaN()) interface.SetLinearAndAngularVelocity(body, linear, angular);
+            if (s.log > 1)
+                std::fprintf(stderr, "ragdoll: %u part %zu start velocity %.0f %.0f %.0f u/s spin %.1f rad/s\n", request.owner, p,
+                             linear.GetX() / unit, linear.GetY() / unit, linear.GetZ() / unit, angular.Length());
         }
     }
     for (std::size_t p = 0; p != parts; ++p) {

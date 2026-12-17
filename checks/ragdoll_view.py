@@ -300,7 +300,11 @@ struct RagdollViewProbe {
                       << ',' << site.y << ',' << site.z << " camera " << camera.x << ',' << camera.y << ',' << camera.z << '\n';
             phase = placed; phase_tick = g.game_tick_;
         } else if (phase == placed && since >= 400) {
+            // RV_REGION / RV_SEED pick the dying clip (hit region 9 is the frontal bank).
+            if (const char* n = std::getenv("RV_REGION")) g.actors_.find(bot)->hit_region = std::atoi(n);
+            if (const char* n = std::getenv("RV_SEED")) g.actors_.random_state_ = std::uint32_t(std::atoll(n));
             g.actors_.hurt(bot, 100000, g.player_);
+            std::cerr << "RV clip " << g.actors_.find(bot)->animation << '\n';
             for (const auto other : others) g.actors_.hurt(other, 100000, g.player_);
             std::cerr << "RV killed " << bot << " and " << others.size() << " more at tick " << g.game_tick_ << '\n';
             phase = dying; phase_tick = g.game_tick_;
@@ -570,7 +574,8 @@ def build(build_dir, scratch):
     compile_args, = [row for row in rows if "-c" in row and str(main) in row]
     obj = compile_args[compile_args.index("-o") + 1]
     probe_obj = scratch / "probe.o"
-    subprocess.run(compile_args[:compile_args.index("-MD")] + ["-c", driver, "-o", probe_obj], cwd=build_dir, check=True)
+    subprocess.run(compile_args[:compile_args.index("-MD")] + ["-fno-access-control", "-c", driver, "-o", probe_obj],
+                   cwd=build_dir, check=True)
     link, = [row for row in rows if obj in row and "bin/pusu-game" in row]
     if link[:2] != [":", "&&"] or link[-2:] != ["&&", ":"]:
         raise RuntimeError("Unsupported Ninja link command")
@@ -653,6 +658,8 @@ if __name__ == "__main__":
     parser.add_argument("--profile", help="scan: x0,y0,x1,y1,z ground heights along a line")
     parser.add_argument("--yaw", help="turn the enemy by this many degrees before it dies (script rotation)")
     parser.add_argument("--every", type=int, default=2, help="capture every Nth 1/30 s frame")
+    parser.add_argument("--region", type=int, help="hit region before the kill (9: the frontal dying clips)")
+    parser.add_argument("--seed", type=int, help="random state before the kill (picks the dying clip)")
     parser.add_argument("--size", default="1280x720")
     parser.add_argument("--build-only", action="store_true", help="compile the probe into OUTPUT/probe and stop")
     parser.add_argument("--binary", type=Path, help="reuse a probe compiled with --build-only")
@@ -667,6 +674,8 @@ if __name__ == "__main__":
     if args.shooter or args.shot: extra["RV_SHOT"] = "1"
     if args.barrel: extra["RV_BARREL"] = str(args.barrel)
     if args.extra: extra["RV_EXTRA"] = args.extra
+    if args.region is not None: extra["RV_REGION"] = str(args.region)
+    if args.seed is not None: extra["RV_SEED"] = str(args.seed)
     if args.timing: extra.update(RV_TIMING="1", RV_REALTIME="1")
     extra["RV_REST_MS"] = str(args.rest_ms)
     if args.binary:

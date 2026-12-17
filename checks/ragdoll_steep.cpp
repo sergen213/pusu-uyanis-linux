@@ -1,0 +1,265 @@
+// Headless ragdoll probe on imported data: stages enemy deaths on steep ground and
+// measures how the drawn pelvis moves around the hand-off from the dying clip.
+//
+//   check_ragdoll_steep ROOT CHAPTER --scan
+//       lists slopes, ledges and stairs near the player and the enemies
+//   check_ragdoll_steep ROOT CHAPTER x,y,z[,yaw[,region[,seed]]] ...
+//       kills the nearest enemy at each site (one site per run, from the same snapshot)
+//       and prints the pelvis every 50 ms from 0.3 s before the hand-off to 1 s after,
+//       then peak speed, rise and travel in the first 0.5 s after the hand-off.
+//
+// Runs on a fixed 1/60 s clock with dummy video and audio; no GPU, no window.
+#include <span>
+#include "interface.hpp"
+#include "resources.hpp"
+#include "media.hpp"
+#include "game.hpp"
+#include "ragdoll.hpp"
+#include "scene_math.hpp"
+
+#include <SDL.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace pusu {
+struct RagdollViewProbe {
+    using State = Game::Entity::Ragdoll::State;
+    static float ground(Game& g, Vec3 p, float up, float down, Vec3* normal = nullptr) {
+        const auto t = g.collision_->trace({p.x, p.y, p.z + up}, {p.x, p.y, p.z - down}, Bounds{}, 0x200);
+        if (!t.hit || t.fraction <= 0) return NAN;
+        if (normal) *normal = t.normal;
+        return t.end.z;
+    }
+    static void advance(Game& g) {
+        g.media_.update(1.f / 60);
+        g.update(1.f / 60, {});
+    }
+    static int pelvis_bone(const Mesh& mesh) {
+        for (std::size_t i = 0; i != mesh.bones.size(); ++i)
+            if (mesh.bones[i].name == "Bip01 Pelvis") return int(i);
+        return -1;
+    }
+    // Drawn pelvis: the ragdoll's, or the animated body.
+    static bool pelvis(Game& g, std::uint32_t bot, Vec3& out) {
+        const auto& e = g.entities_[bot - 1];
+        for (std::size_t p = 0; p != e.model.parts.size(); ++p) {
+            const auto& part = e.model.parts[p];
+            if (!part.mesh || part.pose.size() != part.mesh->bones.size() || part.pose.empty()) continue;
+            const int bone = pelvis_bone(*part.mesh);
+            if (bone < 0) continue;
+            if (e.ragdoll.state == State::active && e.ragdoll.part == p)
+                out = transform_point(multiply(e.ragdoll.world, e.ragdoll.pose[std::size_t(bone)]), {});
+            else out = transform_point(multiply(g.actors_.frame(bot, 1), part.pose[std::size_t(bone)]), {});
+            return true;
+        }
+        return false;
+    }
+
+    static void scan(Game& g) {
+        std::vector<Vec3> centres{g.actors_.player()->position};
+        for (const auto& e : g.entities_) {
+            if (!e.alive || e.kind != 1 || e.handle == g.player_) continue;
+            if (const auto* a = g.actors_.find(e.handle); a && a->alive) {
+                std::cout << "bot " << e.handle << ' ' << e.name << " at " << a->position.x << ',' << a->position.y << ','
+                          << a->position.z << '\n';
+                if (centres.size() < 10) centres.push_back(a->position);
+            }
+        }
+        struct Spot { Vec3 p; float slope, drop; };
+        std::vector<Spot> spots;
+        for (const auto& c : centres) {
+            for (int gy = -40; gy <= 40; ++gy) for (int gx = -40; gx <= 40; ++gx) {
+                const Vec3 q{c.x + gx * 24.f, c.y + gy * 24.f, c.z + 60};
+                Vec3 n{};
+                const float h = ground(g, q, 0, 400, &n);
+                if (std::isnan(h) || n.z <= 0 || std::fabs(h - (c.z - 40)) > 160) continue;
+                // A standing hull must fit here.
+                const Bounds hull{{-14, -14, -40}, {14, 14, 40}};
+                if (g.collision_->trace({q.x, q.y, h + 50}, {q.x, q.y, h + 50.5f}, hull, 0x200).hit) continue;
+                float drop = 0;
+                for (int k = 0; k != 8; ++k) {
+                    const float a = float(k) * .785398f;
+                    const Vec3 s{q.x + std::cos(a) * 48, q.y + std::sin(a) * 48, h + 40};
+                    if (g.collision_->trace({q.x, q.y, h + 40}, s, Bounds{}, 0x200).hit) continue;
+                    const float below = ground(g, s, 0, 400);
+                    if (!std::isnan(below) && h - below < 260) drop = std::max(drop, h - below);
+                }
+                const float slope = std::acos(std::clamp(n.z, -1.f, 1.f)) * 57.2958f;
+                if (slope >= 25 || drop >= 40) spots.push_back({{q.x, q.y, h}, slope, drop});
+            }
+        }
+        std::sort(spots.begin(), spots.end(), [](const Spot& a, const Spot& b) {
+            return std::max(a.slope, a.drop * .5f) > std::max(b.slope, b.drop * .5f);
+        });
+        std::vector<Vec3> taken;
+        for (const auto& s : spots) {
+            bool near = false;
+            for (const auto& t : taken) near |= length(t - s.p) < 120;
+            if (near || taken.size() >= 40) continue;
+            taken.push_back(s.p);
+            std::cout << "spot " << s.p.x << ',' << s.p.y << ',' << s.p.z << " slope " << s.slope << " drop48 " << s.drop << '\n';
+        }
+    }
+
+    struct Site { Vec3 at; float yaw{}; int region{-1}; std::uint32_t seed{}; bool has_yaw{}, has_seed{}; std::uint32_t bot{}; };
+
+    static void kill(Game& g, const Site& site) {
+        float best = 1e30f;
+        std::uint32_t bot = site.bot;
+        for (const auto& e : g.entities_) {
+            if (!e.alive || e.kind != 1 || e.handle == g.player_) continue;
+            auto* a = g.actors_.find(e.handle);
+            if (!a) continue;
+            a->ai.enabled = false;
+            if (!site.bot && a->alive && a->combat_state == 0 && length(a->position - site.at) < best) { best = length(a->position - site.at); bot = e.handle; }
+        }
+        if (!bot) throw std::runtime_error("No living enemy to stage");
+        auto* a = g.actors_.find(bot);
+        if (!site.bot) {
+            Vec3 at = site.at;
+            const float floor = ground(g, at, 60, 300);
+            if (std::isnan(floor)) throw std::runtime_error("No ground at site");
+            at.z = floor;
+            const float offset = a->position.z - ground(g, a->position, 0, 400);
+            g.actors_.set_position(bot, at + Vec3{0, 0, offset});
+        }
+        if (site.has_yaw) g.host_rotate(bot, 0, site.yaw, true);
+        const float health = g.actors_.player()->health;
+        (void)best;
+        for (int i = 0; i != 24; ++i) { g.actors_.player()->health = health; advance(g); }
+        a = g.actors_.find(bot);
+        if (site.region >= 0) a->hit_region = site.region;
+        if (site.has_seed) g.actors_.random_state_ = site.seed;
+        g.actors_.hurt(bot, 100000, g.player_);
+        const Vec3 at = a->position;
+        Vec3 normal{};
+        const float under = ground(g, at, 0, 400, &normal);
+        std::printf("site %.0f,%.0f,%.0f yaw %.0f bot %u %s clip %s region %d seed %u ground %.0f below, slope %.0f, centre %s\n",
+                    at.x, at.y, at.z, site.yaw, bot, g.entities_[bot - 1].name.c_str(), a->animation.c_str(), site.region, site.seed,
+                    at.z - under, std::acos(std::clamp(normal.z, -1.f, 1.f)) * 57.2958f,
+                    (g.collision_->point_contents(at) & 1) ? "INSIDE SOLID" : "free");
+        std::fflush(stdout);
+        // Pelvis every step until 2 s after the hand-off.
+        std::vector<Vec3> trail;
+        std::vector<std::uint32_t> ticks;
+        int handoff = -1;
+        for (int i = 0; i != 25 * 60; ++i) {
+            g.actors_.player()->health = health;
+            advance(g);
+            Vec3 p{};
+            if (!pelvis(g, bot, p)) throw std::runtime_error("No skinned part");
+            trail.push_back(p);
+            ticks.push_back(g.game_tick_);
+            if (handoff < 0 && g.entities_[bot - 1].ragdoll.state == State::active) handoff = int(trail.size()) - 1;
+            if (handoff < 0 && g.entities_[bot - 1].ragdoll.state == State::declined) { std::printf("  ragdoll declined\n"); return; }
+            if (handoff >= 0 && int(trail.size()) - handoff > 4 * 60 && g.ragdolls_->stats().awake == 0) break;
+        }
+        if (handoff < 0) { std::printf("  no hand-off\n"); return; }
+        const Vec3 start = trail[std::size_t(handoff)];
+        const float below = ground(g, start, 10, 600);
+        for (int i = std::max(0, handoff - 18); i < std::min<int>(int(trail.size()), handoff + 60); i += 3) {
+            const Vec3 p = trail[std::size_t(i)];
+            const Vec3 v = i > 0 ? (p - trail[std::size_t(i - 1)]) * 60.f : Vec3{};
+            std::printf("  %+5d ms pelvis %8.1f %8.1f %8.1f  d %6.1f %6.1f %6.1f  speed %6.0f\n", (i - handoff) * 1000 / 60,
+                        p.x, p.y, p.z, p.x - start.x, p.y - start.y, p.z - start.z, length(v));
+        }
+        float peak = 0, rise = 0, peak_before = 0;
+        for (int i = std::max(1, handoff - 6); i <= handoff; ++i)
+            peak_before = std::max(peak_before, length(trail[std::size_t(i)] - trail[std::size_t(i - 1)]) * 60.f);
+        int peak_at = 0;
+        for (int i = handoff + 1; i <= std::min<int>(int(trail.size()) - 1, handoff + 30); ++i) {
+            const float s = length(trail[std::size_t(i)] - trail[std::size_t(i - 1)]) * 60.f;
+            if (s > peak) { peak = s; peak_at = i - handoff; }
+            rise = std::max(rise, trail[std::size_t(i)].z - start.z);
+        }
+        // Did the body pass through the level? The pelvis inside a solid brush, or a straight
+        // line from the hand-off to the rest place that crosses one.
+        const bool inside = (g.collision_->point_contents(trail.back()) & 1) != 0;
+        const bool crossed = g.collision_->trace(start, trail.back(), Bounds{}, 0x200).hit;
+        const float rest_floor = ground(g, trail.back(), 4, 600);
+        std::printf("  rest pelvis %.0f,%.0f,%.0f: %s, %s, %.0f above the ground below it\n", trail.back().x, trail.back().y,
+                    trail.back().z, inside ? "INSIDE SOLID" : "in open space", crossed ? "PATH CROSSES A BRUSH" : "clear path",
+                    trail.back().z - rest_floor);
+        const Vec3 half = trail[std::size_t(std::min<int>(int(trail.size()) - 1, handoff + 30))] - start;
+        const Vec3 rest = trail.back() - start;
+        std::printf("  result: pelvis %.0f above ground at hand-off; clip end speed %.0f; first 0.5 s: peak %.0f u/s at +%d ms, "
+                    "rise %.1f, moved %.1f (horizontal %.1f, vertical %.1f); rest %.0f s after: moved %.1f (h %.1f, v %.1f)\n",
+                    start.z - below, peak_before, peak, peak_at * 1000 / 60, rise, length(half),
+                    std::hypot(half.x, half.y), half.z, double(trail.size() - std::size_t(handoff)) / 60, length(rest),
+                    std::hypot(rest.x, rest.y), rest.z);
+    }
+};
+}
+
+int main(int argc, char** argv) {
+    if (argc < 4) { std::cerr << "usage: check_ragdoll_steep ROOT CHAPTER (--scan | x,y,z[,yaw[,region[,seed]]]...)\n"; return 2; }
+    const auto temporary = std::filesystem::temp_directory_path() /
+        ("pusu-ragdoll-steep-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(temporary);
+    struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); } } cleanup{temporary};
+    SDL_setenv("XDG_DATA_HOME", temporary.c_str(), 1); SDL_setenv("XDG_CONFIG_HOME", temporary.c_str(), 1);
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 1); SDL_setenv("SDL_AUDIODRIVER", "dummy", 1);
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { std::cerr << SDL_GetError() << '\n'; return 1; }
+    struct Quit { ~Quit() { SDL_Quit(); } } quit;
+    pusu::AssetStore assets(argv[1]);
+    pusu::MaterialLibrary materials(assets);
+    pusu::Settings settings;
+    settings.ragdolls = true;
+    pusu::Interface ui(assets, settings, materials);
+    pusu::Media media(assets, settings);
+    ui.set_media(media);
+    pusu::Game game(assets, materials, settings, ui, media);
+    using Probe = pusu::RagdollViewProbe;
+    game.boot();
+    game.start_chapter(argv[2]);
+    game.update(0, {});
+    for (int i = 0; i < 180 * 60 && !game.controlled_player(); ++i) Probe::advance(game);
+    if (!game.controlled_player()) { std::cerr << "player never controllable\n"; return 1; }
+    for (int i = 0; i != 60; ++i) Probe::advance(game);
+    std::cout << "level " << game.level_name() << '\n';
+    if (std::string_view(argv[3]) == "--scan") { Probe::scan(game); return 0; }
+    const auto snapshot = temporary / "start.psv";
+    game.save(snapshot);
+    if (std::string_view(argv[3]) == "--all") {
+        // Every living enemy dies where it stands, each from the same snapshot.
+        std::vector<std::uint32_t> bots;
+        for (const auto& e : game.entities_) {
+            const auto* a = e.alive && e.kind == 1 && e.handle != game.player_ ? game.actors_.find(e.handle) : nullptr;
+            if (a && a->alive && a->combat_state == 0) bots.push_back(e.handle);
+        }
+        const std::uint32_t seed = argc > 4 ? std::uint32_t(std::atoi(argv[4])) : 0;
+        for (const auto bot : bots) {
+            game.load(snapshot);
+            game.update(0, {});
+            Probe::Site site;
+            site.bot = bot;
+            site.has_seed = seed != 0;
+            site.seed = seed + bot;
+            Probe::kill(game, site);
+        }
+        return 0;
+    }
+    for (int i = 3; i < argc; ++i) {
+        Probe::Site site;
+        float values[6]{};
+        const int count = std::sscanf(argv[i], "%f,%f,%f,%f,%f,%f", &values[0], &values[1], &values[2], &values[3], &values[4], &values[5]);
+        if (count < 3) { std::cerr << "bad site " << argv[i] << '\n'; return 2; }
+        site.at = {values[0], values[1], values[2]};
+        site.has_yaw = count >= 4; site.yaw = values[3];
+        if (count >= 5) site.region = int(values[4]);
+        site.has_seed = count >= 6; site.seed = std::uint32_t(values[5]);
+        game.load(snapshot);
+        game.update(0, {});
+        Probe::kill(game, site);
+    }
+    return 0;
+}
