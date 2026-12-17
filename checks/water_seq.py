@@ -26,10 +26,12 @@ STATE = r"""
 #include <sstream>
 #include <string_view>
 static int water_seq_frames = -1;
-static int water_seq_walk = 0;
+static int water_seq_walk = 0, water_seq_turns = 0;
+static float water_seq_turn = 0;
 """
 INPUT = r"""
-            else if (water_seq_frames >= 0 && water_seq_frames < water_seq_walk) {
+            else if (water_seq_frames >= 0 && water_seq_frames < water_seq_turns) input.mouse_x += water_seq_turn;
+            else if (water_seq_frames >= 0 && water_seq_frames < water_seq_turns + water_seq_walk) {
                 const auto key = interface.binding("forward");
                 if (key == SDL_SCANCODE_UNKNOWN) throw std::runtime_error("Unbound forward");
                 replay.at(key) = 1;
@@ -38,11 +40,11 @@ INPUT = r"""
 PROBE = r"""
         {
             // PUSU_WATER_SEQ: mode (0 still, 1 walk), eye xyz, target xyz, splash xyz, tick, frames, every, splash
-            // frames; walk: place xyz yaw (degrees; 1e30 keeps the player's own).
+            // frames; walk: place xyz (1e30 keeps the player where he is), turn updates, mouse units per turn update.
             static const auto seq = [] {
-                std::array<float, 18> v{};
+                std::array<float, 19> v{};
                 std::istringstream in(std::getenv("PUSU_WATER_SEQ") ? std::getenv("PUSU_WATER_SEQ") : "");
-                for (auto& value : v) if (!(in >> value)) throw std::runtime_error("PUSU_WATER_SEQ needs 18 numbers");
+                for (auto& value : v) if (!(in >> value)) throw std::runtime_error("PUSU_WATER_SEQ needs 19 numbers");
                 return v;
             }();
             const int frames = int(seq[11]), every = int(seq[12]), splash_frames = int(seq[13]);
@@ -92,9 +94,12 @@ PROBE = r"""
                     placed->position = {seq[14], seq[15], seq[16]};
                     placed->previous_position = placed->position;
                 }
-                if (seq[17] < 1.0e29f) placed->angles.z = seq[17];
+                static SelfTest seq_test;
+                test = &seq_test;
                 water_seq_frames = 0;
                 water_seq_walk = frames;
+                water_seq_turns = int(seq[17]);
+                water_seq_turn = seq[18];
                 std::cerr << "Water device " << renderer.hardware().renderer << '\n';
             } else if (water_seq_frames >= 0) {
                 const int f = water_seq_frames++;
@@ -106,11 +111,11 @@ PROBE = r"""
                 else std::cerr << "Water walk " << f << " no control\n";
                 renderer.render(scene, interface.draw_data());
                 if (!renderer.vulkan()->frame_ready()) throw std::runtime_error("Water walk frame unavailable");
-                if (f % every == 0) screenshot(window, renderer.vulkan());
+                if (f >= water_seq_turns && (f - water_seq_turns) % every == 0) screenshot(window, renderer.vulkan());
                 if (!renderer.present()) throw std::runtime_error("Water walk present failed");
                 interface.console_presented(scene.tick_milliseconds);
                 renderer.after_present(scene, interface.draw_data());
-                if (f >= frames) break;
+                if (f >= water_seq_turns + frames) break;
                 continue;
             }
         }
@@ -188,7 +193,9 @@ if __name__ == "__main__":
     parser.add_argument("--view", choices=sorted(VIEWS), default="canal")
     parser.add_argument("--chapter", default="surlar_3", help="walk: chapter to start")
     parser.add_argument("--tick", type=int, default=4000, help="walk: first chapter tick (ms) of the script")
-    parser.add_argument("--place", type=float, nargs="+", default=[], help="walk: x y z [yaw degrees]")
+    parser.add_argument("--place", type=float, nargs=3, default=[], help="walk: x y z")
+    parser.add_argument("--turns", type=int, default=0, help="walk: updates spent turning before the walk")
+    parser.add_argument("--turn", type=float, default=0.0, help="walk: mouse units per turning update")
     parser.add_argument("--frames", type=int, default=150, help="updates at 30 Hz (still: undisturbed; walk: holding forward)")
     parser.add_argument("--every", type=int, default=15, help="keep a frame every N updates")
     parser.add_argument("--splash", type=int, default=0, help="still: updates after one disturbance")
@@ -211,7 +218,7 @@ if __name__ == "__main__":
         print(binary)
         raise SystemExit(0)
     nan = 1.0e30  # "keep": the probe reads plain numbers
-    place = (args.place + [nan] * 4)[:4] if args.place else [nan] * 4
+    place = (args.place or [nan] * 3) + [args.turns, args.turn]
     if args.mode == "still":
         chapter, eye, target, splash, tick = VIEWS[args.view]
         values = [0, *eye, *target, *splash, tick, args.frames, args.every, args.splash, *place]
