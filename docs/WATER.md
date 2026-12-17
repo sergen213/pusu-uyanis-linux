@@ -94,7 +94,9 @@ another program uses the GPU; harbour, open sea and cell were run three times (m
 | harbour | haydarpasa_limani | 1.67 | 0.64 (0.64–0.66) |
 | open sea | haydarpasa_limani | 0.63 | 0.53 (0.52–0.55) |
 
-A view without water costs nothing: no pass split, no copy, no field step.
+A view without water costs nothing: no pass split, no copy, no field step. Still water no longer redraws the
+moving bed-light pattern: measured again after that change, the cell added 0.56 ms (was 0.60), the cellar 0.34
+(0.36), the cave lake 0.43 (0.45); the canal (0.32) and harbour (0.62) were unchanged.
 
 ## How it is checked
 
@@ -103,7 +105,9 @@ A view without water costs nothing: no pass split, no copy, no field step.
   pool on another floor (the field stays on the canal and never starts over).
 - [`checks/water_seq.py`](../checks/water_seq.py): frame sequences. `still --view V` measures how much the water
   changes between frames with nobody disturbing it, then after one splash; `walk --place X Y Z` walks the player
-  through the water with the game's own camera (`--debug 8` logs the wave field each frame).
+  through the water (`--slow` walks instead of running, `--follow` watches from a camera that moves with the player,
+  `--debug 8` logs the wave field each frame, `--debug 6 --hdr 0` shows the rings in colour). It also takes a build
+  of another checkout, for before/after comparisons.
 - [`checks/water_view.py`](../checks/water_view.py): fixed cameras over every water spot. Each view captures the
   original passes, the enhanced surface and two frames of a ring, under Vulkan synchronization validation. Options:
   `--rays`, `--preset`, `--msaa`, `--scale`, `--fsr`, `--framegen`, `--hdr 0`, `--fog` (forced linear fog),
@@ -113,7 +117,16 @@ A view without water costs nothing: no pass split, no copy, no field step.
   water. `--strip N` captures the walk, `--camera` watches from a fixed point.
 - `checks/launcher_presets.py` covers the toggle and the presets (Original turns it off, the others on).
 
-Both scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. The last pass of all of them was clean:
+Undisturbed still water, mean change over the water between frames half a second apart (0–255, 1280 × 720), before
+and after it was made still: cell 0.60 → 0.00, cellar 1.92 → 0.00, green pool 0.52 → 0.00, cave lake 0.35 → 0.005,
+cave pool 0.07 → 0.00, well 0.06 → 0.00, puddle 0.03 → 0.00. The canal is unchanged (4.28: its drift). A splash still
+makes rings that change the water by 0.2 to 3.4 over the next two seconds. Walking 12 seconds through the canal, the
+rings round the player never go out; before, the field started over every 1.3 seconds.
+
+These scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. After the
+still-water change every view ran clean under validation with the default settings, as did the cell, canal, cave lake
+and harbour with the Ray-Traced preset (Balanced); the harbour and open sea were pixel-identical to before. The full
+pass before it was clean too:
 validation reported nothing with ray tracing on, every lighting preset, MSAA 4, render scale 75, FSR with frame
 generation, HDR off and fog; `water_quality=0` matched `main` pixel for pixel on Vulkan (cell, cave lake) and
 OpenGL was unchanged.
@@ -125,6 +138,8 @@ the bodies and how many surfaces were deferred each frame.
 ## Limits
 
 - The camera never goes under water, so the view from below is not drawn.
+- Footsteps make no rings of their own: the footstep trace finds no ground under the player, so walking rings come
+  from the body's wake. Landings, bullets and drips do kick the water.
 - `shd_sea_01` is classified but unchecked: karadeniz cannot be started with `--chapter`.
 - A translucent surface that reaches below the water and stands in front of it is still drawn before the water.
 - In dim, very shallow water (the cell) rings read mainly where a lamp or window is mirrored.
