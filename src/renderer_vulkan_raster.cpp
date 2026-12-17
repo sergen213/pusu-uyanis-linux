@@ -866,6 +866,7 @@ void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const 
             if(!i.visible||!i.pass_count)continue;
             const auto& g=geometry[i.geometry];
             if(!g.index_count||(!g.sky&&surface_stamps.at(g.identity.surface)!=frame_stamp))continue;
+            if(!receiver&&water_instance(id))continue; // water hook: enhanced water must not hide its own bed
             auto passes=std::span(gpu_passes).subspan(i.first_pass,i.pass_count);
             if(!receiver&&std::any_of(passes.begin(),passes.end(),[](const auto& p){
                 return (p.modes[2]&32u)&&(p.blend[2]&3u)==3u;

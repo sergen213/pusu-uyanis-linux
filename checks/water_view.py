@@ -50,9 +50,17 @@ PROBE = r"""
             view.camera.view = pusu::inverse_rigid(view.camera.frame0);
             view.particles = {};
             view.water_waders = {};
+            if (std::getenv("PUSU_WATER_FOG")) {
+                // --fog: linear fog over the view (no water level enables fog in these views by itself).
+                view.fog.enabled = true;
+                view.fog.mode = 0x2601;
+                view.fog.color = {0.35f, 0.38f, 0.42f, 1.0f};
+                view.fog.start = 150.0f;
+                view.fog.end = 2500.0f;
+            }
             std::cerr << "Water device " << renderer.hardware().renderer << '\n'
                       << "Water tick " << scene.tick_milliseconds << '\n'
-                      << "Water fog " << (scene.fog.enabled ? 1 : 0) << '\n';
+                      << "Water fog " << (view.fog.enabled ? 1 : 0) << '\n';
             auto draw = [&](int quality, bool keep) {
                 config.water_quality = quality;
                 renderer.apply_settings(config);
@@ -95,9 +103,13 @@ def replay(binary, data, run, chapter, args, view):
     settings = run / "settings.ini"
     lines = ["renderer=vulkan", f"width={args.width}", f"height={args.height}", "vsync=0", f"msaa={args.msaa}",
              f"ray_tracing={int(args.rays)}", f"ray_reflections={int(args.rays)}", "ray_shadows=0",
-             f"hdr_tonemapping={int(args.hdr)}", "bloom=0", "water_quality=1", f"render_scale={args.scale}"]
+             f"hdr_tonemapping={int(args.hdr)}", "bloom=0", "water_quality=1"]
     if args.preset:
+        # The preset's own ray tracing, samples and render scale, as the launcher applies it.
+        lines = [line for line in lines if not line.startswith(("ray_tracing=", "ray_reflections=", "ray_shadows=", "msaa=", "hdr_tonemapping="))]
         lines.append(f"lighting_preset={args.preset}")
+    if not args.preset or args.scale != 100:
+        lines.append(f"render_scale={args.scale}")
     if args.fsr:
         lines += ["fsr_upscale=1", f"fsr_quality={args.fsr}"]
     if args.framegen:
@@ -109,6 +121,8 @@ def replay(binary, data, run, chapter, args, view):
         env.update(VK_LOADER_DEBUG="layer", VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation", VK_LAYER_VALIDATE_SYNC="1")
     if args.debug:
         env["PUSU_WATER_DEBUG"] = str(args.debug)
+    if args.fog:
+        env["PUSU_WATER_FOG"] = "1"
     log = run / "game.log"
     with log.open("w") as stream:
         subprocess.run([binary, "--data", data, "--chapter", chapter, "--settings", settings],
@@ -168,6 +182,7 @@ if __name__ == "__main__":
     parser.add_argument("--scale", type=int, default=100)
     parser.add_argument("--fsr", default="")
     parser.add_argument("--framegen", action="store_true")
+    parser.add_argument("--fog", action="store_true", help="force linear fog over the view")
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=720)
     parser.add_argument("--bench", action="store_true")

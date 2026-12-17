@@ -1,6 +1,7 @@
 #pragma once
 
 #include "resources.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -94,6 +95,11 @@ public:
     std::optional<Frame> frame(double seconds, Vec3 focus, std::span<const Sheet> surfaces,
                                std::span<const WaterDisturbance> events, std::span<const WaterWader> waders);
     void reset() noexcept { *this = {}; }
+    // No water in view: take this frame's events as seen and let the field rest, so nothing kicks late.
+    void skip(std::span<const WaterDisturbance> events) noexcept {
+        for (const auto& event : events) consumed_ = std::max(consumed_, event.serial);
+        active_ = false;
+    }
     bool active() const noexcept { return active_; }
     Vec2 origin() const noexcept { return {corner_[0] * cell_size, corner_[1] * cell_size}; }
     float rest_z() const noexcept { return rest_z_; }

@@ -401,12 +401,14 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
         }
     }
     if(!w.bodies)return;
-    w.step=w.stepper.frame(scene.time_seconds,scene.camera.position,w.surfaces,scene.water_events,scene.water_waders);
     w.highest_surface=-std::numeric_limits<float>::infinity();
     for(const auto& i:prepared_instances)if(i.world&&i.visible&&w.slot(i.material)>=0) {
         w.expected=true;w.highest_surface=std::max(w.highest_surface,geometry[i.geometry].bounds.maximum.z);
     }
-    w.above_ready=w.expected&&scene.camera.position.z>w.highest_surface;
+    // A view without water costs nothing: no split, no copy, no field step.
+    if(!w.expected){w.stepper.skip(scene.water_events);return;}
+    w.step=w.stepper.frame(scene.time_seconds,scene.camera.position,w.surfaces,scene.water_events,scene.water_waders);
+    w.above_ready=scene.camera.position.z>w.highest_surface;
     // Keep depth when the first half of the scene pass ends; the pipelines stay compatible.
     if(w.expected)water_scene_pass=w.scene_store;
 }
@@ -636,6 +638,8 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
             g.last_submission=submission_serial+1;
         }
     }
+    if(w.debug_view>=8&&!w.surfaces_deferred.empty())
+        std::fprintf(stderr,"Water frame surfaces %zu above %zu late %zu\n",w.surfaces_deferred.size(),w.above_deferred.size(),w.late_deferred.size());
     for(const auto id:w.above_deferred)draw_instance(command,id);
     for(const auto id:w.late_deferred)draw_instance(command,id);
     w.surfaces_deferred.clear();w.above_deferred.clear();w.late_deferred.clear();
