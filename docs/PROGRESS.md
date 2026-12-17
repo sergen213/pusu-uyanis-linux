@@ -4,6 +4,8 @@ The original game media stays on the player's machine. These results describe se
 
 ## What changed
 
+- **0.2.0** makes ray-traced lighting visible on the launcher's Ray-Traced preset: character and object shadows, the level's own lamps and sun, muzzle-flash and explosion lights, bounce light and glass reflections. It also removes the black stripes on walls and floors and the bands along window edges. Dead enemies fall as [ragdoll bodies](RAGDOLLS.md), the Sur İçi opening camera no longer starts inside the wall ([cutscene parity](CUTSCENE_PARITY.md)), Vulkan draws [Enhanced water](WATER.md), and the launcher and installer use the game's own look with artwork from your imported data. Use `--setup` to replace an earlier installation.
+
 - **0.1.13** fixes startup on systems without `libmsi-1.0.so.0` and other Ubuntu-specific library versions. The installer carries its own disc readers and installs the launcher and game with their matching media libraries. Use `--setup` to replace an earlier installation.
 
 - **0.1.12** speeds up Vulkan ray tracing without reducing resolution, samples or bounces. At 4K output, Quality rose from 24.5 to 37.1 FPS in the chapter 2 walk without the virtual sun. All 136 comparison images matched 0.1.11 byte for byte. See [GPU times with and without the virtual sun](GPU_PERFORMANCE.md#gpu-time-in-0112).

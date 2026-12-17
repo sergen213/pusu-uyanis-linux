@@ -178,7 +178,7 @@ The public AppImage is rebuilt separately from the older private local images. I
 
 ## Packaging source
 
-For 0.1.13, the shared libraries, notices and corresponding sources travel inside the image. Extract it with `--appimage-extract`. See `squashfs-root/usr/share/licenses/libraries/REPLACING.txt` for rebuilding and replacing individual libraries. Their terms remain separate from the engine license. The AppImage runtime's source and relink kit are under `usr/share/licenses/appimage-runtime`.
+Since 0.1.13, the shared libraries, notices and corresponding sources travel inside the image. Extract it with `--appimage-extract`. See `squashfs-root/usr/share/licenses/libraries/REPLACING.txt` for rebuilding and replacing individual libraries. Their terms remain separate from the engine license. The AppImage runtime's source and relink kit are under `usr/share/licenses/appimage-runtime`. Jolt Physics is linked statically into `pusu-game`; its MIT licence, source record and the pinned `JoltPhysics-5.3.0.tar.gz` are under `usr/share/licenses/JoltPhysics`.
 
 On Ubuntu 24.04, use the same authenticated binary and source package indexes for the build. Supply `UPSTREAM/<source-package>/` with the matching Ubuntu source files, including the `.dsc` and Debian tarball, plus `UPSTREAM/ffmpeg/ffmpeg-6.1.7.tar.xz` and `UPSTREAM/sdl3/SDL3-3.4.18.tar.gz`. Save the [ICU 74.2 license](https://raw.githubusercontent.com/unicode-org/icu/release-74-2/LICENSE) as `UPSTREAM/icu/LICENSE-74.2`; the upstream tarball has a broken link. Stage the three release binaries in `AppDir/usr/bin` and the approved UI manifest in `AppDir/usr/share/pusu`. Leave `AppDir/usr/lib` empty.
 

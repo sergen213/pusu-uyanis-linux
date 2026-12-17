@@ -18,15 +18,15 @@ The AppImage includes restored menu and HUD artwork, not the game. You need your
 
 ## Download
 
-Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Version 0.1.13 includes libmsi, libgcab, SDL2, SDL3, SDL2_image, SDL2_mixer, FFmpeg 6, GLEW and libsquish. You don't need to install these separately.
+Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Version 0.2.0 includes libmsi, libgcab, SDL2, SDL3, SDL2_image, SDL2_mixer, FFmpeg 6, GLEW and libsquish. You don't need to install these separately.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Pusu-Linux-0.1.13-x86_64.AppImage
-./Pusu-Linux-0.1.13-x86_64.AppImage
+chmod +x Pusu-Linux-0.2.0-x86_64.AppImage
+./Pusu-Linux-0.2.0-x86_64.AppImage
 ```
 
-**Already installed?** Run `./Pusu-Linux-0.1.13-x86_64.AppImage --setup` with the original CUE or BIN to install the new libraries. Otherwise the image opens your existing launcher. Use a fresh directory and keep the previous installation until you've tested the new one.
+**Already installed?** Run `./Pusu-Linux-0.2.0-x86_64.AppImage --setup` with the original CUE or BIN to install the new version. Otherwise the image opens your existing launcher. Use a fresh directory and keep the previous installation until you've tested the new one.
 
 If FUSE is unavailable, prefix the command with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
