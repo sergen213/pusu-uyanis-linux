@@ -14,8 +14,9 @@ The chapter 2 street replay tests native physical lighting at a camera stop. It 
 
 ## Object shadows, lamps and bounce: known limits
 
-- Shadow edges use a fixed per-pixel pattern. It is fine-grained at 4K but visible as a stipple at 720p. It does not crawl on a still image; under camera motion the pattern stays with the screen.
-- Bounce light and occlusion are blended over up to 24 frames. After a door opens or a flash ends they settle over a fraction of a second, and a little grain remains on dark walls next to bright ones.
+- Soft shadow edges are found by four fixed probes per light (two for weaker lamps) and refined with a rotated spiral. Edges covering less than about a fifth of a light can be missed, and a fine grain remains in wide penumbras at 720p.
+- Bounce light and occlusion are blended over up to 24 frames. After objects move about 83% of the change in chapter 2 shows on the next frame (direct light and shadows); the bounce share settles over about 20 frames, 0.1 s at 240 Hz (`rt_visible.py --response`). Effect lights (flashes, fire) light surfaces directly but do not bounce.
+- A frozen frame (same simulation time and camera) repeats exactly. While time passes at rest, accumulation keeps adding samples: in chapter 2 consecutive still frames differ by about 0.3 of 255 on average.
 - A lamp is recovered only where the light grid points at a lamp-like object or surface. A baked light with no visible fixture is handled through the grid's single direction, so it gives one soft shadow instead of one per lamp.
 - Up to 40 lamps and six effect lights are listed per frame, nearest the camera first. Each pixel traces its strongest two to four.
 - Levels without a flat ambient floor get no added bounce on walls; their lightmaps already hold soft light.

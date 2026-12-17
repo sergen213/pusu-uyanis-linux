@@ -42,13 +42,14 @@ DRIVER = r"""
             if (!scene.level || !game.controlled_player()) throw std::runtime_error("Lost gameplay during the capture walk");
             ++frame;
             static std::uint32_t settled_ms{};
-            bool frozen = false;
+            bool frozen = false, hide_objects = false;
             auto draw = [&](const auto& cfg, const std::string& name) {
                 renderer.apply_settings(cfg);
                 // A frozen tick repeats the stored lighting exactly. Time passing at a
                 // frozen pose, like a player standing still, lets it accumulate.
                 auto view = scene;
                 if (frozen) view.tick_milliseconds += settled_ms += 33;
+                if (hide_objects) view.objects = {};
                 renderer.render(view, interface.draw_data());
                 if (!vk->frame_ready()) throw std::runtime_error("Missing capture frame");
                 if (!name.empty()) {
@@ -136,6 +137,17 @@ DRIVER = r"""
                 no_rays(c);
                 c.hdr_tonemapping = c.bloom = false;
             });
+            // PUSU_RTV_RESPONSE: every character, prop and door vanishes, then returns, at the frozen
+            // pose: goneNN/backNN show how many frames bounce and shadows take to follow a change.
+            if (std::getenv("PUSU_RTV_RESPONSE")) {
+                for (int k = 0; k < 2 * settle; ++k) draw(settings, k + 1 == 2 * settle ? "before" : "");
+                for (int pass = 0; pass < 2; ++pass) {
+                    hide_objects = pass == 0;
+                    for (int k = 1; k <= 2 * settle; ++k)
+                        draw(settings, (pass ? "back" : "gone") + std::string(k < 10 ? "0" : "") + std::to_string(k));
+                }
+                hide_objects = false;
+            }
             // PUSU_RTV_DEBUG: comma-separated rt_debug views, or 1 for the default set.
             std::string views = std::getenv("PUSU_RTV_DEBUG") ? std::getenv("PUSU_RTV_DEBUG") : "";
             if (views == "1") views = "7,8,9,10,11,14";
@@ -180,6 +192,7 @@ def main():
     parser.add_argument("--validate", action="store_true", help="Run under the Khronos validation layer")
     parser.add_argument("--materials", default="", help="Print level shaders whose name contains this text")
     parser.add_argument("--save-moving", type=int, default=0, help="Save the last N walking frames as moveNN.png")
+    parser.add_argument("--response", action="store_true", help="Remove all objects at the frozen pose, then restore them")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Extra settings lines")
     args = parser.parse_args()
     out = args.out.resolve()
@@ -195,6 +208,8 @@ def main():
     if args.materials:
         env["PUSU_RTV_MATERIALS"] = args.materials
     env["PUSU_RTV_SAVE_MOVING"] = str(args.save_moving)
+    if args.response:
+        env["PUSU_RTV_RESPONSE"] = "1"
     for key in ("VK_LOADER_DEBUG", "VK_INSTANCE_LAYERS", "VK_LAYER_VALIDATE_SYNC", "VK_LOADER_LAYERS_ENABLE", "PUSU_GPU_CSV"):
         env.pop(key, None)
     if args.validate:
