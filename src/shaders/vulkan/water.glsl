@@ -275,6 +275,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     float cdepth=open?depth:depth+kWaterM*(jump?smoothstep(0.02*kWaterM,0.1*kWaterM,depth):smoothstep(0.5*kWaterM,1.5*kWaterM,run));
 
     vec3 direction,light_colour;float directed;
+    if((skip&8)!=0){direction=vec3(0,0,1);light_colour=vec3(1);directed=0.5;}else
     waterBakedLight(body,p.xy,direction,light_colour,directed);
     if(frame.flags.w!=0u&&frame.light_color.w>0.0){direction=frame.light_direction.xyz;directed=1.0;}
 
