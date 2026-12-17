@@ -882,6 +882,17 @@ void ActorRuntime::animation_footstep(ActorState& actor, std::string_view clip) 
     } else return;
     const auto hit = combat_.trace_motion(combat_position(actor), {0, 0, -1}, 25, actor.hull,
                                           0, 0x200, 0x600, true, actor.entity, true);
+    // TEMPORARY step-1 probe (PUSU_STEP_PROBE=1): port flags 0x600 versus 00424790's hard-coded scene flags 7.
+    if (std::getenv("PUSU_STEP_PROBE") && actor.kind == ActorKind::player) {
+        const auto p = combat_position(actor);
+        const auto seven = combat_.trace_motion(p, {0, 0, -1}, 25, actor.hull,
+                                                0, 0x200, 7, true, actor.entity, true);
+        std::fprintf(stderr, "STEPPROBE clip %.*s phase %.3f pos %.1f %.1f %.1f hull %.1f..%.1f "
+                     "port0x600 hit %d | flags7 hit %d dist %.2f z %.1f shader %.*s entity %u\n",
+                     int(clip.size()), clip.data(), phase, p.x, p.y, p.z, actor.hull.minimum.z,
+                     actor.hull.maximum.z, hit.hit ? 1 : 0, seven.hit ? 1 : 0, seven.distance,
+                     seven.position.z, int(seven.shader.size()), seven.shader.data(), unsigned(seven.entity));
+    }
     if (hit.hit && combat_.animation_surface_sound)
         combat_.animation_surface_sound(actor.entity, false, actor.kind == ActorKind::player,
                                         combat_position(actor), hit, &actor.footstep_variant);
