@@ -6,7 +6,7 @@ Dead enemies fall as physical bodies once their dying animation has finished. Th
 
 - A body that ends its dying animation over stairs, a ledge or a steep slope drops onto the real ground and slides or tumbles until it lies still. A body on a flight of stairs or ground steeper than about 21 degrees slides down to the bottom. On flat ground it settles within about a second, a few units from where the animation left it.
 - Knees and elbows bend one way only. Hips, shoulders, spine, neck, wrists and ankles keep human limits.
-- Bullets push a body they pass through. Explosions throw bodies inside their radius. A body that has come to rest wakes up again when hit.
+- Bullets push a body they pass through: the part that is hit jerks and the body shifts a few units per round. Explosions throw bodies inside their radius (a barrel 100 units away throws a body about 80 units). A body that has come to rest wakes up again when hit. The original impact effects and sounds play as before.
 - Parts of the final animation frame that would lie inside a step, a curb or a mound are lifted clear, so limbs no longer vanish into raised ground. The body rises out of the ground over up to 0.4 seconds instead of jumping.
 - With the option off the game draws the original frozen pose.
 
@@ -24,7 +24,7 @@ Nothing reads the body's position afterwards. The dropped weapon and first-aid k
 
 The ragdoll is visual only. The actor, its position, its animated bones and everything written to a save stay exactly as without ragdolls. Scripts, triggers, pickups, AI and saves cannot see it. The renderers receive a second set of bones for the corpse, so OpenGL, Vulkan raster and the ray-traced shadows and reflections all draw the same body.
 
-- **Physics library.** [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically into `pusu-game` only. It is built for baseline x86-64 without SSE4, AVX or FMA, single precision, with its cross-platform deterministic mode. All of it stays inside `src/ragdoll.cpp`.
+- **Physics library.** [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically into `pusu-game` only. It is built for baseline x86-64 without SSE4, AVX or FMA, single precision, with its cross-platform deterministic mode. All of it stays inside `src/ragdoll.cpp`. Its licence is installed as `share/doc/pusu/JoltPhysics-LICENSE.txt`; the AppImage carries it with the pinned source record in `usr/share/licenses/JoltPhysics/`.
 - **Level collision.** The brushes the character mover stands on (leaf brushes whose shader has trace mask 0x200) become convex hulls. They are built on a worker thread while the level loads. The three levels measured have 3,100 to 5,900 hulls and take 12 to 33 ms. Solid hulls push a limb out of a wall or floor instead of letting it fall through.
 - **Open volumes.** The game's sweeps are only stopped on the way into a brush. Some maps wrap whole rooms in a brush with a solid shader, and everything in the room moves freely inside it. A hull that contains the place where an actor stood is treated as open space.
 - **Props and doors.** Visible simple objects with trace mask 0x200 are boxes that follow their object, as the mover sees them. A prop the body already lies inside at the hand-off stays passable for that body.
@@ -33,6 +33,20 @@ The ragdoll is visual only. The actor, its position, its animated bones and ever
 - **Friction.** Body parts have friction 0.5 and the level 0.3, about 0.39 together. Stairs are often covered by an invisible ramp that the player walks on (27 degrees on the stairs in Surlar 2), so a body slides down the flight instead of sticking to it.
 - **Rest.** A body sleeps when it stops moving and then costs no simulation. At most 8 bodies simulate at once and the oldest is put to rest first. A body that has not settled after 12 seconds is put to rest. At most 40 bodies stay in the simulation; older ones keep their pose but no longer react to hits.
 - **Timing.** The simulation runs in fixed steps of 1/60 s on the game clock and the drawn pose is blended between steps. It behaves the same at 60 and 240 frames per second and with frame generation.
+- **Shots.** Each round gives the part it passes through an impulse of 15 + 70 × its body damage: 25 kg m/s for the M4, 40 for the CZ75 and the AK, 57 for the magnum and 50 for each shotgun pellet. Three magnum rounds move a body on flat ground about 13 units.
+
+## Cost
+
+Measured in Surlar 2 at 3840×2160 on a Ryzen 9 5950X and Radeon RX 7900 XTX (RADV), VSync off, wall-clock time of whole frames (update, draw and present) with eight bodies on flat ground and four on the stairs in view:
+
+| Preset | Ragdolls | 8 bodies at rest | 8 bodies simulating | 4 bodies at rest | 4 bodies simulating |
+| --- | --- | --- | --- | --- | --- |
+| Enhanced (Vulkan raster) | on | 4.11 ms (p99 4.69) | 4.07 ms (p99 4.71) | 3.12 ms (p99 3.54) | 3.14 ms (p99 3.45) |
+| Enhanced (Vulkan raster) | off | 4.09 ms (p99 4.97) | — | 3.12 ms (p99 3.33) | — |
+| Ray-Traced | on | 55.3–56.5 ms | 56.1 ms | 44.3 ms | 45.3 ms |
+| Ray-Traced | off | 53.9–54.6 ms | — | 41.7 ms | — |
+
+One simulation step of all bodies took at most 0.83 ms. With the raster renderer the difference is within measurement noise. With ray tracing the bodies at rest cost about 1.5 to 2.5 ms per frame at 4K (two alternating runs each for eight bodies, one run for four); the simulation itself is not the cause, since resting bodies are not stepped. The reason was not investigated further. Building the level collision for Surlar 2 (3,096 hulls) takes 13 ms on a worker thread while the level loads.
 - **Saves.** Ragdoll state is not saved and the save format is unchanged. After loading, every corpse falls again from its final dying pose and is simulated to rest before the first frame. The same save always shows the same bodies. They can lie a little differently from when the game was saved.
 - **Scripts.** A script that hides an actor hides its ragdoll. A script that moves, rotates, animates or deletes a dead actor gets the original frozen body back.
 
@@ -83,4 +97,16 @@ python3 checks/ragdoll_view.py build "$D" out/flat --chapter 2 --site 2412,911,1
     --look 2450,905,75 --shot --barrel 117                                     # flat ground, shots, then the barrel explodes
 ```
 
-The nearest enemy is moved to the site, every enemy's AI is stopped and the player is kept alive. The kill, the shots (aimed through the real mouse input) and the explosion (the barrel's own damage path, with its blow sound) use the game's normal code. Each preset writes `frame-NNNN.png`, `frames.json` with the body state of every frame, `sheet.png` and `game.log`.
+The nearest enemy is moved to the site, every enemy's AI is stopped and the player is kept alive. The kill, the shots (aimed through the real mouse input) and the explosion (the barrel's own damage path, with its blow sound) use the game's normal code. Each preset writes `frame-NNNN.png`, `frames.json` with the body state of every frame, `sheet.png` and `game.log`. Presets `vulkan_off` and `traced_off` are the same with ragdolls off.
+
+The cost table above comes from `--timing`, which runs on the wall clock, takes no screenshots while timing and prints frame-time percentiles for the dying clip, each number of simulating bodies and the bodies at rest (the private display must be 3840×2160 for a 4K window):
+
+```sh
+python3 checks/ragdoll_view.py build "$D" out/rest8 --chapter 2 --size 3840x2160 --every 100000 --timing --rest-ms 5000 \
+    --preset vulkan --preset vulkan_off --site 2412,911,100 --extra '60,0;120,0;180,0;0,-60;60,-60;120,-60;180,-60' \
+    --camera 2700,880,220 --look 2480,880,70
+python3 checks/ragdoll_view.py build "$D" out/sim4 --chapter 2 --size 3840x2160 --every 100000 --timing --rest-ms 5000 \
+    --preset vulkan --preset vulkan_off --site 2218,-790,220 --extra '0,40;0,80;0,120' --camera 2400,-680,270 --look 2218,-690,150
+```
+
+The launcher's "1 Original" preset sets `ragdolls=0`; `checks/launcher_presets.py` checks this (and that Enhanced and Ray-Traced set `ragdolls=1`).
