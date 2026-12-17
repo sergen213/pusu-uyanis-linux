@@ -148,6 +148,7 @@ vec3 pusu_ao_rotation() {
 }
 #ifdef PUSU_PHYSICAL
 #include "physical_direct.glsl"
+#include "baked_light.glsl"
 #include "transport.glsl"
 const float guideRange=1.0;
 #else
@@ -277,6 +278,17 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     if(dot(normal,frame.camera_time.xyz-position)<0.0)normal=-normal;
     vec3 diffuse;
 #ifdef PUSU_PHYSICAL
+    // A repeated frozen frame keeps this pixel's stored estimate bit for bit.
+    // Only its age grows, so a still image never changes and no rays are spent.
+    if((frame.ao.y&2u)!=0u&&(instances[draw.instance].metadata.w&16u)==0u) {
+        ivec2 size=textureSize(images[frame.ao.x],0),pixel=ivec2(gl_FragCoord.xy);
+        vec4 old;vec3 unused;
+        if(pusu_ao_tap(pixel,size,normal,1.0/gl_FragCoord.w,old,unused)) {
+            vec4 stored=texelFetch(images[frame.ao.x],pixel,0);
+            if(floor(old.x)<30.0)stored.x+=frame.ao.w!=0u?2048.0:1.0;
+            return stored;
+        }
+    }
     // Keep the same strata across camera cuts, motion and rest. Newly
     // exposed pixels still trace fresh paths; they never borrow invalid taps.
     if(frame.ao.w!=0u&&frame.transport.x<=3u&&
@@ -289,32 +301,8 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     if(frame.ao.y==0u)return pusu_encode_receiver(result,diffuse);
 #ifdef PUSU_PHYSICAL
     if((instances[draw.instance].metadata.w&16u)!=0u)return pusu_encode_receiver(result,diffuse);
-    if(!referenceMode()) {
-        // Only confidence and disocclusion need the previous receiver.
-        // Displayed AO and GI use the current spatial estimate in every view.
-        vec4 packed=pusu_encode_receiver(result,diffuse);
-        if(frame.transport.y!=16u&&frame.transport.y!=18u)return packed;
-        ivec2 size=textureSize(images[frame.ao.x],0);
-        ivec2 pixel=ivec2(gl_FragCoord.xy);
-        float depth=result.y;
-        if(frame.ao_previous_projection!=frame.view_projection) {
-            vec4 clip=frame.ao_previous_projection*vec4(position,1);
-            if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||
-               any(greaterThan(abs(clip.xyz),vec3(clip.w))))return packed;
-            vec2 uv=clip.xy/clip.w*vec2(0.5,-0.5)+0.5;
-            if(length(uv-gl_FragCoord.xy/vec2(size))>0.12)return packed;
-            pixel=ivec2(uv*vec2(size));
-            depth=clip.w;
-        }
-        vec4 old;vec3 unused;
-        if(!pusu_ao_tap(pixel,size,normal,depth,old,unused)||old.y<=0.0)return packed;
-        float previous=fract(old.x)*2.0;
-        float delta=abs(current-previous);
-        if(delta>0.15)return packed;
-        float age=min(floor(old.x),delta>0.075?3.0:23.0);
-        packed.x+=age*(frame.ao.w==0u?1.0:2048.0);
-        return packed;
-    }
+    // Bounce light is the whole ambient term on this path, so its estimate
+    // is accumulated over frames below like the legacy signal.
 #endif
     vec4 clip=frame.ao_previous_projection*vec4(position,1);
     if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||any(greaterThan(abs(clip.xyz),vec3(clip.w))))return pusu_encode_receiver(result,diffuse);
@@ -340,13 +328,21 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     float previous=sum/weight;
     // A moving blocker can change visibility even on a stationary receiver.
     float delta=abs(current-previous);
+#ifdef PUSU_PHYSICAL
+    // One or two rays per frame differ from their own mean by more than any
+    // moving blocker; geometry, depth and normal tests reject stale history.
+    float count=min(round(age/weight)+1.0,30.0);
+#else
     if(delta>0.15)return pusu_encode_receiver(result,diffuse);
     float count=min(round(age/weight)+1.0,delta>0.075?4.0:24.0);
+#endif
     if(frame.ao.w!=0u) {
         vec3 prior=irradiance/weight;
         float change=length(prior-diffuse);
 #ifdef PUSU_PHYSICAL
-        float blend=(1.0-1.0/min(count,12.0))*(1.0-smoothstep(0.125,0.425,change));
+        // A single path can return a sunlit wall or nothing. Rejecting on
+        // that difference would keep exactly the noisy samples.
+        float blend=1.0-1.0/min(count,24.0);
 #else
         float blend=(1.0-1.0/min(count,12.0))*(1.0-smoothstep(0.025,0.085,change));
 #endif
@@ -404,11 +400,15 @@ float pusu_ao_spatial(vec3 position,vec3 face,out vec3 indirect) {
     return clamp(total/weight,0.70,1.0);
 }
 vec3 pusu_ray_reflection(uint instance_id,uint pass_id,PusuSurface surface,vec3 incident,vec3 probe_rgb,float lod) {
-    if(frame.flags.z==0u||(passes[pass_id].modes.z&8u)==0u)return probe_rgb;
+    // The physical path traces every authored cube pass, captured or not.
+    if(frame.flags.z==0u||((passes[pass_id].modes.z&8u)==0u&&
+       (frame.transport.x==0u||passes[pass_id].binding.z==0u)))return probe_rgb;
     vec3 normal=pusu_ray_unit(surface.normal),incoming=pusu_ray_unit(incident);
     vec3 direction=reflect(incoming,normal);
     // Derivatives precede every per-pixel exit and divergent traversal.
     float spread=max(length(dFdx(direction)),length(dFdy(direction)));
+    // Physical path: a rougher pane or polish reads its reflection from a wider cone.
+    if(frame.transport.x!=0u)spread+=0.5*passes[pass_id].pbr.x*passes[pass_id].pbr.x;
     float initial=max(length(dFdx(surface.position)),length(dFdy(surface.position)));
     if(!pusu_ray_surface_valid(surface)||dot(normal,normal)==0||dot(incoming,incoming)==0||
        !pusu_ray_finite(spread)||!pusu_ray_finite(initial))return probe_rgb;

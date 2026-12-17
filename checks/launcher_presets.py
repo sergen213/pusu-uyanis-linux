@@ -76,6 +76,11 @@ def check(args):
         fsr = buttons["FSR upscaling"]
         quality = buttons["FSR quality:"]
         generation = buttons["FSR frame generation"]
+        lighting = buttons["Lighting quality:"]
+        casters = buttons["Character and object shadows"]
+        flashes = buttons["Muzzle flash and explosion lights"]
+        # The saved profile has ray tracing off.
+        assert not any(map(sensitive, (lighting, casters, flashes)))
         if not args.fsr_recovery:
             assert not any(map(sensitive, (temporal, fsr, generation)))
         assert not sensitive(diffuse)
@@ -157,7 +162,10 @@ def check(args):
                     if not sensitive(buttons[preset]):
                         continue
                     click(preset)
-                    if preset != "1 Original" and any(v in (2, 4) for v in backends["vulkan"]["hardware"]["msaa_values"]):
+                    if preset == "3 Ray-Traced":
+                        # Balanced lighting turns MSAA off and uses temporal upscaling where supported.
+                        assert sensitive(fsr) == (not features["temporal_upscale"])
+                    elif preset == "2 Enhanced" and any(v in (2, 4) for v in backends["vulkan"]["hardware"]["msaa_values"]):
                         assert not sensitive(fsr)
                     assert not sensitive(generation)
                     for node in (fsr, generation):
@@ -184,8 +192,12 @@ def check(args):
         for line in config.splitlines():
             k, value = line.split("=")
             assert restored[k] == value, (k, restored[k])
+        assert restored["rt_quality"] == "0"
+        assert restored["ray_caster_shadows"] == restored["ray_dynamic_lights"] == "1"
         click("1 Original")
         original = save("original")
+        assert original["rt_quality"] == "0"
+        assert original["ray_caster_shadows"] == original["ray_dynamic_lights"] == "0"
         assert original["restore_opening_dialogue"] == "1"
         assert original["buffer_use"] == "1"
         assert original["enhanced_ui"] == "1"
@@ -208,6 +220,10 @@ def check(args):
         assert enhanced["temporal_upscale"] == "0" and not sensitive(temporal)
         best = backends.get("vulkan", backends["opengl"])
         assert enhanced["renderer"] == best["name"] and enhanced["ray_tracing"] == "0"
+        assert enhanced["rt_quality"] == "0"
+        # Enhanced leaves the lighting fields it does not own as Original saved them.
+        for key in ("ray_caster_shadows", "ray_dynamic_lights", "rt_samples", "rt_volume", "lighting_bounce"):
+            assert enhanced[key] == original[key], key
         assert enhanced["ray_gi_second_bounce"] == "0" and not sensitive(bounce)
         assert enhanced["ray_gi_filter"] == "0" and not sensitive(diffuse)
         assert int(enhanced["msaa"]) == max(v for v in best["hardware"]["msaa_values"] if v <= 4)
@@ -224,14 +240,25 @@ def check(args):
         if rt:
             click("3 Ray-Traced")
             traced = save("traced")
+            features = best["features"]
             assert traced["renderer"] == "vulkan" and traced["ray_tracing"] == "1"
             assert traced["virtual_light_enabled"] == "0"
+            # The preset is the Balanced lighting tier of the physical pipeline.
+            assert traced["rt_quality"] == "2" and traced["rt_samples"] == "2" and traced["rt_volume"] == "0"
+            assert traced["msaa"] == "0" and float(traced["lighting_bounce"]) == 1
+            assert traced["ray_caster_shadows"] == traced["ray_dynamic_lights"] == "1"
+            assert sensitive(lighting) and sensitive(casters) and sensitive(flashes)
             for key in ("ray_shadows", "ray_reflections", "ray_ao", "ray_contacts", "ray_gi", "ray_area_lights"):
-                assert int(traced[key]) == best["features"][key], key
-            assert int(traced["ray_ao_filter"]) == (best["features"]["ray_ao"] and best["features"]["ray_ao_filter"])
+                assert int(traced[key]) == features[key], key
+            assert int(traced["ray_ao_filter"]) == (features["ray_ao"] and features["ray_ao_filter"])
             assert traced["ray_gi_second_bounce"] == "0"
-            assert traced["ray_gi_filter"] == "0"
-            assert traced["temporal_upscale"] == "0" and not sensitive(temporal)
+            assert int(traced["ray_gi_filter"]) == (features["ray_gi"] and features["ray_ao"] and features["ray_ao_filter"])
+            upscaled = features["temporal_upscale"]
+            assert int(traced["temporal_upscale"]) == upscaled and sensitive(temporal) == upscaled
+            assert traced["render_scale"] == ("67" if upscaled else "100")
+            assert int(traced["anisotropy"]) == max(best["hardware"]["anisotropy_values"])
+            assert int(traced["hdr_tonemapping"]) == features["hdr_tonemapping"]
+            assert int(traced["bloom"]) == features["bloom"]
             assert sensitive(diffuse) == (traced["ray_gi"] == traced["ray_ao_filter"] == "1")
             assert sensitive(bounce) == best["features"]["ray_gi"]
             if sensitive(bounce):
@@ -251,14 +278,38 @@ def check(args):
                     assert sensitive(bounce) and bounce.get_state_set().contains(Atspi.StateType.CHECKED)
                 assert save("restored-second-bounce") == custom
                 if traced["ray_ao_filter"] == "1":
-                    assert sensitive(diffuse)
-                    click("Filter indirect diffuse lighting")
+                    # The preset already filters indirect diffuse lighting.
+                    assert sensitive(diffuse) and custom["ray_gi_filter"] == "1"
                     for parent in ("Filter ray-traced ambient occlusion", "Ray-traced indirect diffuse lighting"):
                         click(parent)
                         assert not sensitive(diffuse)
                         click(parent)
                         assert sensitive(diffuse)
-                    assert save("diffuse") == dict(custom, ray_gi_filter="1")
+                    click("Filter indirect diffuse lighting")
+                    assert save("diffuse-off") == dict(custom, ray_gi_filter="0")
+                    click("Filter indirect diffuse lighting")
+                    assert save("diffuse") == custom
+            # Lighting quality applies a whole tier. Off only returns to the older ray path.
+            click("3 Ray-Traced")
+            assert save("traced-again") == traced
+            assert lighting.select_child(3)
+            time.sleep(.25)
+            high = save("lighting-quality")
+            assert high["rt_quality"] == "3" and high["rt_samples"] == "4" and high["rt_volume"] == "1"
+            assert int(high["ray_gi_second_bounce"]) == features["ray_gi"]
+            assert high["render_scale"] == ("83" if upscaled else "100")
+            assert high == dict(traced, rt_quality="3", rt_samples="4", rt_volume="1",
+                                ray_gi_second_bounce=high["ray_gi_second_bounce"], render_scale=high["render_scale"])
+            assert lighting.select_child(0)
+            time.sleep(.25)
+            assert sensitive(lighting) and not sensitive(casters) and not sensitive(flashes)
+            assert save("lighting-off") == dict(high, rt_quality="0")
+            # Switching ray tracing on from the legacy value selects Balanced again.
+            click("Vulkan hardware ray tracing:")
+            assert not sensitive(lighting)
+            click("Vulkan hardware ray tracing:")
+            assert sensitive(lighting) and sensitive(casters) and sensitive(flashes)
+            assert save("ray-switch") == traced
         (out / "result.json").write_text(json.dumps({"passed": True, "enhanced": best["name"], "rt": rt}) + "\n")
         print("Verified Original, Enhanced, Restore saved. Ray-Traced available:", rt)
     finally:

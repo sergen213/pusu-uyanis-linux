@@ -70,8 +70,12 @@ void main() {
 #endif
         if((p.modes.z&16u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u) {
 #ifdef PUSU_RAY_QUERY
-            if((frame.flags.y&32u)!=0u)
+            if((frame.flags.y&32u)!=0u) {
+#ifdef PUSU_PHYSICAL
+                pusuShadingNormal=s.normal;
+#endif
                 output_color=pusu_ao_receiver(s.position,cross(dx,dy));
+            }
             else
 #endif
             if(instances[draw.instance].metadata.x<0xffffffu)
@@ -84,27 +88,46 @@ void main() {
 #ifndef PUSU_GUIDE
 #ifdef PUSU_RAY_QUERY
 #ifdef PUSU_PHYSICAL
-    if((p.modes.z&16u)!=0u) {
+    // An authored cube base pass (window glass) is a reflection, not a lit
+    // albedo: it takes the traced mirror image below in place of its probe.
+    if((p.modes.z&16u)!=0u&&p.binding.z==0u) {
         output_color=physicalSurface(s,p,raw,cross(dx,dy),fog_depth);
         return;
     }
 #endif
-    if((p.modes.z&8u)!=0u&&frame.flags.z!=0u)raw.rgb=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
+    if(((p.modes.z&8u)!=0u||(frame.transport.x!=0u&&p.binding.z!=0u))&&frame.flags.z!=0u) {
+        // The authored cube image is the window's look at every angle; a pane
+        // is a mirror only in its Fresnel share. Taking the traced image at full
+        // strength turned the dark recess around each pane (and the curtain
+        // alpha pattern) into black stripes. Blend them in linear light.
+        vec3 traced=pusu_ray_reflection(draw.instance,draw.pass,s,s.position-frame.camera_time.xyz,raw.rgb,0);
+        vec3 normal=pusu_ray_unit(cross(dx,dy)),toward=pusu_ray_unit(frame.camera_time.xyz-s.position);
+        float ior=p.pbr.z>1.0?p.pbr.z:1.5,f0=mix(pow((ior-1.0)/(ior+1.0),2.0),1.0,p.pbr.y);
+        float fresnel=dot(normal,normal)>0.0?f0+(1.0-f0)*pow(1.0-abs(dot(normal,toward)),5.0):1.0;
+        // Metal and mirrors reflect fully. Water (IOR below 1.4) keeps its full
+        // traced reflection: its look belongs to the water renderer.
+        if(ior<1.4)fresnel=1.0;
+        raw.rgb=pusu_encode(mix(pusu_decode(raw.rgb),pusu_decode(traced),fresnel));
+    }
 #endif
     vec4 c=pusu_modulate_pass(draw.instance,draw.pass,s,raw);
     if(!pusu_pass_accepts_alpha(draw.pass,c.a))discard;
     vec3 legacy_albedo_proxy=c.rgb;
 #ifdef PUSU_RAY_QUERY
 #ifndef PUSU_PHYSICAL
-    if((p.modes.z&128u)!=0u&&frame.area_lights[0].center_area.w>0) {
+    // An authored cube base pass (window glass) is drawn by this variant on
+    // the physical path too: it gets the traced reflection above and nothing
+    // from the legacy lighting, whose guide encoding differs.
+    bool legacy=frame.transport.x==0u;
+    if(legacy&&(p.modes.z&128u)!=0u&&frame.area_lights[0].center_area.w>0) {
         vec3 gain=pusu_area_lighting(s.position,cross(dx,dy));
         if(any(greaterThan(gain,vec3(0))))c.rgb=pusu_encode(pusu_decode(c.rgb)+gain);
     }
-    if((p.modes.z&16u)!=0u&&(frame.flags.y&8u)!=0u&&(instances[draw.instance].metadata.w&4u)!=0u) {
+    if(legacy&&(p.modes.z&16u)!=0u&&(frame.flags.y&8u)!=0u&&(instances[draw.instance].metadata.w&4u)!=0u) {
         float contact=pusu_contact_visibility(s.position,cross(dx,dy));
         if(contact<1.0)c.rgb=pusu_encode(pusu_decode(c.rgb)*contact);
     }
-    if((p.modes.z&16u)!=0u&&(frame.flags.y&6u)!=0u) {
+    if(legacy&&(p.modes.z&16u)!=0u&&(frame.flags.y&6u)!=0u) {
         vec3 indirect=vec3(0);
         float filtered=-1.0;
         if((frame.flags.y&32u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u)

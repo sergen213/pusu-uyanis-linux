@@ -6,6 +6,7 @@
 #include "renderer_vulkan_cache.hpp"
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
+#include "level_lights.hpp"
 #include <vulkan/vulkan.h>
 #include <cstddef>
 #include <limits>
@@ -42,7 +43,7 @@ struct FrameSlot {
     VkCommandPool pool{};VkCommandBuffer command{};
     VkDescriptorPool descriptors{};
     std::vector<UploadBlock> uploads;
-    std::array<SceneTable,10> scene_tables; // indexed by material descriptor binding
+    std::array<SceneTable,13> scene_tables; // indexed by material descriptor binding
     std::vector<Buffer> retired_buffers;
     std::vector<Image> retired_images;
     std::vector<VkAccelerationStructureKHR> retired_acceleration;
@@ -340,10 +341,29 @@ struct VulkanRenderer::State {
     vk_detail::GpuFrame gpu_frame;
     vk_detail::AreaLights area_lights{};
     vk_detail::BufferRange frame_range,passes_range,instances_range,ray_instances_range,triangles_range,coverage_range,coverage_passes_range;
+    // Light recovered from the level's bake (binding 11: packed light grid,
+    // binding 12: header + lamps + effect lights rebuilt every frame).
+    // clearance: rays toward the lamp stop short of its own fixture.
+    struct Lamp { Vec3 position;float radius{},clearance{};level_lights::Fit fit; };
+    vk_detail::Buffer light_grid_buffer;
+    vk_detail::BufferRange lights_range;
+    std::vector<std::array<float,4>> gpu_lights;
+    std::vector<Lamp> level_lamps;
+    std::unordered_map<std::uint64_t,std::optional<Lamp>> object_lamps;
+    level_lights::Floor light_floor;
+    std::optional<level_lights::Sun> level_sun;
+    std::array<unsigned,4> light_counts{}; // level lamps, object lamps, listed this frame, effect lights
+    void prepare_level_lights(const Level&);
+    bool lamp_candidate(std::uint32_t material) const;
+    void update_level_lights(const RenderScene&);
     VkDescriptorSet active_material_set{};
     std::array<std::vector<vk_detail::Acceleration>,2> blas;
     std::array<vk_detail::Acceleration,2> tlas;
     std::array<vk_detail::Buffer,2> tlas_instances;
+    // Characters and props only (binding 13): object-shadow rays never walk the level.
+    std::array<vk_detail::Acceleration,2> object_tlas;
+    std::array<vk_detail::Buffer,2> object_tlas_instances;
+    std::array<std::vector<VkAccelerationStructureInstanceKHR>,2> object_build_instances;
     std::array<vk_detail::Buffer,2> acceleration_scratch;
     std::array<vk_detail::AccelerationArena,2> acceleration_storage,acceleration_indices;
     std::array<std::vector<VkAccelerationStructureInstanceKHR>,2> ray_build_instances;

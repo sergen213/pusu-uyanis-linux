@@ -2,6 +2,12 @@
 
 In Vulkan physical lighting, enable ray tracing and **ray shadows**. Enable the virtual directional light for sun shadows, or local lights for shadows from level sources. Turning shadows off bypasses direct visibility tests; it does not remove the lights. The original renderer and legacy RT path keep their existing lighting.
 
+## Shadows from characters and objects
+
+On the physical path `ray_caster_shadows` (on in the Ray-Traced preset) lets the player, enemies, corpses, doors and props shadow the baked level and each other, with no light file and no virtual sun. The light they block is the light the bake recorded: lamps recovered from the level, and otherwise the direction stored in the light grid (the authored sun outdoors). A blocked light loses only its own share of the lightmap, so these shadows match the depth of the level's baked shadows and never turn black. Several lamps give several shadows. Four fixed probes on a ring over the light (two for weaker lamps, the outermost spiral points for the grid direction) find the shadow the same way in neighbouring pixels; a rotated golden-angle spiral refines it only where a probe is blocked, so edges soften with the lamp's size and with distance from the object without lit dots inside them. Characters and props shaded with smooth normals start their shadow rays up to 1.5 units toward the smooth normal, so low-poly curves get no jagged terminator. A lamp's highlight on a glossy floor is only drawn if the level does not hide the lamp. `rt_debug=10` shows this visibility; `rt_debug=22` shows which light an object shadow removed (red: lamps, green: grid direction, blue: strongest lamp blocked). See [lighting architecture](LIGHTING_ARCHITECTURE.md).
+
+Muzzle flashes, explosions and fire (`ray_dynamic_lights`) are point lights for as long as their sprite lives and are shadowed by everything.
+
 ## Reading the shadow view
 
 Shadow visibility is the fraction of incident direct light that reaches a receiver. Samples are weighted by linear luminance, source geometry and the receiving cosine, **before** material response. White means no occlusion or no contributing source; black means all contributing samples were blocked. A partially blocked bright lamp counts more than a fully blocked dim one. This is not the final surface brightness: blocking direct light does not mask the bake, emission, sky or indirect light. AO and the separate character contact effect are not the shadow test.

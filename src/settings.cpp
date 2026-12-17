@@ -76,29 +76,6 @@ void validate(const Settings& s) {
     range(s.sfx_volume, 0.0f, 1.0f, "sfx_volume");
     range(s.music_volume, 0.0f, 1.0f, "music_volume");
 }
-void apply_lighting_preset(Settings& s, std::string_view value) {
-    struct Tier { std::string_view name; int quality, scale, samples; };
-    static constexpr Tier tiers[]{
-        {"original", 0, 100, 2}, {"performance", 1, 50, 1}, {"balanced", 2, 67, 2},
-        {"quality", 3, 83, 4}, {"ultra", 4, 100, 8}, {"reference", 5, 100, 1}
-    };
-    const auto tier = std::ranges::find(tiers, value, &Tier::name);
-    if (tier == std::end(tiers))
-        throw std::runtime_error("Unknown lighting_preset '" + std::string(value) + "'");
-    s.rt_quality = tier->quality;
-    s.rt_samples = tier->samples;
-    s.render_scale = tier->scale;
-    s.msaa = 0;
-    s.temporal_upscale = tier->scale < 100;
-    const bool rt = tier->quality != 0;
-    if (rt) s.renderer = "vulkan";
-    s.ray_tracing = s.ray_shadows = s.ray_reflections = s.ray_ao = s.ray_gi = rt;
-    s.ray_contacts = s.ray_area_lights = rt;
-    s.ray_gi_second_bounce = s.rt_volume = tier->quality >= 3;
-    s.hdr_tonemapping = rt;
-    // Reference accumulates independent samples offline, without temporal feedback.
-    s.ray_ao_filter = s.ray_gi_filter = s.bloom = rt && tier->quality != 5;
-}
 void assign(Settings& s, std::string_view key, std::string_view value) {
     auto boolean = [&] {
         if (value != "0" && value != "1")
@@ -132,6 +109,9 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "ray_contacts") s.ray_contacts = boolean();
     else if (key == "ray_area_lights") s.ray_area_lights = boolean();
     else if (key == "ray_ao_filter") s.ray_ao_filter = boolean();
+    else if (key == "ray_caster_shadows") s.ray_caster_shadows = boolean();
+    else if (key == "ray_dynamic_lights") s.ray_dynamic_lights = boolean();
+    else if (key == "lighting_bounce") s.lighting_bounce = number<float>(value, key);
     else if (key == "rt_quality") s.rt_quality = number<int>(value, key);
     else if (key == "rt_debug") s.rt_debug = number<int>(value, key);
     else if (key == "rt_samples") s.rt_samples = number<int>(value, key);
@@ -184,6 +164,32 @@ std::filesystem::path xdg(const char* name, const char* fallback) {
     return std::filesystem::path(home) / fallback / "pusu";
 }
 } // namespace
+
+void apply_lighting_preset(Settings& s, std::string_view value) {
+    struct Tier { int scale, samples; };
+    static constexpr Tier tiers[]{{100, 2}, {50, 1}, {67, 2}, {83, 4}, {100, 8}, {100, 1}};
+    static_assert(std::size(tiers) == lighting_tiers.size());
+    const auto name = std::ranges::find(lighting_tiers, value, [](const char* tier) { return std::string_view(tier); });
+    if (name == lighting_tiers.end())
+        throw std::runtime_error("Unknown lighting_preset '" + std::string(value) + "'");
+    const int quality = static_cast<int>(name - lighting_tiers.begin());
+    const auto& tier = tiers[quality];
+    s.rt_quality = quality;
+    s.rt_samples = tier.samples;
+    s.render_scale = tier.scale;
+    s.msaa = 0;
+    s.temporal_upscale = tier.scale < 100;
+    const bool rt = quality != 0;
+    if (rt) s.renderer = "vulkan";
+    s.ray_tracing = s.ray_shadows = s.ray_reflections = s.ray_ao = s.ray_gi = rt;
+    s.ray_contacts = s.ray_area_lights = rt;
+    s.ray_caster_shadows = s.ray_dynamic_lights = rt;
+    s.lighting_bounce = 1.0f;
+    s.ray_gi_second_bounce = s.rt_volume = quality >= 3;
+    s.hdr_tonemapping = rt;
+    // Reference accumulates independent samples offline, without temporal feedback.
+    s.ray_ao_filter = s.ray_gi_filter = s.bloom = rt && quality != 5;
+}
 
 Settings read_settings(const std::filesystem::path& path) {
     Descriptor input(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
@@ -243,10 +249,11 @@ Settings read_settings(const std::filesystem::path& path) {
 
 void validate_lighting(const Settings& s) {
     range(s.rt_quality, 0, 5, "rt_quality");
-    range(s.rt_debug, 0, 21, "rt_debug");
+    range(s.rt_debug, 0, 22, "rt_debug");
     range(s.rt_samples, 1, 16, "rt_samples");
     if(s.rt_max_height)range(s.rt_max_height, 360, 16384, "rt_max_height");
     range(s.rt_radius, 1.0f, 1024.0f, "rt_radius");
+    range(s.lighting_bounce, 0.0f, 2.0f, "lighting_bounce");
     range(s.sun_angle, 0.0f, 20.0f, "sun_angle");
     range(s.sky_strength, 0.0f, 16.0f, "sky_strength");
     range(s.adaptation_speed, 0.01f, 20.0f, "adaptation_speed");
@@ -306,6 +313,9 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("ray_contacts", settings.ray_contacts);
     field("ray_area_lights", settings.ray_area_lights);
     field("ray_ao_filter", settings.ray_ao_filter);
+    field("ray_caster_shadows", settings.ray_caster_shadows);
+    field("ray_dynamic_lights", settings.ray_dynamic_lights);
+    field("lighting_bounce", settings.lighting_bounce);
     field("rt_quality", settings.rt_quality);
     field("rt_debug", settings.rt_debug);
     field("rt_samples", settings.rt_samples);

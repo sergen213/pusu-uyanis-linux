@@ -15,6 +15,7 @@
 !/docs/RAY_TRACED_SHADOWS.md
 !/docs/GLOBAL_ILLUMINATION.md
 !/docs/RAY_TRACED_REFLECTIONS.md
+!/docs/LAUNCHER_PRESETS.md
 !/docs/MATERIAL_SYSTEM.md
 !/docs/DENOISING.md
 !/docs/PATH_TRACING_REFERENCE.md
@@ -59,6 +60,8 @@
 !/checks/lighting_lab.py
 !/checks/lighting_reference.py
 !/checks/lighting_replay.py
+!/checks/rt_visible.py
+!/checks/rt_stripes.py
 !/checks/vulkan_compare.py
 !/checks/vulkan_cache.py
 !/checks/render_matrix.py

@@ -201,6 +201,11 @@ struct Launcher {
     GtkWidget *fov{}, *sensitivity{}, *msaa{}, *anisotropy{}, *gamma{}, *bloom{}, *ray{}, *render_scale{}, *temporal_upscale{};
     GtkWidget *ray_shadows{}, *ray_reflections{}, *ray_ao{}, *ray_gi{}, *ray_gi_second_bounce{}, *ray_gi_filter{}, *ray_contacts{}, *ray_area_lights{}, *ray_ao_filter{}, *hdr{}, *exposure{}, *light{};
     GtkWidget *azimuth{}, *elevation{}, *red{}, *green{}, *blue{}, *strength{};
+    GtkWidget *lighting{}, *ray_caster_shadows{}, *ray_dynamic_lights{};
+    // Lighting fields without a control of their own. Presets and Lighting quality set them.
+    int rt_quality{}, rt_samples{};
+    bool rt_volume{};
+    float lighting_bounce{};
     GtkWidget *master{}, *sfx{}, *music{}, *restore_dialogue{}, *save{}, *play{};
     GtkWidget *check_update{}, *install_update{}, *update_status{}, *update_progress{};
     GtkWidget *original{}, *enhanced{}, *traced{}, *restore{};
@@ -333,6 +338,12 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.ray_contacts = checked(ui.ray_contacts);
     settings.ray_area_lights = checked(ui.ray_area_lights);
     settings.ray_ao_filter = checked(ui.ray_ao_filter);
+    settings.ray_caster_shadows = checked(ui.ray_caster_shadows);
+    settings.ray_dynamic_lights = checked(ui.ray_dynamic_lights);
+    settings.rt_quality = ui.rt_quality;
+    settings.rt_samples = ui.rt_samples;
+    settings.rt_volume = ui.rt_volume;
+    settings.lighting_bounce = ui.lighting_bounce;
     settings.hdr_tonemapping = checked(ui.hdr);
     settings.exposure_ev = static_cast<float>(value(ui.exposure));
     settings.virtual_light_enabled = checked(ui.light);
@@ -393,6 +404,10 @@ void update_backend(Launcher& ui) {
     for (auto* widget : {ui.msaa, ui.anisotropy, ui.gamma, ui.bloom, ui.vsync})
         gtk_widget_set_sensitive(widget, available);
     for (auto* widget : {ui.ray, ui.hdr, ui.light}) gtk_widget_set_sensitive(widget, vulkan);
+    gtk_widget_set_sensitive(ui.lighting, vulkan && ray);
+    // Only the physical pipeline (any quality but Off) has these two effects.
+    for (auto* widget : {ui.ray_caster_shadows, ui.ray_dynamic_lights})
+        gtk_widget_set_sensitive(widget, vulkan && ray && ui.rt_quality);
     gtk_widget_set_sensitive(ui.ray_shadows, vulkan && ray);
     gtk_widget_set_sensitive(ui.ray_reflections, vulkan && ray);
     gtk_widget_set_sensitive(ui.ray_ao, vulkan && ray &&
@@ -439,6 +454,8 @@ void update_backend(Launcher& ui) {
             message += "\nFSR frame generation is unavailable on this configuration.";
         if (!backend->ray) message += "\nHardware ray queries are unavailable. Choose Enhanced for raster rendering.";
         if (!ray) message += "\nRay effects are inactive while ray tracing is off.";
+        if (ray && !ui.rt_quality)
+            message += "\nLighting quality is Off: older ray effects only, without character shadows or flash lights.";
         if (ray && !light) message += "\nDirectional shadows require the optional Enhanced directional light.";
         if (ray) message += "\nContact shadows and area lights work independently of directional shadows.";
         if (!hdr) message += "\nExposure is inactive: HDR tone mapping is off.";
@@ -464,6 +481,79 @@ const Backend* preset_backend(const Launcher& ui, GtkWidget* button) {
     return fallback;
 }
 
+constexpr int balanced_tier = 2;
+static_assert(std::string_view(pusu::lighting_tiers[balanced_tier]) == "balanced");
+
+// One lighting tier (rt_quality 1-5), limited to what this backend supports.
+void apply_tier(pusu::Settings& settings, const Backend& backend, int quality) {
+    const bool fsr = settings.fsr_upscale;
+    pusu::apply_lighting_preset(settings, pusu::lighting_tiers.at(static_cast<std::size_t>(quality)));
+    settings.ray_shadows &= backend.ray_shadows;
+    settings.ray_reflections &= backend.ray_reflections;
+    settings.ray_ao &= backend.ray_ao;
+    settings.ray_gi &= backend.ray_gi;
+    settings.ray_contacts &= backend.ray_contacts;
+    settings.ray_area_lights &= backend.ray_area_lights;
+    settings.ray_ao_filter &= settings.ray_ao && backend.ray_ao_filter;
+    settings.ray_gi_filter &= settings.ray_gi && settings.ray_ao_filter;
+    settings.ray_gi_second_bounce &= settings.ray_gi;
+    settings.bloom &= backend.bloom;
+    settings.hdr_tonemapping &= backend.hdr_tonemapping;
+    // FSR replaces temporal upscaling. With neither, a reduced scale would only blur the image.
+    if (fsr || !backend.temporal_upscale) settings.temporal_upscale = false;
+    if (!fsr && !backend.temporal_upscale) settings.render_scale = 100;
+}
+
+// Show the lighting fields of the given settings. The caller holds ui.updating
+// and calls update_backend afterwards.
+void show_lighting(Launcher& ui, const pusu::Settings& settings) {
+    auto set = [](GtkWidget* widget, bool active) { gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), active); };
+    ui.rt_quality = settings.rt_quality;
+    ui.rt_samples = settings.rt_samples;
+    ui.rt_volume = settings.rt_volume;
+    ui.lighting_bounce = settings.lighting_bounce;
+    // Reference (5) has no entry of its own and shows as Ultra.
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.lighting), std::min(settings.rt_quality, 4));
+    ui.pending_msaa = settings.msaa;
+    ui.sampled_backend.clear();
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui.render_scale), settings.render_scale);
+    g_object_set_data(G_OBJECT(ui.render_scale), "edited", nullptr);
+    set(ui.temporal_upscale, settings.temporal_upscale);
+    set(ui.bloom, settings.bloom);
+    set(ui.hdr, settings.hdr_tonemapping);
+    set(ui.ray, settings.ray_tracing);
+    set(ui.ray_shadows, settings.ray_shadows);
+    set(ui.ray_reflections, settings.ray_reflections);
+    set(ui.ray_ao, settings.ray_ao);
+    set(ui.ray_ao_filter, settings.ray_ao_filter);
+    set(ui.ray_contacts, settings.ray_contacts);
+    set(ui.ray_gi, settings.ray_gi);
+    set(ui.ray_gi_second_bounce, settings.ray_gi_second_bounce);
+    set(ui.ray_gi_filter, settings.ray_gi_filter);
+    set(ui.ray_area_lights, settings.ray_area_lights);
+    set(ui.ray_caster_shadows, settings.ray_caster_shadows);
+    set(ui.ray_dynamic_lights, settings.ray_dynamic_lights);
+}
+
+// The user picked a Lighting quality or switched ray tracing on. Off keeps the
+// ray effect choices and only returns to the legacy path.
+void select_lighting(Launcher& ui, int quality) {
+    const auto* backend = selected(ui);
+    if (!backend || quality < 0) return;
+    if (quality == 0) {
+        ui.rt_quality = 0;
+        update_backend(ui);
+        return;
+    }
+    auto settings = ui.settings;
+    settings.fsr_upscale = gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.fsr_upscale)) != 0;
+    apply_tier(settings, *backend, quality);
+    ui.updating = true;
+    show_lighting(ui, settings);
+    ui.updating = false;
+    update_backend(ui);
+}
+
 void apply_preset(Launcher& ui, GtkWidget* button) {
     if (ui.querying || ui.update_busy) return;
     auto settings = ui.settings;
@@ -471,7 +561,6 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
         const auto* backend = preset_backend(ui, button);
         if (!backend) return;
         const bool enhanced = button != ui.original;
-        const bool rays = button == ui.traced;
         settings.renderer = backend->name;
         settings.msaa = 0;
         for (int samples : backend->msaa_values)
@@ -485,48 +574,32 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
         settings.hdr_tonemapping = enhanced && backend->hdr_tonemapping;
         settings.exposure_ev = 0;
         settings.virtual_light_enabled = false;
-        settings.ray_tracing = rays;
-        settings.ray_shadows = rays && backend->ray_shadows;
-        settings.ray_reflections = rays && backend->ray_reflections;
-        settings.ray_ao = rays && backend->ray_ao;
-        settings.ray_ao_filter = settings.ray_ao && backend->ray_ao_filter;
-        settings.ray_contacts = rays && backend->ray_contacts;
-        settings.ray_gi = rays && backend->ray_gi;
-        settings.ray_gi_second_bounce = false;
-        settings.ray_gi_filter = false;
-        settings.ray_area_lights = rays && backend->ray_area_lights;
+        settings.ray_tracing = settings.ray_shadows = settings.ray_reflections = false;
+        settings.ray_ao = settings.ray_ao_filter = settings.ray_contacts = false;
+        settings.ray_gi = settings.ray_gi_second_bounce = settings.ray_gi_filter = false;
+        settings.ray_area_lights = false;
+        // Raster presets leave the legacy value, so switching ray tracing on later starts at Balanced.
+        settings.rt_quality = 0;
+        if (button == ui.original) settings.ray_caster_shadows = settings.ray_dynamic_lights = false;
+        // Ray-Traced is the Balanced lighting tier on top of the Enhanced filtering choices.
+        if (button == ui.traced) apply_tier(settings, *backend, balanced_tier);
     }
     // Leave UI artwork, resolution, refresh, VSync, audio, input, FOV and lamp parameters alone.
     ui.updating = true;
-    ui.pending_msaa = settings.msaa;
     ui.pending_anisotropy = settings.anisotropy;
-    ui.sampled_backend.clear();
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.renderer), settings.renderer.c_str());
+    show_lighting(ui, settings);
     auto set = [](GtkWidget* widget, bool active) { gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(widget), active); };
     auto number = [](GtkWidget* widget, double value) {
         gtk_spin_button_set_value(GTK_SPIN_BUTTON(widget), value);
         g_object_set_data(G_OBJECT(widget), "edited", nullptr);
     };
-    number(ui.render_scale, settings.render_scale);
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui.fsr_quality), settings.fsr_quality.c_str());
     number(ui.gamma, settings.gamma);
     number(ui.exposure, settings.exposure_ev);
-    set(ui.temporal_upscale, settings.temporal_upscale);
     set(ui.fsr_upscale, settings.fsr_upscale);
     set(ui.fsr_frame_generation, settings.fsr_frame_generation);
-    set(ui.bloom, settings.bloom);
-    set(ui.hdr, settings.hdr_tonemapping);
     set(ui.light, settings.virtual_light_enabled);
-    set(ui.ray, settings.ray_tracing);
-    set(ui.ray_shadows, settings.ray_shadows);
-    set(ui.ray_reflections, settings.ray_reflections);
-    set(ui.ray_ao, settings.ray_ao);
-    set(ui.ray_ao_filter, settings.ray_ao_filter);
-    set(ui.ray_contacts, settings.ray_contacts);
-    set(ui.ray_gi, settings.ray_gi);
-    set(ui.ray_gi_second_bounce, settings.ray_gi_second_bounce);
-    set(ui.ray_gi_filter, settings.ray_gi_filter);
-    set(ui.ray_area_lights, settings.ray_area_lights);
     ui.updating = false;
     update_backend(ui);
 }
@@ -729,6 +802,10 @@ int graphical_launcher(Launcher& ui) {
     ui.settings = pusu::read_settings(ui.settings_path);
     ui.pending_msaa = ui.settings.msaa;
     ui.pending_anisotropy = ui.settings.anisotropy;
+    ui.rt_quality = ui.settings.rt_quality;
+    ui.rt_samples = ui.settings.rt_samples;
+    ui.rt_volume = ui.settings.rt_volume;
+    ui.lighting_bounce = ui.settings.lighting_bounce;
     ui.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(ui.window), "Pusu — Native Game Settings");
     gtk_window_set_default_size(GTK_WINDOW(ui.window), 700, 820);
@@ -766,7 +843,7 @@ int graphical_launcher(Launcher& ui) {
     ui.gamma = number(ui, 9, "_Gamma:", .25, 4, .01, 2, ui.settings.gamma, "Native renderer gamma correction, from 0.25 to 4.");
     ui.bloom = toggle(ui, 10, "_Bloom:", ui.settings.bloom, "Enable bloom only if implemented and supported by the selected renderer.");
     ui.ray = toggle(ui, 11, "Vulkan hardware _ray tracing:", ui.settings.ray_tracing, "Vulkan-only master preference. Unsupported saved requests require an explicit disable; OpenGL preserves this preference without applying it.");
-    ui.ray_shadows = toggle(ui, 12, "Hardware ray _shadows (enhanced light only):", ui.settings.ray_shadows, "Requires the ray tracing master and explicitly enabled Enhanced directional light. Shadows affect only this new light, never original baked shadows.");
+    ui.ray_shadows = toggle(ui, 12, "Hardware ray _shadows:", ui.settings.ray_shadows, "Requires the ray tracing master. With Lighting quality Off, only the Enhanced directional light casts them. Other qualities also shadow level lights. Original baked shadows are kept.");
     ui.ray_reflections = toggle(ui, 13, "Hardware ray re_flections:", ui.settings.ray_reflections, "Requires the ray tracing master. Replaces eligible original captured-cube stages with hardware ray-query reflections; authored probes remain on ray misses.");
     ui.hdr = toggle(ui, 14, "HDR _tone mapping to SDR:", ui.settings.hdr_tonemapping, "Vulkan floating-point light, exposure, Reinhard tone mapping and display transfer. This is not HDR10 monitor output. Ordinary UI is unlit after tone mapping.");
     ui.exposure = number(ui, 15, "Exposure (_EV):", -8, 8, .125, 6, ui.settings.exposure_ev, "Vulkan HDR exposure multiplier 2^EV; inactive when HDR tone mapping is disabled.");
@@ -803,6 +880,19 @@ int graphical_launcher(Launcher& ui) {
     gtk_grid_insert_row(GTK_GRID(ui.grid), 20);
     ui.ray_gi_filter = toggle(ui, 20, "Filter indirect diffuse lighting", ui.settings.ray_gi_filter,
         "Accumulate diffuse lighting on static surfaces. Requires indirect diffuse lighting and filtered ambient occlusion.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 12);
+    ui.lighting = gtk_combo_box_text_new();
+    for (const char* label : {"Off", "Performance", "Balanced", "Quality", "Ultra"})
+        gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(ui.lighting), label);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui.lighting), std::min(ui.settings.rt_quality, 4));
+    attach(ui, 12, "Lighting quality:", ui.lighting,
+        "Off keeps the older ray effects. The other choices light the scene with traced shadows and bounce light, and set render scale, samples and the ray effects below. Higher quality costs more GPU time.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 14);
+    ui.ray_caster_shadows = toggle(ui, 14, "Character and object shadows", ui.settings.ray_caster_shadows,
+        "Characters and moving objects cast ray-traced shadows. Needs a Lighting quality other than Off.");
+    gtk_grid_insert_row(GTK_GRID(ui.grid), 21);
+    ui.ray_dynamic_lights = toggle(ui, 21, "Muzzle flash and explosion lights", ui.settings.ray_dynamic_lights,
+        "Gunfire and explosions light their surroundings. Needs a Lighting quality other than Off.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 7);
     ui.render_scale = number(ui, 7, "Vulkan render scale (%):", 50, 100, 1, 0, ui.settings.render_scale,
         "Render the 3D scene at 50–100% of each display dimension. Menus and HUD stay at full resolution.");
@@ -855,7 +945,7 @@ int graphical_launcher(Launcher& ui) {
     };
     ui.original = preset("_1 Original", "Prefer OpenGL. Use native resolution without added effects or filtering enhancements.");
     ui.enhanced = preset("_2 Enhanced", "Prefer Vulkan raster with supported filtering, MSAA, bloom and tone mapping.");
-    ui.traced = preset("_3 Ray-Traced", "Requires Vulkan ray queries. Enable supported ray effects without adding a directional light.");
+    ui.traced = preset("_3 Ray-Traced", "Requires Vulkan ray queries. Select Balanced lighting quality with every supported ray effect, without adding a directional light.");
     ui.restore = preset("_0 Restore saved", "Restore the last saved preset controls. Leave display, input and audio edits unchanged.");
     gtk_grid_insert_row(GTK_GRID(ui.grid), 1);
     std::error_code pack_error;
@@ -918,7 +1008,18 @@ int graphical_launcher(Launcher& ui) {
     }), &ui);
     g_signal_connect(ui.renderer, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) { update_backend(*static_cast<Launcher*>(value)); }), &ui);
     g_signal_connect(ui.fsr_quality, "changed", G_CALLBACK(+[](GtkComboBox*, gpointer value) { update_backend(*static_cast<Launcher*>(value)); }), &ui);
-    for (auto* widget : {ui.ray, ui.fsr_upscale, ui.fsr_frame_generation, ui.temporal_upscale, ui.ray_shadows, ui.ray_reflections, ui.ray_ao, ui.ray_gi, ui.ray_gi_second_bounce, ui.ray_gi_filter, ui.ray_contacts, ui.ray_area_lights, ui.ray_ao_filter, ui.hdr, ui.light, ui.vsync, ui.bloom})
+    g_signal_connect(ui.lighting, "changed", G_CALLBACK(+[](GtkComboBox* combo, gpointer value) {
+        auto& state = *static_cast<Launcher*>(value);
+        if (state.updating || state.update_busy) return;
+        select_lighting(state, gtk_combo_box_get_active(combo));
+    }), &ui);
+    // Switching ray tracing on from the legacy value selects Balanced. A loaded profile keeps its own value.
+    g_signal_connect(ui.ray, "toggled", G_CALLBACK(+[](GtkToggleButton* button, gpointer value) {
+        auto& state = *static_cast<Launcher*>(value);
+        if (state.updating || state.update_busy || state.rt_quality || !gtk_toggle_button_get_active(button)) return;
+        select_lighting(state, balanced_tier);
+    }), &ui);
+    for (auto* widget : {ui.ray, ui.fsr_upscale, ui.fsr_frame_generation, ui.temporal_upscale, ui.ray_shadows, ui.ray_reflections, ui.ray_ao, ui.ray_gi, ui.ray_gi_second_bounce, ui.ray_gi_filter, ui.ray_contacts, ui.ray_area_lights, ui.ray_ao_filter, ui.ray_caster_shadows, ui.ray_dynamic_lights, ui.hdr, ui.light, ui.vsync, ui.bloom})
         g_signal_connect(widget, "toggled", G_CALLBACK(+[](GtkToggleButton*, gpointer value) {
             update_backend(*static_cast<Launcher*>(value));
         }), &ui);

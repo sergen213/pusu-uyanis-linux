@@ -2,6 +2,20 @@
 
 For 3840×2160 output on an RX 7900 XTX (RADV NAVI31, driver 109064194), start with `lighting_preset=balanced` and `rt_max_height=0`. It kept more detail than Performance at a similar frame rate on the chapter 2 street. Performance offers more GPU headroom. Quality adds a second bounce and ran above 30 FPS here with the virtual sun off. None of these scaled presets shades at native 4K.
 
+## Visible ray tracing over the bake
+
+Ryzen 5950X, RX 7900 XTX (RADV), 3840×2160 output, the fixed chapter 2 walk of `checks/lighting_replay.py --bench`, eight warm-up and 32 measured frames, no VSync, FSR, frame generation, validation or readback. "Before" is main with this work's design note only (a315730), two runs each; "after" is agent/rt at the end of this work (object shadows with probe rays, recovered lamps, effect lights, accumulated bounce with smooth normals, Fresnel glass). GPU time is the main command buffer; FPS also depends on CPU load, which varied on this machine (a second Balanced run gave 93 FPS with the same GPU time).
+
+|Preset and internal size|Native FPS before → after|Main GPU ms before → after|World ms before → after|Guide ms after|
+|---|---|---|---|---|
+|Performance, 1920×1080|128.0 → 117.6|4.51 → 5.72|1.82 → 2.90|1.95|
+|Balanced, 2573×1447 (launcher Ray-Traced)|127.6 → 108.3|6.79 → 8.87|2.69 → 4.50|3.41|
+|Quality, 3187×1793|36.7 → 33.2|27.26 → 29.44|8.58 → 10.26|18.07|
+
+The added time is in the world pass: four probe rays toward the strongest lamp, two toward the next ones and four toward the grid's light for every lit pixel, more only at shadow edges, plus one level-visibility ray for a floor highlight. Those rays use an acceleration structure that holds characters and props without the level, which cut the world pass from 8.2 to 3.9 ms against tracing the full scene with an instance mask. Rays toward a lamp stop short of its fixture; before that every lamp was shadowed by its own housing. Performance and Balanced were limited by the CPU and presentation at about 128 FPS before; the frame rate now follows the GPU on Balanced.
+
+Bounce light is accumulated over frames in the guide pass; a repeated frozen frame copies its stored estimate and traces nothing. Smoothing level normals happens once at load.
+
 ## GPU time in 0.1.12
 
 Compared with 0.1.11 on a Ryzen 9 9950X3D and RX 7900 XTX at 3840×2160 output. Each value is the median of three interleaved chapter 2 walks per build, eight warmup and 32 measured frames per walk. VSync, frame generation, FSR, validation and screenshots were off. These are short comparisons, not sustained gameplay figures.

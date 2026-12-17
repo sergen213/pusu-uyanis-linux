@@ -88,14 +88,13 @@ DRIVER = r"""
                       << "\nLighting camera " << std::hexfloat << pos.x << ' ' << pos.y << ' ' << pos.z << std::defaultfloat << '\n';
             if (bench) break;
 
-            unsigned skies{}, emitter_quads{};
-            for (const auto& surface : scene.level->surfaces) {
-                const auto& m = materials.resolve(scene.level->shaders.at(surface.shader).name, false);
-                if (m.sky != pusu::MaterialSky::none) ++skies;
-                else if (m.surface_light > 0 && surface.lightmap >= 0 && surface.vertex_count == 4 &&
-                         surface.index_count == 6 && !m.passes.empty() && m.deforms.empty()) ++emitter_quads;
-            }
-            std::cerr << "Lighting sky_surfaces " << skies << "\nLighting emitter_candidates " << emitter_quads << '\n';
+            unsigned skies{};
+            for (const auto& surface : scene.level->surfaces)
+                if (materials.resolve(scene.level->shaders.at(surface.shader).name, false).sky != pusu::MaterialSky::none) ++skies;
+            // What the renderer recovered from the bake: lamps in range of the camera plus the sun.
+            const auto recovered = vk->level_lighting();
+            std::cerr << "Lighting sky_surfaces " << skies << "\nLighting emitter_candidates "
+                      << recovered.listed_lamps + (recovered.sun ? 1u : 0u) << "\nLighting sun " << recovered.sun << '\n';
             // No simulation, camera, input, exposure or UI updates inside this block.
             auto capture = [&](const std::string& name, auto change) {
                 auto cfg = settings;
@@ -262,6 +261,7 @@ def main():
     parser.add_argument("--sun", action="store_true")
     parser.add_argument("--rt-off", action="store_true", help="Benchmark the same scaling and post settings without ray tracing")
     parser.add_argument("--max-height", type=int, default=0)
+    parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Extra benchmark settings lines")
     args = parser.parse_args()
     if (args.preset or args.adapt) and not args.bench:
         parser.error("Preset and exposure benchmarks require --bench")
@@ -287,6 +287,9 @@ def main():
         if args.fsr:
             with settings.open("a") as stream:
                 stream.write(f"temporal_upscale=0\nfsr_upscale=1\nfsr_quality={args.fsr}\n")
+        if args.set:
+            with settings.open("a") as stream:
+                stream.write("".join(line + "\n" for line in args.set))
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
                XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy")
     csv_path = out / "gpu.csv"

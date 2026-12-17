@@ -502,6 +502,8 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
         config.ray_shadows!=settings.ray_shadows||config.ray_reflections!=settings.ray_reflections||
         config.ray_ao!=settings.ray_ao||config.ray_contacts!=settings.ray_contacts||
         config.ray_area_lights!=settings.ray_area_lights||config.ray_gi!=settings.ray_gi||
+        config.ray_caster_shadows!=settings.ray_caster_shadows||config.ray_dynamic_lights!=settings.ray_dynamic_lights||
+        config.lighting_bounce!=settings.lighting_bounce||
         (config.ray_gi&&config.ray_gi_second_bounce!=settings.ray_gi_second_bounce)||
         (config.ray_gi&&config.ray_ao&&config.ray_ao_filter&&config.ray_gi_filter!=settings.ray_gi_filter)||
         config.virtual_light_enabled!=settings.virtual_light_enabled||
@@ -924,7 +926,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
         ao_history.camera=camera;
         ao_history.projection=view_projection;
         ao_history.tick=tick_milliseconds;
-        if(receiver_pass||fsr_active)ao_history.phase=gpu_frame.ao[2]+1;
+        if(receiver_pass||fsr_active)ao_history.phase=gpu_frame.ao[2];
     }
     if(fsr_active)commit_fsr_inputs();
 }
@@ -977,6 +979,16 @@ VulkanRenderer::FrameCounts VulkanRenderer::frame_counts() const noexcept{return
 void VulkanRenderer::readback_generated(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch,false,true);}
 bool VulkanRenderer::present(){return state_->present();}
 bool VulkanRenderer::frame_ready() const noexcept{return state_->acquired&&state_->frame_rendered;}
+VulkanRenderer::LevelLighting VulkanRenderer::level_lighting() const noexcept {
+    const auto& c=state_->light_counts;
+    LevelLighting result{c[0],c[1],c[2],c[3],state_->level_sun.has_value(),state_->light_floor.flat,state_->light_floor.value,{}};
+    const auto& rows=state_->gpu_lights;
+    for(std::size_t k=0;k<result.lamps.size()&&k<c[2]&&6+3*k+2<rows.size();++k) {
+        const auto &a=rows[6+3*k],&b=rows[6+3*k+1],&r=rows[6+3*k+2];
+        result.lamps[k]={a[0],a[1],a[2],a[3],b[3],r[0],r[2]};
+    }
+    return result;
+}
 void VulkanRenderer::scene_size(int& width,int& height) const noexcept {
     width=int(state_->scene_target.extent.width);
     height=int(state_->scene_target.extent.height);
