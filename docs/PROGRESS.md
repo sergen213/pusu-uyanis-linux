@@ -4,6 +4,8 @@ The original game media stays on the player's machine. These results describe se
 
 ## What changed
 
+- **0.2.1** fixes water, dying enemies and footsteps. Canal water no longer resets its ripples about every 1.3 seconds, and still water no longer shimmers on its own ([water](WATER.md)). Enemies become [ragdoll bodies](RAGDOLLS.md) the moment they die: they no longer fly off steep ground, and the part that is hit reacts. A head shot snaps the head back, a calf hit buckles the knee, a chest hit staggers the body and a barrel blast throws it. Footsteps now play the sound of the surface underfoot, walking through water leaves rings, and the sound of a body falling plays. Unlike the original, which played enemy steps at full volume, enemy steps come from the enemy's feet and get quieter with distance. Use `--setup` to replace an earlier installation.
+
 - **0.2.0** makes ray-traced lighting visible on the launcher's Ray-Traced preset: character and object shadows, the level's own lamps and sun, muzzle-flash and explosion lights, bounce light and glass reflections. It also removes the black stripes on walls and floors and the bands along window edges. Dead enemies fall as [ragdoll bodies](RAGDOLLS.md), the Sur İçi opening camera no longer starts inside the wall ([cutscene parity](CUTSCENE_PARITY.md)), Vulkan draws [Enhanced water](WATER.md), and the launcher and installer use the game's own look with artwork from your imported data. Use `--setup` to replace an earlier installation.
 
 - **0.1.13** fixes startup on systems without `libmsi-1.0.so.0` and other Ubuntu-specific library versions. The installer carries its own disc readers and installs the launcher and game with their matching media libraries. Use `--setup` to replace an earlier installation.
