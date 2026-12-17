@@ -41,7 +41,9 @@ HDR tonemapping produces SDR output. No minimum CPU speed is established.
 
 ## Usage
 
-After installation, **Open launcher** replaces the installer window. On subsequent starts the AppImage opens the launcher directly.
+The installer and launcher use the game's own look: the menu hall, the red logo and dark settings panels. The installer shows three steps (Choose media, Import, Play) and a red progress bar. After installation, **Open launcher** replaces the installer window. On subsequent starts the AppImage opens the launcher directly.
+
+The launcher has one page per topic (Presets, Display, Image, Lighting, Gameplay, Audio, Updates), with **Play Pusu** always at the bottom. Its page names, menu picture and preset scenes come from your imported game data; without them it falls back to plain fonts and the packaged picture. See [launcher presets](docs/LAUNCHER_PRESETS.md).
 
 Original keeps the 4:3 composition. Enhanced extends the menu and loading pictures beyond the original frame. Menu controls keep their original proportions and click targets. Health and inventory follow the bottom corners. Both modes draw the original square marker in display pixels, without scaling it a second time with the HUD.
 

@@ -4,6 +4,7 @@
 
 #include <gtk/gtk.h>
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <exception>
 #include <filesystem>
@@ -39,6 +40,9 @@ struct Installer {
     GtkWidget *window{}, *source{}, *destination{}, *desktop{}, *desktop_enabled{};
     GtkWidget *install{}, *launch{}, *progress{}, *status{};
     GtkWidget* input_grid{};
+    std::array<GtkWidget*, 3> steps{};
+    pusu::Surface art, logo;
+    cairo_rectangle_int_t art_band{};
     bool busy{};
     fs::path installed_directory;
     std::mutex mutex;
@@ -46,16 +50,64 @@ struct Installer {
     std::string message;
 };
 
+// Installer styling on top of the shared setup stylesheet: condensed heading, step strip, large actions.
+constexpr const char* installer_css = R"css(
+.pusu label.heading { font-family: Oswald, "Bebas Neue", "Fira Sans Condensed", "Roboto Condensed",
+  "Liberation Sans Narrow", "DejaVu Sans Condensed", sans-serif; font-weight: 800; font-size: 25pt; color: #f2f2f2; }
+.pusu .step label { color: #8c8c8e; font-weight: bold; }
+.pusu .step label.step-badge { background-color: rgba(72, 72, 76, 0.95); color: #d2d2d4; border-radius: 12px;
+  min-width: 24px; min-height: 24px; }
+.pusu .step.current label { color: #f2f2f2; }
+.pusu .step.current label.step-badge { background-color: @pusu_blood; color: #ffffff; }
+.pusu .step.done label.step-badge { background-color: rgba(142, 0, 0, 0.45); color: #f0f0f0; }
+.pusu .step-line { background-color: rgba(130, 130, 134, 0.6); min-height: 2px; min-width: 26px; }
+.pusu .field-label { font-weight: bold; margin-top: 6px; }
+.pusu button.action { min-height: 46px; min-width: 170px; font-size: 12.5pt; font-weight: bold; }
+.pusu label.status { color: #d0d0d2; }
+)css";
+
+// Label above its entry; the entry's browse button sits to its right on the same line.
 GtkWidget* labelled_entry(GtkWidget* grid, int row, const char* label_text) {
     auto* label = gtk_label_new_with_mnemonic(label_text);
     auto* entry = gtk_entry_new();
     gtk_entry_set_activates_default(GTK_ENTRY(entry), TRUE);
     gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_style_context_add_class(gtk_widget_get_style_context(label), "field-label");
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), entry);
     gtk_widget_set_hexpand(entry, TRUE);
-    gtk_grid_attach(GTK_GRID(grid), label, 0, row, 1, 1);
-    gtk_grid_attach(GTK_GRID(grid), entry, 1, row, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), label, 0, row, 2, 1);
+    gtk_grid_attach(GTK_GRID(grid), entry, 0, row + 1, 1, 1);
     return entry;
+}
+
+// Step strip: Choose media → Import → Play, following the installer's existing states only.
+void set_step(Installer& ui, std::size_t current) {
+    for (std::size_t i = 0; i < ui.steps.size(); ++i) {
+        auto* style = gtk_widget_get_style_context(ui.steps[i]);
+        gtk_style_context_remove_class(style, "current");
+        gtk_style_context_remove_class(style, "done");
+        if (i < current) gtk_style_context_add_class(style, "done");
+        else if (i == current) gtk_style_context_add_class(style, "current");
+    }
+}
+
+gboolean draw_installer_backdrop(GtkWidget* widget, cairo_t* cr, gpointer value) {
+    const auto& ui = *static_cast<Installer*>(value);
+    const double w = gtk_widget_get_allocated_width(widget), h = gtk_widget_get_allocated_height(widget);
+    cairo_set_source_rgb(cr, .05, .05, .055);
+    cairo_paint(cr);
+    // The packaged menu illustration (hall and logo) fills the window, anchored at the logo side.
+    if (ui.art) pusu::paint_cover(cr, ui.art.get(), ui.art_band, 0, 0, w, h, 0);
+    else if (ui.logo) pusu::paint_cover(cr, ui.logo.get(), {0, 0, cairo_image_surface_get_width(ui.logo.get()),
+        cairo_image_surface_get_height(ui.logo.get())}, 40, 40, 300, 300);
+    auto* wash = cairo_pattern_create_linear(0, 0, w, 0);
+    cairo_pattern_add_color_stop_rgba(wash, std::min(1.0, 360 / w), .04, .04, .045, 0);
+    cairo_pattern_add_color_stop_rgba(wash, std::min(1.0, 600 / w), .04, .04, .045, .84);
+    cairo_pattern_add_color_stop_rgba(wash, 1, .04, .04, .045, .88);
+    cairo_set_source(cr, wash);
+    cairo_paint(cr);
+    cairo_pattern_destroy(wash);
+    return FALSE;
 }
 
 void choose(GtkButton* button, gpointer value) {
@@ -88,7 +140,7 @@ void browse(GtkWidget* grid, int row, GtkWidget* entry, bool source, Installer& 
     g_object_set_data(G_OBJECT(button), "source", GINT_TO_POINTER(source));
     g_object_set_data(G_OBJECT(button), "entry", entry);
     g_signal_connect(button, "clicked", G_CALLBACK(choose), &state);
-    gtk_grid_attach(GTK_GRID(grid), button, 2, row, 1, 1);
+    gtk_grid_attach(GTK_GRID(grid), button, 1, row + 1, 1, 1);
 }
 
 struct ImportJob { Installer* ui; pusu::InstallRequest request; };
@@ -121,7 +173,13 @@ void install_complete(GObject*, GAsyncResult* result, gpointer data) {
     gtk_widget_set_sensitive(ui.desktop, gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(ui.desktop_enabled)));
     gtk_widget_set_sensitive(ui.install, TRUE);
     gtk_widget_set_sensitive(ui.launch, ok);
+    set_step(ui, ok ? 2 : 0);
     if (ok) {
+        // Opening the launcher is now the main action.
+        gtk_style_context_remove_class(gtk_widget_get_style_context(ui.install), "primary");
+        gtk_style_context_add_class(gtk_widget_get_style_context(ui.install), "ghost");
+        gtk_style_context_remove_class(gtk_widget_get_style_context(ui.launch), "ghost");
+        gtk_style_context_add_class(gtk_widget_get_style_context(ui.launch), "primary");
         gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(ui.progress), 1);
         gtk_label_set_text(GTK_LABEL(ui.status), "Installation complete. Open the launcher to configure and play Pusu.");
         gtk_widget_grab_focus(ui.launch);
@@ -149,6 +207,7 @@ void start_install(GtkButton*, gpointer data) {
             throw std::runtime_error("Choose a desktop shortcut directory, or disable the desktop shortcut.");
         ui.installed_directory = fs::absolute(request.destination).lexically_normal();
         ui.busy = true;
+        set_step(ui, 1);
         gtk_widget_set_sensitive(ui.input_grid, FALSE);
         for (auto* widget : {ui.source, ui.destination, ui.desktop_enabled, ui.desktop, ui.install, ui.launch})
             gtk_widget_set_sensitive(widget, FALSE);
@@ -174,37 +233,70 @@ int graphical_install(const std::string& launch_error = {}) {
     Installer ui;
     ui.window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     gtk_window_set_title(GTK_WINDOW(ui.window), "Pusu — Native Linux Installation");
-    gtk_window_set_default_size(GTK_WINDOW(ui.window), 760, 520);
-    gtk_container_set_border_width(GTK_CONTAINER(ui.window), 18);
-    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
-    gtk_container_add(GTK_CONTAINER(ui.window), box);
-    const auto artwork = pusu::executable_directory() / "../share/pusu/installer.png";
-    GdkPixbuf* image = nullptr;
-    try { image = pusu::load_setup_artwork(artwork, 700, 220); }
-    catch (...) { gtk_widget_destroy(ui.window); throw; }
-    auto* banner = gtk_image_new_from_pixbuf(image);
-    g_object_unref(image);
-    atk_object_set_name(gtk_widget_get_accessible(banner), "Original Pusu game artwork");
-    gtk_box_pack_start(GTK_BOX(box), banner, FALSE, FALSE, 0);
-    auto* instructions = gtk_label_new("Import only original Pusu media you own. This independent native Linux implementation\nimports assets locally and runs no Windows programs. Original artwork and assets retain\ntheir owners' rights; importing does not accept or change any licence terms.");
+    gtk_window_set_default_size(GTK_WINDOW(ui.window), 1100, 680);
+    pusu::install_setup_style(ui.window, installer_css);
+    const auto share = pusu::executable_directory() / "../share/pusu";
+    if ((ui.art = pusu::load_png_surface(share / "installer.png"))) ui.art_band = pusu::picture_band(ui.art.get());
+    else ui.logo = pusu::load_png_surface(share / "pusu.png");
+    auto* root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_container_add(GTK_CONTAINER(ui.window), root);
+    g_signal_connect(root, "draw", G_CALLBACK(draw_installer_backdrop), &ui);
+    auto* artwork = gtk_drawing_area_new();
+    gtk_widget_set_size_request(artwork, 430, -1);
+    atk_object_set_name(gtk_widget_get_accessible(artwork), "Original Pusu game artwork");
+    gtk_box_pack_start(GTK_BOX(root), artwork, FALSE, FALSE, 0);
+    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_set_margin_top(box, 34);
+    gtk_widget_set_margin_bottom(box, 28);
+    gtk_widget_set_margin_start(box, 40);
+    gtk_widget_set_margin_end(box, 40);
+    gtk_box_pack_start(GTK_BOX(root), box, TRUE, TRUE, 0);
+    auto* heading = gtk_label_new("NATIVE LINUX INSTALLATION");
+    gtk_style_context_add_class(gtk_widget_get_style_context(heading), "heading");
+    gtk_label_set_xalign(GTK_LABEL(heading), 0);
+    gtk_box_pack_start(GTK_BOX(box), heading, FALSE, FALSE, 0);
+    auto* steps = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
+    const std::array<const char*, 3> step_names{"Choose media", "Import", "Play"};
+    for (std::size_t i = 0; i < step_names.size(); ++i) {
+        if (i) {
+            auto* line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+            gtk_style_context_add_class(gtk_widget_get_style_context(line), "step-line");
+            gtk_widget_set_valign(line, GTK_ALIGN_CENTER);
+            gtk_box_pack_start(GTK_BOX(steps), line, FALSE, FALSE, 0);
+        }
+        auto* step = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        gtk_style_context_add_class(gtk_widget_get_style_context(step), "step");
+        auto* badge = gtk_label_new(std::to_string(i + 1).c_str());
+        gtk_style_context_add_class(gtk_widget_get_style_context(badge), "step-badge");
+        gtk_box_pack_start(GTK_BOX(step), badge, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(step), gtk_label_new(step_names[i]), FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(steps), step, FALSE, FALSE, 0);
+        ui.steps[i] = step;
+    }
+    set_step(ui, 0);
+    gtk_box_pack_start(GTK_BOX(box), steps, FALSE, FALSE, 4);
+    auto* instructions = gtk_label_new("Import only original Pusu media you own. This independent native Linux implementation imports assets locally and runs no Windows programs. Original artwork and assets retain their owners' rights; importing does not accept or change any licence terms.");
+    gtk_style_context_add_class(gtk_widget_get_style_context(instructions), "dim");
     gtk_label_set_line_wrap(GTK_LABEL(instructions), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(instructions), 0);
     gtk_box_pack_start(GTK_BOX(box), instructions, FALSE, FALSE, 0);
     auto* grid = gtk_grid_new();
     ui.input_grid = grid;
-    gtk_grid_set_row_spacing(GTK_GRID(grid), 10);
-    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
-    gtk_box_pack_start(GTK_BOX(box), grid, FALSE, FALSE, 0);
+    gtk_grid_set_row_spacing(GTK_GRID(grid), 6);
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
+    gtk_box_pack_start(GTK_BOX(box), grid, FALSE, FALSE, 4);
     ui.source = labelled_entry(grid, 0, "Disc _image:");
     browse(grid, 0, ui.source, true, ui);
-    ui.destination = labelled_entry(grid, 1, "_Installation folder:");
+    ui.destination = labelled_entry(grid, 2, "_Installation folder:");
     gtk_entry_set_text(GTK_ENTRY(ui.destination), pusu::user_data_directory().c_str());
-    browse(grid, 1, ui.destination, false, ui);
-    ui.desktop = labelled_entry(grid, 2, "_Desktop folder:");
+    browse(grid, 2, ui.destination, false, ui);
+    ui.desktop_enabled = gtk_check_button_new_with_mnemonic("Create a desktop _shortcut (in addition to the applications menu)");
+    gtk_widget_set_margin_top(ui.desktop_enabled, 8);
+    gtk_grid_attach(GTK_GRID(grid), ui.desktop_enabled, 0, 4, 2, 1);
+    ui.desktop = labelled_entry(grid, 5, "_Desktop folder:");
     if (const char* desktop = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP)) gtk_entry_set_text(GTK_ENTRY(ui.desktop), desktop);
     gtk_widget_set_sensitive(ui.desktop, FALSE);
-    browse(grid, 2, ui.desktop, false, ui);
-    ui.desktop_enabled = gtk_check_button_new_with_mnemonic("Create a desktop _shortcut (in addition to the applications menu)");
-    gtk_grid_attach(GTK_GRID(grid), ui.desktop_enabled, 0, 3, 3, 1);
+    browse(grid, 5, ui.desktop, false, ui);
     g_signal_connect(ui.desktop_enabled, "toggled", G_CALLBACK(+[](GtkToggleButton* button, gpointer value) {
         auto& state = *static_cast<Installer*>(value);
         gtk_widget_set_sensitive(state.desktop, !state.busy && gtk_toggle_button_get_active(button));
@@ -212,19 +304,27 @@ int graphical_install(const std::string& launch_error = {}) {
     ui.progress = gtk_progress_bar_new();
     gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(ui.progress), TRUE);
     atk_object_set_name(gtk_widget_get_accessible(ui.progress), "Installation progress");
+    gtk_widget_set_margin_top(ui.progress, 10);
     gtk_box_pack_start(GTK_BOX(box), ui.progress, FALSE, FALSE, 0);
     ui.status = gtk_label_new("Choose an image and destination, then select Install.");
+    gtk_style_context_add_class(gtk_widget_get_style_context(ui.status), "status");
     gtk_label_set_line_wrap(GTK_LABEL(ui.status), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(ui.status), 85);
     gtk_label_set_selectable(GTK_LABEL(ui.status), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ui.status), 0);
     gtk_box_pack_start(GTK_BOX(box), ui.status, FALSE, FALSE, 0);
     auto* buttons = gtk_button_box_new(GTK_ORIENTATION_HORIZONTAL);
     gtk_button_box_set_layout(GTK_BUTTON_BOX(buttons), GTK_BUTTONBOX_END);
+    gtk_box_set_spacing(GTK_BOX(buttons), 14);
     ui.install = gtk_button_new_with_mnemonic("_Install");
     gtk_widget_set_can_default(ui.install, TRUE);
     gtk_window_set_default(GTK_WINDOW(ui.window), ui.install);
     ui.launch = gtk_button_new_with_mnemonic("_Open launcher");
     gtk_widget_set_sensitive(ui.launch, FALSE);
+    for (auto [button, role] : {std::pair{ui.install, "primary"}, std::pair{ui.launch, "ghost"}}) {
+        gtk_style_context_add_class(gtk_widget_get_style_context(button), "action");
+        gtk_style_context_add_class(gtk_widget_get_style_context(button), role);
+    }
     gtk_container_add(GTK_CONTAINER(buttons), ui.install);
     gtk_container_add(GTK_CONTAINER(buttons), ui.launch);
     gtk_box_pack_end(GTK_BOX(box), buttons, FALSE, FALSE, 0);
