@@ -1,0 +1,121 @@
+# Enhanced water
+
+With `water_quality=1` (the default) and the Vulkan renderer, every visible liquid is drawn as real water: you see
+the bed through shallow pools, deep water takes the liquid's own colour, the room is mirrored in it, lamps glint on
+it, light ripples over the bed, and footsteps, landings, bullets and drips leave rings that spread and bounce off the
+pool's walls. Almost all water in this game is still, so pools stay nearly flat. Only the canal in Sur içi drifts,
+and the open harbour sea moves in a slow, low swell.
+
+`water_quality=0`, the launcher's "1 Original" preset and the OpenGL renderer draw the original water passes,
+pixel for pixel. The launcher toggle is "Enhanced water (Vulkan)" under Bloom; it is greyed out for OpenGL.
+
+The look is a port of OpenUnderworld's Enhanced water (its shaders `water.frag`, `waves.glsl`, `water_surface.glsl`
+and `water_field.comp`), whose surface model comes from smallcableboi's CC0 "Realistic Water with Traced and Simple
+Reflection and Refraction V2". It is tuned for calm water: no ocean spectrum, no whitecaps, no tessellation and no
+view from below the surface, since the camera never goes under water here.
+
+## What is drawn
+
+- **Refraction.** The scene behind the water is copied once the opaque world and the characters are drawn. Water at
+  least a quarter of a metre deep traces its refracted ray through that copy. Shallower water, and the open sea, offset
+  the copy by the surface slope. With ray tracing on, a refracted ray that leaves the screen or passes behind a
+  foreground object is traced through the level.
+- **Colour.** Each liquid keeps its authored look: its base pass tint is the colour deep water tends to, and its
+  authored opacity is the share of the bed hidden through 0.4 m of water. Light is absorbed along the refracted path,
+  so shallows are clear and depth darkens toward the tint. The open sea has no authored body colour; it uses a murky
+  harbour teal under its own baked light.
+- **Reflection.** Fresnel-weighted. The level's cube capture is the fallback; a screen-space march finds nearer
+  geometry, and with ray tracing on the reflection is traced. Reflections fade in over the first 20 cm from a shore,
+  and the last 2 cm of water blend softly into the bed.
+- **Glints.** The light grid's dominant light gives a broad sheen, the added directional light (when enabled) a sharp
+  highlight, and the level's emissive lamps a highlight each.
+- **Caustics.** Light focused by the surface ripples over the bed, sharpest about a third of a metre down and fading
+  past ten metres. Rings focus the same light. The deep open sea has none.
+- **Waves.** Two slow, crossing noise layers (read from a small tiling texture drawn once). Puddles ripple least,
+  still pools a little more, the canal drifts with its authored scroll, and the sea adds two long crossing swells.
+- **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera. Footsteps
+  and standing bodies, landings, bodies falling in, bullets and colliding particles kick it. Cells outside every water
+  surface at the field's height are walls, so rings bounce off pool edges and never cross into the next room. The field
+  rests 12 seconds after the last disturbance and costs nothing then. The original splash particles still play.
+
+Still pools and the canal are drawn from their rest pose: the authored vertex wave would open cracks between a
+surface's patch strips. The sea keeps its authored heave.
+
+Translucent world surfaces lying wholly above every visible water surface, seen from above, are drawn after the
+water so it cannot hide them. Particles are always drawn after it.
+
+## Classification
+
+`water_look` in [`src/water.cpp`](../src/water.cpp) decides per shader. Only `textures/3te_liquid/*` shaders that
+draw something count; zero-pass markers (sound triggers, the hidden `shd_su` sheets), falls and wet decals stay
+original.
+
+| Kind | Rule | Ripple | Swell |
+|---|---|---|---|
+| still | default | 0.25 | none |
+| flowing | the base image pass scrolls | 0.5 | none |
+| sea | the first pass is an unblended environment pass | 0.8 | 5 units |
+
+Overrides by name:
+
+| Shader | Kind | Ripple | Where |
+|---|---|---|---|
+| `shd_kanal_suyu` | flowing | 0.5 | Sur içi canal, the only stream |
+| `shd_sea_haydarpasa` | sea | 0.8 | Haydarpaşa harbour |
+| `shd_sea_01` | sea | 0.8 | Black Sea (karadeniz) |
+| `shd_sea_03` | still | 0.4 | sheltered cave mouth (magara_1) |
+| `shd_dirty_water_01`, `_07` | still | 0.16 | small puddles |
+
+Ripple 1 is OpenUnderworld's reference pool; nothing here reaches it.
+
+## Cost
+
+GPU frame time added at 3840 × 2160 on a Radeon RX 7900 XTX (RADV), Vulkan raster, against `water_quality=0` at the
+same camera ([`checks/water_view.py`](../checks/water_view.py) `--bench`). Runs vary by about ±0.05 ms, more when
+another program uses the GPU; harbour, open sea and cell were run three times (median, or the range seen).
+
+| View | Chapter | Original (ms) | Added (ms) |
+|---|---|---|---|
+| cell | askeri_us_1 | 1.39 | 0.63 (0.40–0.65) |
+| green pool | askeri_us_1 | 3.13 | 0.45 |
+| canal | surlar_3 | 2.06 | 0.33 |
+| cellar | surlar_4 | 1.37 | 0.41 |
+| well | surlar_4 | 1.04 | 0.39 |
+| puddle | surlar_1 | 1.69 | 0.20 |
+| cave pool | magara_1 | 1.27 | 0.35 |
+| cave lake | magara_2 | 3.26 | 0.49 |
+| harbour | haydarpasa_limani | 1.67 | 0.64 (0.64–0.66) |
+| open sea | haydarpasa_limani | 0.63 | 0.53 (0.52–0.55) |
+
+A view without water costs nothing: no pass split, no copy, no field step.
+
+## How it is checked
+
+- `check_water` (CTest `water`): classification, the event recorder, the wave field's rest/kick/idle rules, bodies
+  and rings, the wall sheets and dropping events while no water is in view.
+- [`checks/water_view.py`](../checks/water_view.py): fixed cameras over every water spot. Each view captures the
+  original passes, the enhanced surface and two frames of a ring, under Vulkan synchronization validation. Options:
+  `--rays`, `--preset`, `--msaa`, `--scale`, `--fsr`, `--framegen`, `--hdr 0`, `--fog` (forced linear fog),
+  `--bench` with `--width 3840 --height 2160`.
+- [`checks/water_play.py`](../checks/water_play.py): real gameplay, no injected disturbance. askeri_us_1 opens with
+  the player in the flooded cell under its opening fade (`--no-ui`); the script walks, looks down and fires at the
+  water. `--strip N` captures the walk, `--camera` watches from a fixed point.
+- `checks/launcher_presets.py` covers the toggle and the presets (Original turns it off, the others on).
+
+Both scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. The last pass of all of them was clean:
+validation reported nothing with ray tracing on, every lighting preset, MSAA 4, render scale 75, FSR with frame
+generation, HDR off and fog; `water_quality=0` matched `main` pixel for pixel on Vulkan (cell, cave lake) and
+OpenGL was unchanged.
+
+`PUSU_WATER_DEBUG` shows one input: 1 normals, 2 refraction (green traced, magenta guessed, blue path length),
+3 reflection confidence, 4 glints, 5 Fresnel, 6 the wave field, 7 depth / directed light / shore. 8 or more only logs
+the bodies and how many surfaces were deferred each frame.
+
+## Limits
+
+- The camera never goes under water, so the view from below is not drawn.
+- `shd_sea_01` is classified but unchecked: karadeniz cannot be started with `--chapter`.
+- A translucent surface that reaches below the water and stands in front of it is still drawn before the water.
+- In dim, very shallow water (the cell) rings read mainly where a lamp or window is mirrored.
+- Ray-traced refraction shows the hit surface as the shared hit evaluator lights it, which can differ slightly from
+  the raster image next to it.

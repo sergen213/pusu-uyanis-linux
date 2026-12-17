@@ -66,11 +66,25 @@ PROBE = r"""
                     std::cerr << "Water event " << f << ' ' << e.position.x << ' ' << e.position.y << ' ' << e.position.z
                               << ' ' << e.strength << '\n';
                 // Every scripted frame is drawn and presented here, outside the normal self-test bookkeeping.
-                const bool keep = f == @WALK@ - 3 || f == @WALK@ + 40 || f == @WALK@ + 62;
-                // A chapter's opening fade is interface: --no-ui leaves it out of the captures.
-                renderer.render(scene, keep && @NOUI@ ? std::span<const pusu::InterfaceQuad>{} : interface.draw_data());
+                const bool strip = @STRIP@ > 0 && f >= 0 && f < @WALK@ - 3 && f % (@STRIP@ > 0 ? @STRIP@ : 1) == 0;
+                const bool keep = strip || f == @WALK@ - 3 || f == @WALK@ + 40 || f == @WALK@ + 62;
+                // A chapter's opening fade is interface: --no-ui leaves it out of the captures. --camera watches
+                // the captures from a fixed point; the game itself keeps its own camera.
+                auto view = scene;
+                const float camera[6]{@CAMERA@};
+                if (keep && (camera[0] != 0 || camera[1] != 0 || camera[2] != 0)) {
+                    const pusu::Vec3 eye{camera[0], camera[1], camera[2]}, target{camera[3], camera[4], camera[5]};
+                    const auto forward = pusu::normalized(target - eye);
+                    const auto right = pusu::normalized(pusu::cross(forward, pusu::Vec3{0, 0, 1}));
+                    const auto up = pusu::cross(right, forward);
+                    view.camera.position = eye;
+                    view.camera.frame0 = {right.x, right.y, right.z, 0, up.x, up.y, up.z, 0,
+                                          -forward.x, -forward.y, -forward.z, 0, eye.x, eye.y, eye.z, 1};
+                    view.camera.view = pusu::inverse_rigid(view.camera.frame0);
+                }
+                renderer.render(view, keep && @NOUI@ ? std::span<const pusu::InterfaceQuad>{} : interface.draw_data());
                 if (!renderer.vulkan()->frame_ready()) throw std::runtime_error("Water play frame unavailable");
-                if (keep) { screenshot(window, renderer.vulkan()); ++captures; }
+                if (keep) { screenshot(window, renderer.vulkan()); if (!strip) ++captures; }
                 if (!renderer.present()) throw std::runtime_error("Water play present failed");
                 interface.console_presented(scene.tick_milliseconds);
                 renderer.after_present(scene, interface.draw_data());
@@ -82,7 +96,7 @@ PROBE = r"""
 NAMES = ("walking", "firing", "rings")
 
 
-def build(build_dir, scratch, walk, look, turn, turns, start, no_ui):
+def build(build_dir, scratch, walk, look, turn, turns, start, no_ui, strip, camera):
     """The game's main with the script: same flags and libraries as pusu-game; its own objects are never touched."""
     main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
     source = main.read_text()
@@ -93,7 +107,9 @@ def build(build_dir, scratch, walk, look, turn, turns, start, no_ui):
             raise RuntimeError(f"Review game_main.cpp before scripting water play: {anchor}")
     fill = lambda text: (text.replace("@WALK@", str(walk)).replace("@LOOK@", f"{float(look)}f")
                          .replace("@TURNS@", str(turns)).replace("@TURN@", f"{float(turn)}f")
-                         .replace("@START@", str(start)).replace("@NOUI@", "true" if no_ui else "false"))
+                         .replace("@START@", str(start)).replace("@NOUI@", "true" if no_ui else "false")
+                         .replace("@STRIP@", str(strip))
+                         .replace("@CAMERA@", ", ".join(f"{float(v)}f" for v in camera)))
     source = (source.replace(hook, hook + fill(INPUT)).replace(timer, "const double elapsed = 1.0/30;")
               .replace(ANCHOR, fill(PROBE) + ANCHOR))
     driver = scratch / "play.cpp"
@@ -135,8 +151,12 @@ def play(binary, data, run, chapter, args):
             or any(error in text for error in ("Validation Error", "SYNC-HAZARD", "VUID-"))):
         raise RuntimeError(f"Missing or failed Vulkan validation in {log}")
     paths = sorted(run.glob("pusu-chapter-*/pusu/screenshots/pusu-*.png"))
-    if len(paths) != len(NAMES):
-        raise RuntimeError(f"Expected {len(NAMES)} captures in {run}, found {len(paths)}")
+    strips = len(range(0, args.walk - 3, args.strip)) if args.strip > 0 else 0
+    if len(paths) != len(NAMES) + strips:
+        raise RuntimeError(f"Expected {len(NAMES) + strips} captures in {run}, found {len(paths)}")
+    for index, path in enumerate(paths[:strips]):
+        Image.open(path).convert("RGB").save(run / f"strip-{index:02d}.png")
+    paths = paths[strips:]
     images = {}
     for name, path in zip(NAMES, paths):
         images[name] = Image.open(path).convert("RGB")
@@ -165,6 +185,9 @@ if __name__ == "__main__":
     parser.add_argument("--turns", type=int, default=0, help="updates spent turning before the walk")
     parser.add_argument("--start", type=int, default=0, help="first chapter tick (ms) of the script")
     parser.add_argument("--no-ui", action="store_true", help="captures without the interface (opening fades)")
+    parser.add_argument("--camera", type=float, nargs=6, default=[0.0] * 6, metavar=("X", "Y", "Z", "TX", "TY", "TZ"),
+                        help="watch the captures from this fixed eye and target (world units)")
+    parser.add_argument("--strip", type=int, default=0, help="also capture every N updates of the walk (strip-NN.png)")
     parser.add_argument("--rays", action="store_true")
     parser.add_argument("--preset", default="")
     parser.add_argument("--quality", type=int, default=1)
@@ -182,7 +205,7 @@ if __name__ == "__main__":
     binary = scratch / "bin/probe"
     if not binary.exists():
         scratch.mkdir(mode=0o700, parents=True, exist_ok=True)
-        binary = build(args.build.resolve(), scratch, args.walk, args.look, args.turn, args.turns, args.start, args.no_ui)
+        binary = build(args.build.resolve(), scratch, args.walk, args.look, args.turn, args.turns, args.start, args.no_ui, args.strip, args.camera)
     if args.build_only:
         print(binary)
         raise SystemExit(0)

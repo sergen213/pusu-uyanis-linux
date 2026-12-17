@@ -20,6 +20,7 @@ The original game media stays on the player's machine. These results describe se
 - **Opening and checkpoints** — The opening now samples a newly started first-draw camera clip on the following animation pass. The hallway replay records which collision stopped the player and verifies the actual checkpoint reload through the menu.
 - **Controls** — Keyboard menus, a mapped controller and isolated chapter starts support repeatable checks. The optional SDL3 display probe leaves the running game on SDL2.
 - **Vulkan** — Optional ray-query lighting, temporal filtering, render scaling, [FSR 3.1.6 and frame generation](FSR.md) are configurable separately from normal gameplay. Generation interpolates the world before drawing the current HUD on both images.
+- **Water** — On Vulkan, [Enhanced water](WATER.md) draws every liquid with refraction, depth tint, reflections, glints, caustics and rings from footsteps, bullets and drips that stop at pool walls. Still pools stay calm. Each checked view adds 0.2 to 0.66 ms of GPU time at 4K output; `water_quality=0` and OpenGL draw the original passes unchanged.
 - **Installation** — The importer, launcher and game coordinate access to an active installation. Packaging policy tests cover the activity marker. Distribution and release checks remain separate.
 
 ## Verification

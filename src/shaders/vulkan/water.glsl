@@ -297,7 +297,8 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     float clarity=max(max(murk.r,murk.g),murk.b);
     bool murky=open||clarity<0.004;
     // A bed that barely shows through needs no exact refraction: the offset guess below stands in for the march.
-    bool march=!murky&&clarity>0.05&&depth>0.25*kWaterM;
+    // So does the open sea, rippled and dark, whose bed shows at most along the quay.
+    bool march=!murky&&kind!=3&&clarity>0.05&&depth>0.25*kWaterM;
     vec2 ruv=uv,huv;
     float path=0.0,ht;
     bool traced=false;

@@ -135,5 +135,29 @@ int main() {
         const std::vector<WaterWader> high{{{100, 100, 220}, 11.0f, 98.0f, 9}};
         assert(!bridge.frame(1.0, focus, surfaces, {}, high));
     }
+    // The open water the field may carry waves over: sheets at its height reaching into its window. The next room's
+    // pool at the same height counts; a pool a floor below and one far outside the window do not.
+    {
+        using namespace water_field;
+        const std::vector<Sheet> surfaces{{{{0, 0, 100}, {400, 300, 100}}}, {{{420, 0, 104}, {700, 300, 104}}},
+                                          {{{0, 0, -300}, {400, 300, -300}}}, {{{9000, 0, 100}, {9400, 300, 100}}}};
+        Stepper stepper;
+        const std::vector<WaterDisturbance> shot{{{200, 150, 100}, {0, 0, -1}, 0.6f, 1}};
+        const auto step = stepper.frame(1.0, {200, 150, 160}, surfaces, shot, {});
+        assert(step && step->sheets.size() == 2);
+        assert(step->sheets[0] == (SheetRect{0, 0, 400, 300}) && step->sheets[1] == (SheetRect{420, 0, 700, 300}));
+    }
+    // With no water in view the field rests and drops what happened meanwhile; looking back kicks nothing late.
+    {
+        using namespace water_field;
+        const std::vector<Sheet> surfaces{{{{0, 0, 100}, {400, 300, 100}}}};
+        Stepper stepper;
+        const std::vector<WaterDisturbance> shot{{{200, 150, 100}, {0, 0, -1}, 0.6f, 1}};
+        assert(stepper.frame(1.0, {200, 150, 160}, surfaces, shot, {}) && stepper.active());
+        const std::vector<WaterDisturbance> unseen{shot[0], {{100, 100, 100}, {0, 0, -1}, 0.6f, 2}};
+        stepper.skip(unseen);
+        assert(!stepper.active());
+        assert(!stepper.frame(1.5, {200, 150, 160}, surfaces, unseen, {}));
+    }
     return 0;
 }
