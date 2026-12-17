@@ -27,7 +27,8 @@ namespace pusu {
 struct CutsceneProbe {
     struct Step { std::uint32_t tick; std::string kind, name; std::uint32_t value; };
     std::vector<Step> plan;
-    std::size_t next{};
+    std::vector<std::uint32_t> shots;
+    std::size_t next{}, next_shot{};
     std::uint32_t end{}, frame{}, captured{}, last_capture{}, bad_run{};
     std::unique_ptr<CollisionWorld> world;
     const Level* level{};
@@ -35,6 +36,8 @@ struct CutsceneProbe {
     CutsceneProbe() {
         log.open(std::getenv("PUSU_PROBE_LOG"));
         end = std::uint32_t(std::atoll(std::getenv("PUSU_PROBE_END_MS")));
+        std::istringstream ticks(std::getenv("PUSU_PROBE_SHOTS") ? std::getenv("PUSU_PROBE_SHOTS") : "");
+        for (std::string tick; std::getline(ticks, tick, ',');) if (!tick.empty()) shots.push_back(std::uint32_t(std::atoll(tick.c_str())));
         std::istringstream steps(std::getenv("PUSU_PROBE_PLAN") ? std::getenv("PUSU_PROBE_PLAN") : "");
         for (std::string item; std::getline(steps, item, ';');) {
             if (item.empty()) continue;
@@ -68,7 +71,10 @@ struct CutsceneProbe {
         if (!scene.level) return false;
         if (level != scene.level) { level = scene.level; world = std::make_unique<CollisionWorld>(*level); }
         const bool cine = game.cinematic_ || game.selected_camera_;
-        if (!cine && frame % 30) return false;
+        // Explicit capture times give before/after pairs at the same tick.
+        bool requested = false;
+        while (next_shot < shots.size() && game.game_tick_ - origin >= shots[next_shot]) { ++next_shot; requested = true; }
+        if (!cine && !requested && frame % 30) return false;
         const auto& c = scene.camera;
         const Vec3 eye = c.position;
         const Vec3 right{c.frame0[0], c.frame0[1], c.frame0[2]};
@@ -104,6 +110,7 @@ struct CutsceneProbe {
             << " fov=" << fov << " near=" << c.near_plane << " leaf=" << leaf << " cluster=" << cluster
             << " solid=" << int(solid) << " back=" << back << " empty=" << empty << " close=" << close
             << " nearest=" << nearest << (bad ? " BAD" : "") << '\n';
+        if (requested) return true;
         if (!cine || captured >= 80) return false;
         // Every 2 s of cinematic, plus the first frame of each flagged run.
         const bool shoot = bad_run == 1 || !last_capture || now - last_capture >= 2000;
@@ -190,13 +197,13 @@ for level in ("beyaz_oda", "beyaz_oda_2013", "beyaz_oda_askeri_us_1", "beyaz_oda
     SURVEYS[level] = ("1", 45000, f"100:load:{level}")
 
 
-def run(binary, data, out, chapter, end, plan, renderer):
+def run(binary, data, out, chapter, end, plan, renderer, shots=""):
     out.mkdir(parents=True)
     settings = out / "settings.ini"
     settings.write_text(f"renderer={renderer}\nwidth=1280\nheight=720\nfullscreen=0\nvsync=0\nmsaa=0\n")
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
                XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", PUSU_PROBE_LOG=str(out / "probe.log"),
-               PUSU_PROBE_END_MS=str(end), PUSU_PROBE_PLAN=plan)
+               PUSU_PROBE_END_MS=str(end), PUSU_PROBE_PLAN=plan, PUSU_PROBE_SHOTS=shots)
     with (out / "game.log").open("w") as stream:
         subprocess.run([binary, "--data", data, "--chapter", chapter, "--settings", settings],
                        env=env, stdout=stream, stderr=subprocess.STDOUT, check=True, timeout=900)
@@ -213,6 +220,7 @@ def main():
                         help="default: the four Surlar chapters")
     parser.add_argument("--plan", help="override the trigger plan: tick:call:fn;tick:svar:name:value")
     parser.add_argument("--end", type=int)
+    parser.add_argument("--shots", default="", help="extra capture times in ms, comma separated")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     scratch = args.output / "probe-build"
@@ -221,7 +229,7 @@ def main():
     for level in args.level or ["surlar_1", "surlar_2", "surlar_3", "surlar_4"]:
         chapter, end, plan = SURVEYS[level]
         log = run(binary, args.data.resolve(), (args.output / f"{level}-{args.renderer}").resolve(), chapter,
-                  args.end or end, plan if args.plan is None else args.plan, args.renderer)
+                  args.end or end, plan if args.plan is None else args.plan, args.renderer, args.shots)
         bad = [line for line in log.read_text().splitlines() if line.endswith(" BAD")]
         print(f"{level}: {len(bad)} flagged frames; log {log}")
 

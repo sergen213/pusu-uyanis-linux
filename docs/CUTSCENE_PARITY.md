@@ -10,7 +10,7 @@ When a PKA clip has a track whose name contains `camera_`, `play_keyframe_anim` 
 
 A cinematic without such a clip keeps showing the player camera, frozen where it was when the cinematic began. The Sur içi opening is this kind: `before_first_rendered_frame` calls `enter_cinematic`, opens the black screen after 3 s, plays the men's conversation and only calls `exit_cinematic` at 24.5 s.
 
-## What the survey found
+## What the survey found before the fix
 `checks/cutscene_camera.py` builds a separate test driver. It runs a chapter on a fixed 1/30 s clock, can call the authored cutscene functions, and logs the camera on every frame of a cinematic. It flags a frame when the eye is inside solid brushes, outside every visible cluster, at the world origin, or when most view rays hit back faces, nothing, or geometry closer than twice the near plane. Flagged frames and every second of a cinematic are captured.
 
 - `surlar_3`, 0 to 24.5 s: the camera sits at the world origin, facing +X, inside solid brushes (cluster -1). The screen is black only for the first 3 s, so the wall is visible for 21.5 s. This is the reported shot.
@@ -33,8 +33,20 @@ So in the original the camera is placed behind the player once before the openin
 
 The port calls `before_first_rendered_frame` inside `Game::update` before it publishes the player camera (`actors_.camera(...)`). `enter_cinematic` therefore blocks the camera before its first placement, and the view stays at the main camera's creation frame, the world origin.
 
+## Fix
+The first update after a level load now publishes the player camera before it calls `before_first_rendered_frame`, as `0041f780` does before the draw. Every later update keeps its previous order, so gameplay framing is unchanged. The Sur içi conversation is now shown from behind Fatih at his start position in the wall passage, frozen until `exit_cinematic` at 24.5 s.
+
+The same placed view replaces the origin camera in the other gaps. The `beyaz_oda_askeri_us_1` flash at 13.7 s now shows Fatih in the white-room corridor. Every authored camera frame captured before and after the fix is pixel-identical on both renderers: 27 `surlar_1` frames, 7 `surlar_4` frames and 13 `beyaz_oda_askeri_us_1` frames per renderer.
+
+After the fix the survey flags no Surlar frame on Vulkan or OpenGL. Two flagged runs remain, and both match the original data:
+- `beyaz_oda_askeri_us_1`, 15.3 to 19.3 s: the authored `anm_cave_pass` gap described above.
+- `bitis_demosu_2013`, 0.1 to 0.2 s and 1.2 to 5.2 s: the player stands with the wall behind him, so the placed camera ends inside it. These frames show no scene: the first is a uniform gray loading frame, the rest are fully covered by the authored white screen `shd_parlak_ekran_20`.
+
+## Regression check
+`check_cutscene_camera` (CTest `cutscene_camera`, run with `PUSU_ASSET_ROOT` set to an original asset root) replays the Surlar cutscenes, every chapter opening and the white rooms without a window on the fixed 1/30 s clock. It fails when a cinematic camera sits at the world origin. It also fails when the camera is inside solid brushes or outside the visible BSP, except for the two runs listed above. With the old order it fails on `surlar_1` (188 frames) and `surlar_3` (735 frames). With the fix it checks 15,742 cinematic frames without a failure in about a minute.
+
 ## Ruled out
 - Field of view and aspect: the projection uses the original 90 degree reference with the same 0.75 factor. Wider screens add width (Hor+). The surveyed authored shots show no unbuilt set edges.
 - Near plane: 4 units, as in the original. No authored Surlar frame came within twice the near plane of a brush.
-- Keyframe space and interpolation: the authored tracks stay inside open space for their whole length.
+- Keyframe space and interpolation: the authored tracks stay inside open space for their whole length, apart from the white-room gap above.
 - Camera collision: the original skips its whole camera step (`0041f780`) while the camera is blocked, so a frozen camera is never pushed out of walls. Authored cameras are keyframed scene entities. The port does the same.

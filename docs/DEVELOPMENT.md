@@ -105,7 +105,7 @@ Use Ninja for checkout paths containing `:`: CMake's Unix Makefiles generator em
 
 The optional prefix-copy block currently names `libmsi-1.0.so.0.0.0` and `libgcab-1.0.so.0.3.0` under the prefix's `lib/`; other layouts/versioned filenames are not validated here. The commands above describe the source configuration, not a guarantee of a clean-clone build on every distribution.
 
-Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamepad test with SDL2 2.0.14 or newer. `build/bin/check_interface` is also built, but is not registered with CTest and requires an original asset root:
+Executables are produced in `build/bin/`. CTest registers 11 checks plus a gamepad test with SDL2 2.0.14 or newer. It also registers `cutscene_camera`, which replays the cutscenes of every chapter opening, the Surlar levels and the white rooms without a window. It runs only when `PUSU_ASSET_ROOT` names an original asset root (`PUSU_ASSET_ROOT="$ASSET_ROOT" ctest`) and is reported as skipped otherwise. It fails when a cinematic camera sits at the world origin, inside solid brushes or outside the visible BSP; see [cutscene parity](CUTSCENE_PARITY.md). `build/bin/check_interface` is also built, but is not registered with CTest and requires an original asset root:
 
 ```sh
 build/bin/check_interface "$ASSET_ROOT"
@@ -351,7 +351,7 @@ Run on an isolated display with a Ninja build and imported data. Use a new outpu
 python3 checks/cutscene_camera.py build "$ASSET_ROOT" /var/tmp/pusu-cutscenes --renderer vulkan
 ```
 
-The script compiles a private driver that plays the four Surlar chapters on a fixed 1/30 s clock and calls the authored cutscene functions that the chapter start does not reach. Pass `--level` for other chapters and white-room levels. Each `<level>-<renderer>/probe.log` holds one camera line per cinematic frame. A line ends in `BAD` when the eye is at the world origin, inside solid brushes or outside every visible cluster, or when most view rays hit back faces, nothing or geometry closer than twice the near plane. Flagged frames and one frame every 2 s of a cinematic are captured. See [cutscene parity](CUTSCENE_PARITY.md).
+The script compiles a private driver that plays the four Surlar chapters on a fixed 1/30 s clock and calls the authored cutscene functions that the chapter start does not reach. Pass `--level` for other chapters and white-room levels. Each `<level>-<renderer>/probe.log` holds one camera line per cinematic frame. A line ends in `BAD` when the eye is at the world origin, inside solid brushes or outside every visible cluster, or when most view rays hit back faces, nothing or geometry closer than twice the near plane. Flagged frames and one frame every 2 s of a cinematic are captured; `--shots 500,52000` adds capture times in milliseconds for same-time comparisons. See [cutscene parity](CUTSCENE_PARITY.md).
 
 ## Interpreting shutdown measurements
 
