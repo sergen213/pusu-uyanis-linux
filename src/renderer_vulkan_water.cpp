@@ -376,6 +376,9 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
             all.maximum={std::max(all.maximum.x,g.bounds.maximum.x),std::max(all.maximum.y,g.bounds.maximum.y),std::max(all.maximum.z,g.bounds.maximum.z)};
             // Authored wave deformation heaves a level surface by a few units at most; anything taller is a slope.
             if(g.bounds.maximum.z-g.bounds.minimum.z<=8.0f)w.surfaces.push_back({g.bounds});
+            if(w.debug_view>=8)std::fprintf(stderr,"Water geometry %u slot %d %s bounds %.0f %.0f %.0f .. %.0f %.0f %.0f\n",id,slot,
+                                            g.bounds.maximum.z-g.bounds.minimum.z<=8.0f?"sheet":"slope",g.bounds.minimum.x,g.bounds.minimum.y,
+                                            g.bounds.minimum.z,g.bounds.maximum.x,g.bounds.maximum.y,g.bounds.maximum.z);
         }
         for(unsigned slot=0;slot<w.bodies;++slot) {
             // Baked light over the body: a small lattice of light-grid samples a little above the surface.
@@ -411,6 +414,10 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
     // A view without water costs nothing: no split, no copy, no field step.
     if(!w.expected){w.stepper.skip(scene.water_events);return;}
     w.step=w.stepper.frame(scene.time_seconds,scene.camera.position,w.surfaces,scene.water_events,scene.water_waders);
+    if(w.debug_view>=8)std::fprintf(stderr,"Water field t %.3f %s reset %d shift %d %d rest %.1f kicks %zu bodies %zu sheets %zu\n",
+                                    scene.time_seconds,w.step?"run":"rest",w.step?w.step->push.cfg[3]:0,w.step?w.step->push.cfg[1]:0,
+                                    w.step?w.step->push.cfg[2]:0,w.stepper.rest_z(),w.step?w.step->kicks.size():0,
+                                    w.step?w.step->bodies.size():0,w.step?w.step->sheets.size():0);
     w.above_ready=scene.camera.position.z>w.highest_surface;
     // Keep depth when the first half of the scene pass ends; the pipelines stay compatible.
     if(w.expected)water_scene_pass=w.scene_store;
