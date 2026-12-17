@@ -24,10 +24,12 @@ PRESETS = {
     "original": "renderer=opengl\nmsaa=0\nanisotropy=1\nbloom=0\nhdr_tonemapping=0\nragdolls=0\nray_tracing=0\n",
     "opengl": "renderer=opengl\nmsaa=4\nanisotropy=16\nbloom=1\nhdr_tonemapping=1\nragdolls=1\nray_tracing=0\n",
     "vulkan": "renderer=vulkan\nmsaa=4\nanisotropy=16\nbloom=1\nhdr_tonemapping=1\nragdolls=1\nray_tracing=0\n",
+    "vulkan_off": "renderer=vulkan\nmsaa=4\nanisotropy=16\nbloom=1\nhdr_tonemapping=1\nragdolls=0\nray_tracing=0\n",
     "traced": ("renderer=vulkan\nmsaa=4\nanisotropy=16\nbloom=1\nhdr_tonemapping=1\nragdolls=1\nray_tracing=1\n"
                "ray_shadows=1\nray_reflections=1\nray_ao=1\nray_ao_filter=1\nray_contacts=1\nray_gi=1\n"
                "ray_area_lights=1\n"),
 }
+PRESETS["traced_off"] = PRESETS["traced"].replace("ragdolls=1", "ragdolls=0")
 
 HEADER = r"""
 #include "game.hpp"
@@ -35,8 +37,11 @@ HEADER = r"""
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
 #include <iostream>
+#include <map>
 #include <sstream>
+#include <string>
 #include <vector>
 namespace pusu {
 struct RagdollViewProbe {
@@ -50,6 +55,13 @@ struct RagdollViewProbe {
     static inline bool fixed_camera = false, has_shooter = false, look_given = false, follow = false;
     static inline Vec3 follow_offset{}, followed{};
     static inline float player_health = 0;
+    // RV_REALTIME: the game clock follows the wall clock (for frame timing) instead of 1/30 s per frame.
+    static inline const bool fixed_step = std::getenv("RV_REALTIME") == nullptr;
+    static inline std::vector<std::uint32_t> others; // RV_EXTRA: more enemies killed with the first.
+    static inline bool timing = false, captured = false;
+    static inline std::uint32_t rest_ms = 1000;
+    static inline std::chrono::steady_clock::time_point last_frame{};
+    static inline std::map<std::string, std::vector<double>> frame_ms, step_ms;
     static inline std::vector<std::pair<Vec3, Vec3>> views; // scan: camera, target
     static inline std::size_t view = 0;
     // Aim calibration for the player's mouse: degrees per mouse unit per frame.
@@ -245,9 +257,12 @@ struct RagdollViewProbe {
             shooter = env3("RV_SHOOTER", has_shooter);
             follow_offset = env3("RV_FOLLOW", follow);
             if (const char* n = std::getenv("RV_BARREL")) barrel = std::uint32_t(std::atoi(n));
+            timing = std::getenv("RV_TIMING") != nullptr;
+            if (const char* n = std::getenv("RV_REST_MS")) rest_ms = std::uint32_t(std::atoi(n));
         }
         player->health = player_health; // The player must survive the staging.
         if (scan) return;
+        if (timing) measure(g);
         const std::uint32_t since = g.game_tick_ - phase_tick;
         if (phase == waiting && g.game_tick_ - start_tick >= 1000) {
             // Freeze every enemy so the scene stays the same; pick the one nearest the site.
@@ -269,20 +284,20 @@ struct RagdollViewProbe {
             if (std::isnan(offset)) throw std::runtime_error("Enemy is not standing on ground");
             g.actors_.set_position(bot, site + Vec3{0, 0, offset});
             if (const char* yaw = std::getenv("RV_YAW")) g.host_rotate(bot, 0, float(std::atof(yaw)), true); // The script path.
+            stage_others(g, offset);
             if (!fixed_camera) camera = pick_camera(g, look, {0, 0, 0}, 170);
             std::cerr << "RV staged " << bot << ' ' << g.entities_[bot - 1].name << " offset " << offset << " site " << site.x
                       << ',' << site.y << ',' << site.z << " camera " << camera.x << ',' << camera.y << ',' << camera.z << '\n';
             phase = placed; phase_tick = g.game_tick_;
         } else if (phase == placed && since >= 400) {
             g.actors_.hurt(bot, 100000, g.player_);
-            std::cerr << "RV killed " << bot << " at tick " << g.game_tick_ << '\n';
+            for (const auto other : others) g.actors_.hurt(other, 100000, g.player_);
+            std::cerr << "RV killed " << bot << " and " << others.size() << " more at tick " << g.game_tick_ << '\n';
             phase = dying; phase_tick = g.game_tick_;
         } else if (phase == dying) {
-            const auto* a = g.actors_.find(bot);
-            const auto* e = corpse(g);
-            const bool resting = a->combat_state == 5 && (!g.ragdolls_ || e->ragdoll.state != State::active || g.ragdolls_->stats().awake == 0);
+            const bool resting = corpses_down(g) && (!g.ragdolls_ || g.ragdolls_->stats().awake == 0);
             if (resting && !rest_tick) { rest_tick = g.game_tick_; std::cerr << "RV rest at tick " << g.game_tick_ << '\n'; }
-            if ((rest_tick && g.game_tick_ - rest_tick >= 1000) || since >= 25000) {
+            if ((rest_tick && g.game_tick_ - rest_tick >= rest_ms) || since >= 25000) {
                 if (shot && !has_shooter) has_shooter = pick_shooter(g);
                 phase = shot && has_shooter ? shooting : barrel ? blasting : finished;
                 phase_tick = g.game_tick_;
@@ -295,7 +310,71 @@ struct RagdollViewProbe {
             }
         } else if (phase == shooting) aim_and_fire(g, input, since);
         else if (phase == blasting && since >= 5000) phase = finished;
-        if (phase == finished && !done) { done = true; std::cerr << "RV done\n"; }
+        if (phase == finished && !done) { done = true; std::cerr << "RV done\n"; if (timing) summary(g); }
+    }
+    static bool corpses_down(Game& g) {
+        if (g.actors_.find(bot)->combat_state != 5) return false;
+        for (const auto other : others) if (g.actors_.find(other)->combat_state != 5) return false;
+        return true;
+    }
+    // RV_EXTRA=dx,dy;dx,dy;... : the nearest other enemies stand at these offsets from the site.
+    static void stage_others(Game& g, float offset) {
+        const char* text = std::getenv("RV_EXTRA");
+        if (!text) return;
+        std::stringstream list(text);
+        std::string item;
+        while (std::getline(list, item, ';')) {
+            Vec3 spot{};
+            if (std::sscanf(item.c_str(), "%f,%f", &spot.x, &spot.y) != 2) throw std::runtime_error("Bad RV_EXTRA item");
+            spot = site + spot;
+            if (const float h = ground(g, spot, 60, 300); !std::isnan(h)) spot.z = h;
+            std::uint32_t chosen = 0;
+            float best = 1e30f;
+            for (const auto& e : g.entities_) {
+                if (!e.alive || e.kind != 1 || e.handle == g.player_ || e.handle == bot ||
+                    std::find(others.begin(), others.end(), e.handle) != others.end()) continue;
+                const auto* a = g.actors_.find(e.handle);
+                if (a && a->alive && a->combat_state == 0 && length(a->position - spot) < best) { best = length(a->position - spot); chosen = e.handle; }
+            }
+            if (!chosen) throw std::runtime_error("Not enough living enemies for RV_EXTRA");
+            g.actors_.set_position(chosen, spot + Vec3{0, 0, offset});
+            others.push_back(chosen);
+        }
+    }
+    // Wall-clock time of each whole frame (update, render, present), grouped by what the corpses do.
+    static void measure(Game& g) {
+        const auto now = std::chrono::steady_clock::now();
+        const double ms = last_frame.time_since_epoch().count() ? std::chrono::duration<double, std::milli>(now - last_frame).count() : 0;
+        last_frame = now;
+        const bool saved = captured; // A frame that saved a screenshot is not timed.
+        captured = false;
+        if (!ms || saved || phase == waiting || phase == finished) return;
+        std::string label;
+        if (phase == placed) label = "standing";
+        else if (!corpses_down(g)) label = "dying clip";
+        else if (g.ragdolls_ && g.ragdolls_->stats().awake) label = "simulating " + std::to_string(g.ragdolls_->stats().awake);
+        else label = "at rest";
+        frame_ms[label].push_back(ms);
+        if (g.ragdolls_) step_ms[label].push_back(g.ragdolls_->stats().last_step_ms);
+    }
+    static void summary(Game& g) {
+        for (auto& [label, values] : frame_ms) {
+            std::sort(values.begin(), values.end());
+            double sum = 0;
+            for (const double v : values) sum += v;
+            const auto at = [&](double q) { return values[std::min(values.size() - 1, std::size_t(q * values.size()))]; };
+            std::ostringstream out;
+            out << "RV timing " << label << ": frames " << values.size() << " mean " << sum / values.size() << " ms p50 " << at(.5)
+                << " p95 " << at(.95) << " p99 " << at(.99) << " max " << values.back();
+            if (auto found = step_ms.find(label); found != step_ms.end() && !found->second.empty())
+                out << " | last ragdoll step max " << *std::max_element(found->second.begin(), found->second.end()) << " ms";
+            std::cerr << out.str() << '\n';
+        }
+        if (g.ragdolls_) {
+            const auto s = g.ragdolls_->stats();
+            std::cerr << "RV ragdolls corpses " << s.corpses << " simulated " << s.simulated << " awake " << s.awake << " steps " << s.steps
+                      << " worst step " << s.worst_step_ms << " ms level hulls " << s.level_hulls << " build " << s.level_build_ms << " ms\n";
+        }
     }
     // Open ground facing the capture camera across the corpse, in line of sight of it.
     static bool pick_shooter(Game& g) {
@@ -392,13 +471,15 @@ struct RagdollViewProbe {
         }
         if (phase == waiting) return;
         if (follow && bot) {
-            // Keep the body centred: a smoothed pelvis, seen from a fixed offset.
+            // Keep the body centred: a smoothed pelvis, seen from a fixed offset. The camera
+            // stops once the body has come to rest, so shots and blasts move it against still ground.
             const Vec3 body = body_point(g);
-            followed = phase == placed ? body : followed + (body - followed) * .2f;
+            if (phase == placed) followed = body;
+            else if (phase == dying && !rest_tick) followed = followed + (body - followed) * .2f;
             set_camera(scene.camera, followed + follow_offset, followed);
         } else set_camera(scene.camera, camera, look);
         if (frame % every == 0 || phase == placed) {
-            capture = true;
+            capture = captured = true;
             report(g, phase == placed ? "placed" : phase == dying ? (rest_tick ? "rest" : "dying") :
                       phase == shooting ? "shooting" : phase == blasting ? "blast" : "end");
         }
@@ -412,7 +493,8 @@ def build(build_dir, scratch):
     main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
     source = main.read_text()
     swaps = [
-        ("const double elapsed = double(now - previous) / double(frequency);", "const double elapsed = 1.0/30;"),
+        ("const double elapsed = double(now - previous) / double(frequency);",
+         "const double elapsed = pusu::RagdollViewProbe::fixed_step ? 1.0/30 : double(now - previous) / double(frequency);"),
         ("game.update(simulation_step, input);",
          "pusu::RagdollViewProbe::steer(game, input);\n        game.update(simulation_step, input);"),
         ("const auto scene = game.frame();",
@@ -504,6 +586,10 @@ if __name__ == "__main__":
     parser.add_argument("--shooter", help="x,y,z ground point the player shoots the corpse from")
     parser.add_argument("--shot", action="store_true", help="shoot the corpse from an automatic --shooter spot")
     parser.add_argument("--barrel", type=int, help="explosive prop entity handle to blow up after the shots")
+    parser.add_argument("--extra", help="dx,dy;dx,dy;...: more enemies at these offsets from the site die with the first")
+    parser.add_argument("--timing", action="store_true",
+                        help="real-time clock; report wall-clock frame times while dying, simulating and at rest")
+    parser.add_argument("--rest-ms", type=int, default=1000, help="how long to keep running once every body rests")
     parser.add_argument("--follow", help="dx,dy,dz: camera follows the body from this offset (overrides --camera)")
     parser.add_argument("--profile", help="scan: x0,y0,x1,y1,z ground heights along a line")
     parser.add_argument("--yaw", help="turn the enemy by this many degrees before it dies (script rotation)")
@@ -521,6 +607,9 @@ if __name__ == "__main__":
         if getattr(args, key): extra["RV_" + key.upper()] = getattr(args, key)
     if args.shooter or args.shot: extra["RV_SHOT"] = "1"
     if args.barrel: extra["RV_BARREL"] = str(args.barrel)
+    if args.extra: extra["RV_EXTRA"] = args.extra
+    if args.timing: extra.update(RV_TIMING="1", RV_REALTIME="1")
+    extra["RV_REST_MS"] = str(args.rest_ms)
     if args.binary:
         binary = args.binary.resolve()
     else:

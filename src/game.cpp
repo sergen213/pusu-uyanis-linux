@@ -105,8 +105,9 @@ Game::Game(AssetStore& assets, const MaterialLibrary& materials, Settings& setti
             };
             hooks.corpse=[this](std::uint32_t id){configure_corpse(entity(id));};
             hooks.corpse_shot=[this](Vec3 origin,Vec3 direction,float distance,float damage){
-                // A pistol round nudges a body, a magnum or shotgun pellet shoves it.
-                if(ragdolls_) ragdolls_->shot(origin,direction,distance,12+45*damage);
+                // Body damage is .15 (M4) to .6 (magnum) per round: 35 to 80 kg m/s on the
+                // part that is hit, enough to see a limb jerk. Shotgun pellets add up.
+                if(ragdolls_) ragdolls_->shot(origin,direction,distance,20+100*damage);
             };
             hooks.impact=[this](const ActorHit& hit,Vec3 incoming,int){
                 // 004174e2 supplies an empty event name for every ammunition type.
