@@ -193,6 +193,9 @@ template<class S> void append_instance(S& s,PreparedInstance i,bool grid=false) 
         return p.animation||p.texture.kind==MaterialTextureKind::avi||p.rgb_gen==MaterialRgbGen::wave||
             p.tc_gen==MaterialTcGen::environment||p.tc_gen==MaterialTcGen::cube||moving_tc;
     }))gi.metadata[3]|=16u;
+    // An animated or view-dependent prop (spinning pickups, chrome) cannot hold
+    // a still image across repeated frames; it keeps the grid stand-in instead.
+    if(!i.world&&(gi.metadata[3]&16u))gi.metadata[3]&=~24u;
     s.gpu_instances.push_back(gi);s.prepared_instances.push_back(i);
 }
 // Level faces are flat polygons, so a round pillar built from eight brush faces
