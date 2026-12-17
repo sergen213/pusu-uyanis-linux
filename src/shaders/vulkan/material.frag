@@ -14,6 +14,9 @@ layout(early_fragment_tests) in;
 #include "physical_surface.glsl"
 #endif
 #endif
+#ifdef PUSU_WATER
+#include "water.glsl" // water hook
+#endif
 layout(location=0) in vec3 coordinates;
 layout(location=1) in vec4 vertex_color;
 layout(location=2) in vec3 world_position;
@@ -36,6 +39,9 @@ void main() {
     pusu_ray_receiver_footprint=max(length(dx),length(dy));
 #endif
     GpuPass p=passes[draw.pass];
+#ifdef PUSU_WATER
+    if((draw.flags&64u)!=0u){output_color=pusu_water(s,fog_depth);return;} // water hook
+#endif
 #ifndef PUSU_GUIDE
     vec4 raw=pusu_sample_coordinates(draw.pass,coordinates,-1);
 #endif

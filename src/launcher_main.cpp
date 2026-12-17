@@ -207,6 +207,7 @@ struct Launcher {
     int rt_quality{}, rt_samples{};
     bool rt_volume{};
     float lighting_bounce{};
+    GtkWidget *water{};
     GtkWidget *master{}, *sfx{}, *music{}, *restore_dialogue{}, *save{}, *play{};
     GtkWidget *check_update{}, *install_update{}, *update_status{}, *update_progress{};
     GtkWidget *original{}, *enhanced{}, *traced{}, *restore{};
@@ -330,6 +331,7 @@ pusu::Settings collect(Launcher& ui, bool commit_text = true) {
     settings.gamma = static_cast<float>(value(ui.gamma));
     settings.bloom = checked(ui.bloom);
     // Disabled OpenGL controls retain their displayed Vulkan preferences unchanged.
+    settings.water_quality = checked(ui.water) ? 1 : 0;
     settings.ray_tracing = checked(ui.ray);
     settings.ray_shadows = checked(ui.ray_shadows);
     settings.ray_reflections = checked(ui.ray_reflections);
@@ -405,7 +407,7 @@ void update_backend(Launcher& ui) {
     }
     for (auto* widget : {ui.msaa, ui.anisotropy, ui.gamma, ui.bloom, ui.vsync})
         gtk_widget_set_sensitive(widget, available);
-    for (auto* widget : {ui.ray, ui.hdr, ui.light}) gtk_widget_set_sensitive(widget, vulkan);
+    for (auto* widget : {ui.ray, ui.hdr, ui.light, ui.water}) gtk_widget_set_sensitive(widget, vulkan);
     gtk_widget_set_sensitive(ui.lighting, vulkan && ray);
     // Only the physical pipeline (any quality but Off) has these two effects.
     for (auto* widget : {ui.ray_caster_shadows, ui.ray_dynamic_lights})
@@ -573,6 +575,7 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
         settings.fsr_upscale = settings.fsr_frame_generation = false;
         settings.gamma = 1;
         settings.bloom = enhanced && backend->bloom;
+        settings.water_quality = enhanced ? 1 : 0;
         settings.hdr_tonemapping = enhanced && backend->hdr_tonemapping;
         settings.exposure_ev = 0;
         settings.virtual_light_enabled = false;
@@ -603,6 +606,7 @@ void apply_preset(Launcher& ui, GtkWidget* button) {
     number(ui.exposure, settings.exposure_ev);
     set(ui.fsr_upscale, settings.fsr_upscale);
     set(ui.fsr_frame_generation, settings.fsr_frame_generation);
+    set(ui.water, settings.water_quality != 0);
     set(ui.light, settings.virtual_light_enabled);
     set(ui.ragdolls, settings.ragdolls);
     ui.updating = false;
@@ -940,6 +944,13 @@ int graphical_launcher(Launcher& ui) {
     ui.ragdolls = toggle(ui, 10, "Ragdoll bodies", ui.settings.ragdolls,
         "Dead enemies fall as physical bodies after their dying animation, slide off stairs and react to shots. "
         "Off keeps the original frozen pose.");
+    {
+        int bloom_row{};
+        gtk_container_child_get(GTK_CONTAINER(ui.grid), ui.bloom, "top-attach", &bloom_row, nullptr);
+        gtk_grid_insert_row(GTK_GRID(ui.grid), bloom_row + 1);
+        ui.water = toggle(ui, bloom_row + 1, "Enhanced _water (Vulkan):", ui.settings.water_quality != 0,
+            "Vulkan only. Reflective, refractive water with depth tint, glints, caustics and ripples. Off draws the original water passes.");
+    }
     gtk_grid_insert_row(GTK_GRID(ui.grid), 0);
     auto* presets = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     attach(ui, 0, "Graphics presets", presets, "Apply a starting point, adjust individual controls, then Save or Play.");

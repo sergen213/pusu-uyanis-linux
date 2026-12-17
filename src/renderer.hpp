@@ -3,6 +3,7 @@
 #include "assets.hpp"
 #include "settings.hpp"
 #include "media.hpp"
+#include "water.hpp"
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -77,6 +78,9 @@ struct RenderScene {
     std::uint32_t tick_milliseconds{};
     std::uint64_t player_effect_serial{};
     bool gameplay_frame{};
+    // Enhanced water inputs (Vulkan, water_quality=1). Empty is always valid; OpenGL ignores them.
+    std::span<const WaterDisturbance> water_events;
+    std::span<const WaterWader> water_waders;
 };
 struct RenderRect { float x{}, y{}, width{}, height{}; };
 struct InterfaceQuad {

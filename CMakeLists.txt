@@ -52,6 +52,9 @@ function(pusu_shader name source stage)
     if(name MATCHES "^material_(physical|ray)")
         list(APPEND dependencies "${PUSU_SHADER_SOURCE}/ray_query.glsl")
     endif()
+    if(name MATCHES "^water_(ray_)?fragment")
+        list(APPEND dependencies "${PUSU_SHADER_SOURCE}/water.glsl" "${PUSU_SHADER_SOURCE}/ray_query.glsl")
+    endif()
     add_custom_command(OUTPUT "${PUSU_SHADER_BINARY}/${name}.spv"
         COMMAND "${PUSU_GLSLANG}" -V --target-env vulkan1.2 -S "${stage}"
             "-I${PUSU_SHADER_SOURCE}" ${ARGN}
@@ -85,7 +88,32 @@ add_custom_command(OUTPUT "${PUSU_SHADER_BINARY}/renderer_vulkan_shaders.hpp"
         ${PUSU_SHADER_ARGUMENTS} -P "${CMAKE_SOURCE_DIR}/cmake/embed_spirv.cmake"
     DEPENDS ${PUSU_SHADER_INPUTS} "${CMAKE_SOURCE_DIR}/cmake/embed_spirv.cmake"
     VERBATIM)
-add_custom_target(pusu_vulkan_shaders DEPENDS "${PUSU_SHADER_BINARY}/renderer_vulkan_shaders.hpp")
+# Enhanced water (src/renderer_vulkan_water.cpp) owns a separate shader set and embedded header.
+pusu_shader(water_fragment material.frag frag -DPUSU_WATER=1)
+pusu_shader(water_ray_fragment material.frag frag -DPUSU_WATER=1 -DPUSU_RAY_QUERY=1)
+pusu_shader(water_copy_fragment water_copy.frag frag)
+pusu_shader(water_copy_msaa_fragment water_copy.frag frag -DPUSU_WATER_MSAA=1)
+pusu_shader(water_caustics_vertex water_caustics.vert vert)
+pusu_shader(water_caustics_fragment water_caustics.frag frag)
+pusu_shader(water_field_compute water_field.comp comp)
+pusu_shader(water_noise_fragment water_noise.frag frag)
+set(PUSU_WATER_SHADER_INPUTS)
+set(PUSU_WATER_SHADER_ARGUMENTS)
+set(PUSU_WATER_SHADER_NAMES)
+foreach(shader water_fragment water_ray_fragment water_copy_fragment water_copy_msaa_fragment
+        water_caustics_vertex water_caustics_fragment water_field_compute water_noise_fragment)
+    string(TOUPPER "${shader}" variable)
+    list(APPEND PUSU_WATER_SHADER_INPUTS "${PUSU_SHADER_BINARY}/${shader}.spv")
+    list(APPEND PUSU_WATER_SHADER_ARGUMENTS "-D${variable}=${PUSU_SHADER_BINARY}/${shader}.spv")
+    string(APPEND PUSU_WATER_SHADER_NAMES "${shader},")
+endforeach()
+add_custom_command(OUTPUT "${PUSU_SHADER_BINARY}/renderer_vulkan_water_shaders.hpp"
+    COMMAND "${CMAKE_COMMAND}" "-DOUTPUT=${PUSU_SHADER_BINARY}/renderer_vulkan_water_shaders.hpp"
+        "-DNAMES=${PUSU_WATER_SHADER_NAMES}" ${PUSU_WATER_SHADER_ARGUMENTS} -P "${CMAKE_SOURCE_DIR}/cmake/embed_spirv.cmake"
+    DEPENDS ${PUSU_WATER_SHADER_INPUTS} "${CMAKE_SOURCE_DIR}/cmake/embed_spirv.cmake"
+    VERBATIM)
+add_custom_target(pusu_vulkan_shaders DEPENDS "${PUSU_SHADER_BINARY}/renderer_vulkan_shaders.hpp"
+    "${PUSU_SHADER_BINARY}/renderer_vulkan_water_shaders.hpp")
 pkg_check_modules(SDL REQUIRED IMPORTED_TARGET sdl2 SDL2_image SDL2_mixer)
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavformat libavcodec libavutil libswresample libswscale)
@@ -97,6 +125,7 @@ add_library(pusu_runtime STATIC
     src/renderer.cpp src/renderer_shared.cpp src/renderer_cube_cache.cpp
     src/renderer_vulkan.cpp src/renderer_vulkan_raster.cpp
     src/renderer_vulkan_quality.cpp src/renderer_vulkan_rt.cpp
+    src/renderer_vulkan_water.cpp src/water.cpp
     src/interface.cpp src/media.cpp src/scene_math.cpp)
 add_dependencies(pusu_runtime pusu_vulkan_shaders)
 target_include_directories(pusu_runtime PRIVATE "${PUSU_SHADER_BINARY}")
@@ -319,11 +348,11 @@ if(BUILD_TESTING)
         target_link_libraries(check_gamepad PRIVATE pusu_runtime)
         add_test(NAME gamepad COMMAND check_gamepad)
     endif()
-    foreach(check physical_material physical_lights ragdoll)
+    foreach(check physical_material physical_lights ragdoll water)
         add_executable(check_${check} checks/${check}.cpp)
         target_link_libraries(check_${check} PRIVATE pusu_runtime)
     endforeach()
-    foreach(check display_catalog assets script_vm resources settings importer updater scene_math game_triggers renderer physical_material physical_lights ragdoll)
+    foreach(check display_catalog assets script_vm resources settings importer updater scene_math game_triggers renderer physical_material physical_lights ragdoll water)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(check_${check} PRIVATE -UNDEBUG)
         endif()

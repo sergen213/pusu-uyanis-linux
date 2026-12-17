@@ -857,6 +857,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     fsr_active=false;
     prepare_frame_geometry(scene);
     prepare_fsr(scene);
+    prepare_water(scene); // water hook
     mark(GpuCsv::geometry);
     if(rt_enabled) {
         prepare_acceleration(scene);
@@ -884,6 +885,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     if(rt_enabled)record_acceleration(frame.command);
     if(detailed)stamp(1);
     upload_material_tables(frame.command);
+    record_water_field(frame.command); // water hook
     if(fsr_active)record_fsr_inputs(frame.command,scene);
     if(detailed)stamp(2);
     mark(GpuCsv::upload);

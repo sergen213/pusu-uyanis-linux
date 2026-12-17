@@ -287,7 +287,9 @@ void VulkanRenderer::State::initialize_raster() {
     binding[5].descriptorCount=binding[6].descriptorCount=image_descriptor_capacity;binding[7].descriptorCount=19;
     std::array<VkDescriptorBindingFlags,14> flags{};flags[5]=flags[6]=VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
     VkDescriptorSetLayoutBindingFlagsCreateInfo indexed{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};indexed.bindingCount=count;indexed.pBindingFlags=flags.data();VkDescriptorSetLayoutCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};info.pNext=&indexed;info.bindingCount=count;info.pBindings=binding.data();checked(vkCreateDescriptorSetLayout(device,&info,nullptr,&material_descriptors),"Create original material descriptors");
-    VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(FsrInputPush)};VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layout_info.setLayoutCount=1;layout_info.pSetLayouts=&material_descriptors;layout_info.pushConstantRangeCount=1;layout_info.pPushConstantRanges=&push;checked(vkCreatePipelineLayout(device,&layout_info,nullptr,&material_layout),"Create original material layout");
+    initialize_water(); // water hook: set 1 of the material layout
+    const VkDescriptorSetLayout set_layouts[]{material_descriptors,water_descriptors};
+    VkPushConstantRange push{VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT,0,sizeof(FsrInputPush)};VkPipelineLayoutCreateInfo layout_info{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};layout_info.setLayoutCount=2;layout_info.pSetLayouts=set_layouts;layout_info.pushConstantRangeCount=1;layout_info.pPushConstantRanges=&push;checked(vkCreatePipelineLayout(device,&layout_info,nullptr,&material_layout),"Create original material layout");
     refresh_samplers();
     int display=SDL_GetWindowDisplayIndex(window);SDL_DisplayMode mode{};if(display<0||SDL_GetCurrentDisplayMode(display,&mode)!=0||mode.h<=0)throw std::runtime_error("Cannot determine cube display height");capture_display_height=mode.h;
     admit_texture("$whiteimage",false,false);admit_texture("yellowimage",false,false);
@@ -319,6 +321,7 @@ void VulkanRenderer::State::destroy_raster() noexcept {
     if(shaders.opaque){vkDestroyShaderModule(device,shaders.opaque,nullptr);shaders.opaque={};}
     if(shaders.guide){vkDestroyShaderModule(device,shaders.guide,nullptr);shaders.guide={};}
     VkShaderModule* modules[]{&shaders.fsr_inputs_vertex,&shaders.fsr_inputs_fragment,&shaders.material_vertex,&shaders.material_fragment,&shaders.material_ray_fragment,&shaders.fullscreen_vertex,&shaders.post_fragment,&shaders.history_fragment};for(auto* m:modules){if(*m)vkDestroyShaderModule(device,*m,nullptr);*m={};}
+    destroy_water(); // water hook
     if(material_layout)vkDestroyPipelineLayout(device,material_layout,nullptr);if(material_descriptors)vkDestroyDescriptorSetLayout(device,material_descriptors,nullptr);material_layout={};material_descriptors={};geometry.clear();dynamic_geometry_ids.clear();images.clear();
     pass_materials.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();interface_geometry.clear();world_vertices.clear();world_geometry.clear();world_order.clear();world_bounds.clear();capture_images.clear();lightmap_images.clear();level=nullptr;generation=std::numeric_limits<std::uint64_t>::max();
     material_coverage.clear();
@@ -813,6 +816,7 @@ VkPipeline VulkanRenderer::State::create_material_pipeline(const PipelineKey& ke
     if(key.rays&&(!rt_enabled||!shaders.material_ray_fragment))throw std::runtime_error("Requested ray-query material pipeline is unavailable");
     std::array<VkPipelineShaderStageCreateInfo,2> stages{};for(auto& s:stages){s.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;s.pName="main";}stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT;stages[0].module=shaders.material_vertex;stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT;stages[1].module=key.rays?shaders.material_ray_fragment:shaders.material_fragment;
     if(key.physical)stages[1].module=key.guide?shaders.guide:key.early?shaders.opaque:shaders.physical;
+    if(key.water)stages[1].module=key.rays?water_ray_fragment:water_fragment; // water hook
     constexpr VkBool32 indirect_only=VK_TRUE;
     constexpr VkSpecializationMapEntry entry{0,0,sizeof(indirect_only)};
     const VkSpecializationInfo specialization{1,&entry,sizeof(indirect_only),&indirect_only};
@@ -972,7 +976,7 @@ void VulkanRenderer::State::draw_instance(VkCommandBuffer command,std::uint32_t 
             push.clip_jitter=fsr_motion.clip_jitter;
             push.previous_positions=fsr_motion.positions.at(instance_id);
             if(!push.previous_positions&&(!i.world||g.dynamic||g.sky||g.camera_dependent))push.draw.flags|=8u;
-            if((gpu_instances[instance_id].metadata[3]&16u)||i.particle)push.draw.flags|=16u;
+            if((gpu_instances[instance_id].metadata[3]&16u)||i.particle||water_instance(instance_id))push.draw.flags|=16u; // water hook: reflections move with the view
             if(key.blend&&p.modes[3]!=unsigned(MaterialSourceMode::lightmap)&&!(p.modes[2]&128u))
                 push.draw.flags|=32u;
             vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_GRAPHICS,material_pipeline(key));
@@ -1013,6 +1017,7 @@ void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const 
             if(!i.visible||!i.pass_count)continue;
             const auto& g=geometry[i.geometry];
             if(!g.index_count||(!g.sky&&surface_stamps.at(g.identity.surface)!=frame_stamp))continue;
+            if(!receiver&&water_instance(id))continue; // water hook: enhanced water must not hide its own bed
             auto passes=std::span(gpu_passes).subspan(i.first_pass,i.pass_count);
             if(!receiver&&std::any_of(passes.begin(),passes.end(),[](const auto& p){
                 return (p.modes[2]&32u)&&(p.blend[2]&3u)==3u;
@@ -1035,8 +1040,10 @@ void VulkanRenderer::State::record_world_entities(VkCommandBuffer command,const 
     for(unsigned id=0;id<prepared_instances.size();++id){auto& i=prepared_instances[id];if(!i.visible||i.interface)continue;auto& g=geometry[i.geometry];
         if(i.world){if(!g.sky&&surface_stamps.at(g.identity.surface)!=frame_stamp)continue;}
         else if(!i.particle&&i.culling_enabled&&i.has_culling){if(i.has_root){auto root=cache_bounds(i.root_bounds);if(!frustum.visible(root,i.culling_transform))continue;}if(i.frustum_cull){auto part=cache_bounds(i.part_bounds);if(!frustum.visible(part,i.culling_transform))continue;}}
+        if(defer_water(id))continue; // water hook
         draw_instance(command,id);
     }
+    record_water(command); // water hook
 }
 void VulkanRenderer::State::record_interface(VkCommandBuffer command,std::span<const InterfaceQuad> quads,bool capture_only) {
     if(!active_target)throw std::runtime_error("Interface draw requires active target");auto size=active_target->extent;int width=int(size.width),height=int(size.height);const auto ui=interface_viewport(width,height);
