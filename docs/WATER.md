@@ -123,6 +123,12 @@ cave pool 0.07 → 0.00, well 0.06 → 0.00, puddle 0.03 → 0.00. The canal is 
 makes rings that change the water by 0.2 to 3.4 over the next two seconds. Walking 12 seconds through the canal, the
 rings round the player never go out; before, the field started over every 1.3 seconds.
 
+Each footstep in water kicks the field once, at the foot (strength 0.25: a dip 6 cm deep, 15 cm across). On the same
+slow canal walk (`walk --place 400 304 70 --frames 420 --slow`) the field received 25 kicks, one every half second
+of walking (frames 10, 25, 40, …), where it received 1 before the footstep fix; the cell stays at 0.00 with nobody
+in it. `checks/game_triggers.cpp` covers the step itself: a walk cycle on a floor gives two steps at the feet, and
+none when the floor is out of reach.
+
 These scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. After the
 still-water change every view ran clean under validation with the default settings, as did the cell, canal, cave lake
 and harbour with the Ray-Traced preset (Balanced); the harbour and open sea were pixel-identical to before. The full
