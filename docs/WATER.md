@@ -2,9 +2,10 @@
 
 With `water_quality=1` (the default) and the Vulkan renderer, every visible liquid is drawn as real water: you see
 the bed through shallow pools, deep water takes the liquid's own colour, the room is mirrored in it, lamps glint on
-it, light ripples over the bed, and footsteps, landings, bullets and drips leave rings that spread and bounce off the
-pool's walls. Almost all water in this game is still, so pools stay nearly flat. Only the canal in Sur içi drifts,
-and the open harbour sea moves in a slow, low swell.
+it, and landings, bodies, bullets and drips leave rings that spread, bounce off the pool's walls and throw light
+patterns on the bed. Almost all water in this game is still, and still water stays still: nothing moves on it or
+under it until something disturbs it. Only the canal in Sur içi drifts, with light rippling over its bed, and the
+open harbour sea moves in a slow, low swell.
 
 `water_quality=0`, the launcher's "1 Original" preset and the OpenGL renderer draw the original water passes,
 pixel for pixel. The launcher toggle is "Enhanced water (Vulkan)" under Bloom; it is greyed out for OpenGL.
@@ -29,14 +30,20 @@ view from below the surface, since the camera never goes under water here.
   and the last 2 cm of water blend softly into the bed.
 - **Glints.** The light grid's dominant light gives a broad sheen, the added directional light (when enabled) a sharp
   highlight, and the level's emissive lamps a highlight each.
-- **Caustics.** Light focused by the surface ripples over the bed, sharpest about a third of a metre down and fading
-  past ten metres. Rings focus the same light. The deep open sea has none.
-- **Waves.** Two slow, crossing noise layers (read from a small tiling texture drawn once). Puddles ripple least,
-  still pools a little more, the canal drifts with its authored scroll, and the sea adds two long crossing swells.
-- **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera. Footsteps
-  and standing bodies, landings, bodies falling in, bullets and colliding particles kick it. Cells outside every water
-  surface at the field's height are walls, so rings bounce off pool edges and never cross into the next room. The field
-  rests 12 seconds after the last disturbance and costs nothing then. The original splash particles still play.
+- **Caustics.** In the canal, light focused by its moving surface ripples over the bed, sharpest about a third of a
+  metre down and fading past ten metres. In still water the bed shows light patterns only under rings: they appear
+  where something disturbed the water and fade as the rings settle. The deep open sea has none.
+- **Waves.** Two crossing noise layers (read from a small tiling texture drawn once). On still water they stand still,
+  a faint fixed texture; puddles show it least. The canal's layers drift with its authored scroll, and the sea's move
+  and add two long crossing swells.
+- **Rings.** An interactive wave field (512 × 512 cells, 7 cm each, about 37 m across) follows the camera and lies on
+  the water nearest the camera. Bodies wading or standing in it, landings, bodies falling in, bullets and colliding
+  particles kick it; while you walk through the water, your wake keeps spreading for the whole walk and the rings
+  already made travel on as the field follows you. What happens on other water (another floor, the far end of the
+  level) does not touch it. Moving to other water starts that water from calm; walking back and forth near the
+  boundary between two pools does not. Cells outside every water surface at the field's height are walls, so rings
+  bounce off pool edges and never cross into the next room. The field rests 12 seconds after the last disturbance and
+  costs nothing then. The original splash particles still play.
 
 Still pools and the canal are drawn from their rest pose: the authored vertex wave would open cracks between a
 surface's patch strips. The sea keeps its authored heave.
@@ -87,12 +94,20 @@ another program uses the GPU; harbour, open sea and cell were run three times (m
 | harbour | haydarpasa_limani | 1.67 | 0.64 (0.64–0.66) |
 | open sea | haydarpasa_limani | 0.63 | 0.53 (0.52–0.55) |
 
-A view without water costs nothing: no pass split, no copy, no field step.
+A view without water costs nothing: no pass split, no copy, no field step. Still water no longer redraws the
+moving bed-light pattern: measured again after that change, the cell added 0.56 ms (was 0.60), the cellar 0.34
+(0.36), the cave lake 0.43 (0.45); the canal (0.32) and harbour (0.62) were unchanged.
 
 ## How it is checked
 
 - `check_water` (CTest `water`): classification, the event recorder, the wave field's rest/kick/idle rules, bodies
-  and rings, the wall sheets and dropping events while no water is in view.
+  and rings, the wall sheets, dropping events while no water is in view, and a canal walk with a body standing in a
+  pool on another floor (the field stays on the canal and never starts over).
+- [`checks/water_seq.py`](../checks/water_seq.py): frame sequences. `still --view V` measures how much the water
+  changes between frames with nobody disturbing it, then after one splash; `walk --place X Y Z` walks the player
+  through the water (`--slow` walks instead of running, `--follow` watches from a camera that moves with the player,
+  `--debug 8` logs the wave field each frame, `--debug 6 --hdr 0` shows the rings in colour). It also takes a build
+  of another checkout, for before/after comparisons.
 - [`checks/water_view.py`](../checks/water_view.py): fixed cameras over every water spot. Each view captures the
   original passes, the enhanced surface and two frames of a ring, under Vulkan synchronization validation. Options:
   `--rays`, `--preset`, `--msaa`, `--scale`, `--fsr`, `--framegen`, `--hdr 0`, `--fog` (forced linear fog),
@@ -102,7 +117,16 @@ A view without water costs nothing: no pass split, no copy, no field step.
   water. `--strip N` captures the walk, `--camera` watches from a fixed point.
 - `checks/launcher_presets.py` covers the toggle and the presets (Original turns it off, the others on).
 
-Both scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. The last pass of all of them was clean:
+Undisturbed still water, mean change over the water between frames half a second apart (0–255, 1280 × 720), before
+and after it was made still: cell 0.60 → 0.00, cellar 1.92 → 0.00, green pool 0.52 → 0.00, cave lake 0.35 → 0.005,
+cave pool 0.07 → 0.00, well 0.06 → 0.00, puddle 0.03 → 0.00. The canal is unchanged (4.28: its drift). A splash still
+makes rings that change the water by 0.2 to 3.4 over the next two seconds. Walking 12 seconds through the canal, the
+rings round the player never go out; before, the field started over every 1.3 seconds.
+
+These scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. After the
+still-water change every view ran clean under validation with the default settings, as did the cell, canal, cave lake
+and harbour with the Ray-Traced preset (Balanced); the harbour and open sea were pixel-identical to before. The full
+pass before it was clean too:
 validation reported nothing with ray tracing on, every lighting preset, MSAA 4, render scale 75, FSR with frame
 generation, HDR off and fog; `water_quality=0` matched `main` pixel for pixel on Vulkan (cell, cave lake) and
 OpenGL was unchanged.
@@ -114,6 +138,8 @@ the bodies and how many surfaces were deferred each frame.
 ## Limits
 
 - The camera never goes under water, so the view from below is not drawn.
+- Footsteps make no rings of their own: the footstep trace finds no ground under the player, so walking rings come
+  from the body's wake. Landings, bullets and drips do kick the water.
 - `shd_sea_01` is classified but unchecked: karadeniz cannot be started with `--chapter`.
 - A translucent surface that reaches below the water and stands in front of it is still drawn before the water.
 - In dim, very shallow water (the cell) rings read mainly where a lamp or window is mirrored.

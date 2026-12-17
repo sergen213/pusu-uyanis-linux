@@ -252,11 +252,13 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         sigma=(1.0-0.85*surface)/(2.0*kWaterM);
     }
 
-    // Normals: the two calm layers, drifting with an authored stream, plus the interactive field at full weight.
+    // Normals: the two calm layers plus the interactive field at full weight. Still water holds its layers where they
+    // are (a faint, motionless texture): only disturbances move it. The canal's drift with its authored stream and the
+    // sea's waves keep their clock.
     float nfade=1.0/(1.0+dist/(60.0*kWaterM));
-    float calm=kind==1?0.45:1.0;
+    float tn=kind==1?0.0:t;
     vec2 drift=p.xy-body.flow.xy*t;
-    vec3 la=waterLayerA(drift,t*calm),lb=waterLayerB(drift,t*calm);
+    vec3 la=waterLayerA(drift,tn),lb=waterLayerB(drift,tn);
     vec2 slope=0.5*(la.yz+lb.yz)*nfade*body.flow.w;
     if(body.shape.x>0.0) {
         // A slow harbour swell: two long crossing waves, slopes only (the authored mesh already heaves).
@@ -327,11 +329,16 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     vec3 seen=waterLinear(textureLod(water_scene,ruv,0.0).rgb);
     if(ray_refracted){rbed=p+rd*path;rsd=dist+path;seen=traced_colour;}
     float down=rsd>=kWaterOpen?1e5:max(dot(p-rbed,up),0.0);
-    // The open sea is deep and dark: its caustic tile is not even kept up to date (renderer_vulkan_water.cpp).
+    // Bed light. Only the flowing canal, whose surface keeps moving, has the travelling caustic pattern. Still water
+    // shows none until something disturbs it: then the field's rings focus the light on the bed and it fades as they
+    // settle. The open sea is deep and dark: no bed light at all.
     if(!murky&&kind!=3&&rsd<kWaterOpen&&directed>0.0&&direction.z>0.05) {
-        float bed_view=max(rsd,1.0);
-        float pixel=bed_view*length(water.ray_y.xyz)*2.0*water.screen.w;
-        vec3 gain=waterCaustics(rbed,p.z,direction,pixel,bed_view);
+        vec3 gain=vec3(1.0);
+        if(kind==2) {
+            float bed_view=max(rsd,1.0);
+            float pixel=bed_view*length(water.ray_y.xyz)*2.0*water.screen.w;
+            gain=waterCaustics(rbed,p.z,direction,pixel,bed_view);
+        }
         // The interactive field focuses the same light: rings and wakes brighten under crests (1 / |Jacobian|).
         float field_depth=p.z-rbed.z;
         if(field_depth>0.0) {

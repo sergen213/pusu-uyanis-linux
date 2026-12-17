@@ -79,6 +79,7 @@
 !/checks/ragdoll_view.py
 !/checks/water_view.py
 !/checks/water_play.py
+!/checks/water_seq.py
 
 !/cmake/
 !/cmake/source-revision.txt

@@ -105,7 +105,7 @@ public:
     float rest_z() const noexcept { return rest_z_; }
 private:
     struct Bob { std::uint64_t id{}; double last{}, seen{}; Vec3 feet{}; };
-    bool active_{};
+    bool active_{}, has_rest_{};
     std::array<int, 2> corner_{};
     float rest_z_{};
     double time_{}, last_input_{-1.0e9};
@@ -113,6 +113,7 @@ private:
     std::vector<Kick> kicks_;
     std::vector<Body> bodies_;
     std::vector<SheetRect> sheets_;
+    std::vector<Sheet> level_; // the sheets at the field's height
     std::vector<Bob> bobs_;
 };
 } // namespace water_field

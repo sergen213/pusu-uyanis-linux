@@ -147,6 +147,33 @@ int main() {
         assert(step && step->sheets.size() == 2);
         assert(step->sheets[0] == (SheetRect{0, 0, 400, 300}) && step->sheets[1] == (SheetRect{420, 0, 700, 300}));
     }
+    // Sur ici: the player wades the canal while someone stands in a pool on a floor far below. The field stays on the
+    // canal the whole walk: the other pool's body and its breathing rings neither move it nor start it over.
+    {
+        using namespace water_field;
+        const std::vector<Sheet> surfaces{{{{-2752, 224, 44}, {4780, 384, 44}}}, {{{-1982, 1066, -529}, {-1754, 1390, -529}}}};
+        Stepper stepper;
+        int resets = 0;
+        for (int frame = 0; frame <= 300; ++frame) {
+            const float x = 600 + 6.0f * float(frame); // 180 units a second, the camera a little behind and above
+            const std::vector<WaterWader> waders{{{x, 304, 20}, 11, 98, 1}, {{-1850, 1200, -560}, 11, 98, 5}};
+            const auto step = stepper.frame(24.5 + frame / 30.0, {x - 200, 304, 150}, surfaces, {}, waders);
+            assert(step && step->rest_z == 44.0f && step->bodies.size() == 1 && step->bodies[0].x == x);
+            for (const auto& kick : step->kicks) assert(kick.y > 200);
+            resets += step->push.cfg[3] & 1;
+        }
+        assert(resets == 1);
+        // Shots into the far pool while the view is on the canal: dropped, not kicked late.
+        const std::vector<WaterDisturbance> far{{{-1850, 1200, -540}, {0, 0, -1}, 0.6f, 1}};
+        const auto canal = stepper.frame(35.0, {2200, 304, 150}, surfaces, far, {});
+        assert(canal && canal->kicks.empty() && canal->rest_z == 44.0f);
+        // Down in the pool's room the field follows the view there, once, and holds it there.
+        const std::vector<WaterDisturbance> splash{far[0], {{-1850, 1200, -540}, {0, 0, -1}, 0.6f, 2}};
+        const auto pool = stepper.frame(36.0, {-1850, 1300, -450}, surfaces, splash, {});
+        assert(pool && pool->rest_z == -529.0f && (pool->push.cfg[3] & 1) && pool->kicks.size() == 1);
+        const auto held = stepper.frame(36.1, {-1850, 1300, -450}, surfaces, splash, {});
+        assert(held && held->rest_z == -529.0f && !(held->push.cfg[3] & 1) && held->kicks.empty());
+    }
     // With no water in view the field rests and drops what happened meanwhile; looking back kicks nothing late.
     {
         using namespace water_field;
