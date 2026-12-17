@@ -110,14 +110,15 @@ vec4 physicalSurface(PusuSurface s,GpuPass p,vec4 raw,vec3 face,float depth) {
         if((frame.flags.y&32u)!=0u&&(instances[draw.instance].metadata.w&8u)!=0u)
             filtered=pusu_ao_spatial(s.position,facet,incoming);
         if(filtered<0.0||((frame.flags.y&4u)!=0u&&frame.ao.w==0u)) {
-            // Without the accumulated, per-pixel stratified gather (characters,
-            // props and ship hulls are not history receivers; disoccluded pixels;
-            // filters off) every pixel would shoot the same few directions and
-            // project sharp pinhole images of nearby lit geometry, with dotted
-            // bands where those rays graze an edge. Such pixels keep the bake's
-            // own stand-in for bounce (flat floor, or the light grid for objects)
-            // and only take occlusion. The offline reference gathers everywhere.
-            pusuGatherBounce=referenceMode();
+            // While the accumulated, per-pixel stratified gather runs, pixels
+            // outside it (characters, props and ship hulls keep no history;
+            // disoccluded pixels) would shoot the same few directions as every
+            // other pixel and project sharp pinhole images of nearby lit
+            // geometry. They keep the bake's own stand-in for bounce (flat floor,
+            // or the light grid for objects) and only take occlusion. With the
+            // filters switched off (calibration captures) and in the offline
+            // reference every pixel gathers.
+            pusuGatherBounce=referenceMode()||(frame.flags.y&32u)==0u;
             ao=pusu_ray_ambient_visibility(s.position,facet,incoming);
             pusuGatherBounce=true;
         }
