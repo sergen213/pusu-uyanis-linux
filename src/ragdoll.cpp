@@ -1451,6 +1451,17 @@ bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance,
         const auto& bone = corpse->model->mesh->bones[static_cast<std::size_t>(corpse->model->parts[part].bone)].name;
         std::fprintf(stderr, "ragdoll: %u shot%s in %s, %.0f kg m/s\n", corpse->owner, corpse->powered ? " while dying" : "",
                      bone.c_str(), impulse);
+        if (s.log > 1) {
+            const V3 at = V3(ray.GetPointOnRay(hit.mFraction)) / unit;
+            std::fprintf(stderr, "ragdoll: round from %.1f %.1f %.1f along %.3f %.3f %.3f enters at %.1f %.1f %.1f\n", origin.x, origin.y,
+                         origin.z, along.GetX(), along.GetY(), along.GetZ(), at.GetX(), at.GetY(), at.GetZ());
+            for (std::size_t p = 0; p != corpse->bodies.size(); ++p) {
+                const V3 c = V3(interface.GetCenterOfMassPosition(corpse->bodies[p])) / unit;
+                std::fprintf(stderr, "ragdoll:   part %s centre %.1f %.1f %.1f\n",
+                             corpse->model->mesh->bones[static_cast<std::size_t>(corpse->model->parts[p].bone)].name.c_str(),
+                             c.GetX(), c.GetY(), c.GetZ());
+            }
+        }
     }
     return true;
 }

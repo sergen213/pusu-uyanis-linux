@@ -6,7 +6,7 @@ Dead enemies become physical bodies the moment they die. While the dying animati
 
 - The dying animation plays on a physical body (in the spirit of Euphoria). Its joints pull towards the animation with strong muscles at first and let go over the clip, so the body gives way and is limp well before the clip ends. On flat ground it follows the animation closely (a few units off at first, up to about 30 units by the end) and lies where the animation leaves it.
 - On stairs, a ledge or a steep slope the body falls onto the real ground while it dies, instead of hanging in the air in a pose made for flat ground and dropping at the end. Nothing holds it up: the animation can steer the body sideways and turn it only while some part touches the ground, so a body never flies off a slope. It then slides or tumbles down. A body on a flight of stairs or ground steeper than about 21 degrees slides down to the bottom.
-- The round that kills an enemy and every later round push the part they hit at the point they hit it, while the enemy is still dying: a head snaps back, a shot leg buckles. The hit part and the joint above it go weak for a moment, then the animation pulls them back while its strength fades. An explosion makes a dying body stagger.
+- The round that kills an enemy and every later round push the part they hit at the point they hit it, while the enemy is still dying: a head snaps away from the shot, a shot leg kicks out and buckles, a round in the chest staggers the whole body. The hit part and the joint above it go weak for a moment, then the animation pulls them back while its strength fades. An explosion makes a dying body stagger and throws it.
 - Knees and elbows bend one way only. Hips, shoulders, spine, neck, wrists and ankles keep human limits.
 - Bullets push a lying body they pass through: the part that is hit jerks and the body shifts a few units per round. Explosions throw bodies inside their radius (a barrel 100 units away throws a body about 80 units). A body that has come to rest wakes up again when hit. The original impact effects and sounds play as before.
 - With the option off the game draws the original frozen pose.
@@ -31,7 +31,7 @@ The ragdoll is visual only. The actor, its position, its animated bones and ever
 - **Props and doors.** Props are loaded into the physics world before a new body spawns, so a chair or crate it dies inside is passable for it from the start. Visible simple objects with trace mask 0x200 are boxes that follow their object, as the mover sees them. A prop the body already lies inside at the hand-off stays passable for that body.
 - **Body.** Sixteen parts per character: pelvis, spine, chest, head, upper arms, forearms, hands, thighs, shins and feet. Limbs are capsules and the rest are rounded boxes. Sizes come from that model's own skinned vertices and the joint axes from its own standing pose (`leg/still` with `common/motionless`), so thin, built and fat enemies get different bodies. Mass follows the body's volume, between 55 and 115 kg.
 - **Dying.** When an enemy dies (combat state 4) each part starts at its exact place in the first frame of the dying clip, so the drawn body does not change. Every 1/60 s physics step the clip is sampled at that step's game time and each joint motor is aimed at the clip's angle for that joint. The motors are springs with a torque limit per joint (320 N m at a hip, 280 at a knee, 260 in the spine, 45 at the neck, 10 at a wrist, for a 75 kg body), full strength for the first 10 % of the clip and fading smoothly to nothing at 70 %. The pelvis is pulled after the clip's pelvis sideways and turned towards its orientation with a capped push (at most half the body's weight), only while the body touches the level or a prop. Nothing pulls a body up.
-- **Hit while dying.** A round gives its part an impulse at the point it enters. That part's joint drops to 10 % strength and the joint above it to about a third, recovering over 0.3 s, and the pelvis push drops to 30 %. A blast cuts all motors to 20 % and the pelvis push to zero for 0.6 s. The round that kills an enemy reaches its hit box before the body exists, so it is kept and given to the new body in the same frame.
+- **Hit while dying.** A round gives its part 1.5 times the impulse it gives a lying body (the muscles brace against it), at the point it enters. That part's joint drops to 10 % strength and the joint above it to about a third, recovering over 0.5 s. A round in a limb or the head cuts the pelvis push to 30 %; one in the pelvis, spine or chest cuts every muscle to 35 % and the pelvis push to nothing for that time, so the whole body staggers. A blast cuts all motors to 20 % and the pelvis push to zero for 0.6 s. The round that kills an enemy reaches its hit box before the body exists, so it is kept and given to the new body in the same frame.
 - **End of the clip.** At combat state 5 the motors are switched off on the same bodies, so nothing moves at that moment, and joint friction takes over.
 - **More than eight dying at once.** At most 8 bodies are powered at a time. An enemy that dies while eight others are dying plays the original animation and starts as a limp body at the clip's end, as in version 0.2.0: each part starts with the speed it had over the last 50 ms of the clip, joint limits are widened to hold the final pose, and a final pose partly inside the ground is simulated just high enough to be free (up to 48 units, or up to 96 while the pelvis stays at most 24 units above the centre of the standing hull) while the drawn body eases up to it. Bodies restored from a save start the same way.
 - **Friction.** Body parts have friction 0.5 and the level 0.3, about 0.39 together. Stairs are often covered by an invisible ramp that the player walks on (27 degrees on the stairs in Surlar 2), so a body slides down the flight instead of sticking to it.
@@ -52,7 +52,7 @@ Measured in Surlar 2 at 3840×2160 on a Ryzen 9 5950X and Radeon RX 7900 XTX (RA
 
 One simulation step of all bodies took at most 0.83 ms. With the raster renderer the difference is within measurement noise.
 
-A dying body costs about 0.04 ms of one CPU core per physics step (60 steps a second), clip sampling included. Measured on imported Surlar 2 and Askeri Üs 1 with `check_ragdoll_steep ... --crowd N`: one dying body 0.06 ms per step for the whole world, eight at once 0.33 to 0.41 ms on average and 0.97 ms at most, about 2.5 % of one core while all eight die.
+A dying body costs about 0.04 ms of one CPU core per physics step (60 steps a second), clip sampling included. Measured on imported Surlar 2 and Askeri Üs 1 with `check_ragdoll_steep ... --crowd N`: one dying body 0.05 to 0.07 ms per step for the whole world (0.03 ms with no body awake), eight at once 0.32 to 0.41 ms on average and 0.96 ms at most, about 2.5 % of one core while all eight die. A body at rest costs nothing, as before.
 
 With ray tracing, eight bodies at rest cost about 1.5 to 3 ms per frame at 4K (two alternating runs each, two sessions; identical runs differ by up to 2 ms). This is GPU ray work on the bodies themselves, not work redone every frame:
 
@@ -117,7 +117,18 @@ RAGDOLL_KILLSHOT="Bip01 R Calf" build/bin/check_ragdoll_steep "$D" 2 4426,-174,1
 RAGDOLL_PASSIVE=1 build/bin/check_ragdoll_steep "$D" 9 --all       # the limp start at the clip's end (more than eight dying)
 ```
 
-Every enemy of chapters 1 to 14 killed where it stands (364 deaths, actors parked far below the maps left out): the drawn pelvis never rises more than 9 units (it rose up to 49 in version 0.2.0) and the median body moves nothing after its clip ends. On the Surlar 2 sand mound the pelvis is at most 12 units above the ground when the clip ends (it hung up to 123 units in the air and then fell at 400 units per second in 0.2.0).
+Results against version 0.2.0 (same places, clips and random states):
+
+| | 0.2.0 | Now |
+| --- | --- | --- |
+| Surlar 2 sand mound, 3 places × 12 turns × 4 random states × 2 hit regions: height of the pelvis over the ground when the clip ends | median 16, up to 123 units (hanging in the air) | median 8, up to 41 |
+| Same: highest rise of the drawn pelvis | up to 20 units | up to 1.8 |
+| Same: movement in the first 0.5 s after the clip ends | median 32, up to 107 units, at up to 399 units/s | median 0.1, up to 107 (bodies still sliding down) |
+| Surlar 2 stairs, 2 places, 192 deaths: highest rise | up to 46 units (lifted out of the steps, then dropped) | up to 3.6 |
+| Every enemy of chapters 1 to 14 killed where it stands (364, actors parked far below the maps left out): highest rise | up to 49 units, 15 bodies over 10 | up to 9.1, none over 10 |
+| Same: falls through the level | one (Mağara 2, in a rock the enemy stands in) | none |
+
+Bodies on the mound and the stairs still slide down: from the kill to rest the mound body travels 147 units sideways and 167 down (0.2.0: 115 and 167), the stairs body 209 and 146 (0.2.0: 222 and 142). They now slide while the clip plays instead of after it.
 
 ### In the real game
 
@@ -133,6 +144,20 @@ python3 checks/ragdoll_view.py build "$D" out/flat --chapter 2 --site 2412,911,1
     --look 2450,905,75 --shot --barrel 117                                     # flat ground, shots, then the barrel explodes
 ```
 
+Rounds and blasts while the enemy dies (the contact sheets in the next section come from these runs):
+
+```sh
+for hit in none "Bip01 Head" "Bip01 R Calf" "Bip01 Spine1"; do
+    python3 checks/ragdoll_view.py build "$D" "out/$hit" --chapter 2 --preset opengl --preset vulkan --preset traced \
+        --site 2412,911,100 --camera 2412,1070,170 --look 2412,911,100 --seed 7 --barrel 117 \
+        --hit "$hit" --hit-at 600 --every 30 --window 300,2000
+done
+python3 checks/ragdoll_view.py build "$D" out/blast --chapter 2 --preset vulkan --site 2412,911,100 --camera 2412,1070,170 \
+    --look 2412,911,100 --seed 7 --barrel 117 --hit none --blast-at 600 --every 30 --window 300,2000
+```
+
+`--hit BONE` stands the player in sight of the enemy, calibrates the real mouse, kills the enemy and, `--hit-at` ms later, aims the player's own gun at the middle of that bone and fires `--rounds` rounds through the normal firing code. The view is aimed at the world behind the bone on the gun's line, because the round leaves the gun, not the camera. `--hit none` stages the same death without rounds. `--blast-at` blows up `--barrel` that long after the kill. `--window` saves every frame in that span after the kill.
+
 The nearest enemy is moved to the site, every enemy's AI is stopped and the player is kept alive. The kill, the shots (aimed through the real mouse input) and the explosion (the barrel's own damage path, with its blow sound) use the game's normal code. Each preset writes `frame-NNNN.png`, `frames.json` with the body state of every frame, `sheet.png` and `game.log`. Presets `vulkan_off` and `traced_off` are the same with ragdolls off.
 
 The cost table above comes from `--timing`, which runs on the wall clock, takes no screenshots while timing and prints frame-time percentiles for the dying clip, each number of simulating bodies and the bodies at rest (the private display must be 3840×2160 for a 4K window):
@@ -144,5 +169,18 @@ python3 checks/ragdoll_view.py build "$D" out/rest8 --chapter 2 --size 3840x2160
 python3 checks/ragdoll_view.py build "$D" out/sim4 --chapter 2 --size 3840x2160 --every 100000 --timing --rest-ms 5000 \
     --preset vulkan --preset vulkan_off --site 2218,-790,220 --extra '0,40;0,80;0,120' --camera 2400,-680,270 --look 2218,-690,150
 ```
+
+### What the runs showed
+
+On Surlar 2 (dying clip `dying_oy_01`, magnum, Vulkan, OpenGL and Ray-Traced, the same physics on all three):
+
+- **Head**: the head snaps away from the gun within 33 ms. By 167 ms the body folds forward, and by 600 ms it lies on the ground while the unhit body still stands, swaying.
+- **Leg** (right calf): the shot leg kicks back within 67 ms, the body drops onto its knee at 267 ms and falls forward.
+- **Chest**: the whole body staggers and folds from the waist, then falls sideways by 600 ms.
+- **Blast** (barrel 75 units away): the body is thrown up and out of view within 267 ms.
+
+In version 0.2.0 the Surlar 2 stairs body rose 37 units after its clip ended (upwards at up to 188 units/s) and sat up against the railing. Now it lies on the steps when the clip ends, never rises, and comes to rest close to where it did before. On the sand mound 0.2.0 left the body's lowest joint 117 units above the ground when the clip ended; now it is 2.
+
+With the "1 Original" preset, every frame of both scenes is pixel-identical to version 0.2.0 (86 frames). One Ray-Traced run with the Khronos validation layer (a chest hit, a second round and a blast while the enemy dies) reported no validation errors.
 
 The launcher's "1 Original" preset sets `ragdolls=0`; `checks/launcher_presets.py` checks this (and that Enhanced and Ray-Traced set `ragdolls=1`).

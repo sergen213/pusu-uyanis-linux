@@ -222,10 +222,20 @@ struct RagdollViewProbe {
         for (std::size_t p = 0; p != e->model.parts.size(); ++p) {
             const auto& part = e->model.parts[p];
             if (!part.mesh || part.pose.size() != part.mesh->bones.size()) continue;
+            const bool rag = e->ragdoll.state == State::active && e->ragdoll.part == p;
+            const auto at = [&](std::size_t b) {
+                return rag ? transform_point(multiply(e->ragdoll.world, e->ragdoll.pose[b]), {})
+                           : transform_point(multiply(g.actors_.frame(bot, 1), part.pose[b]), {});
+            };
             for (std::size_t b = 0; b != part.mesh->bones.size(); ++b) {
                 if (part.mesh->bones[b].name != name) continue;
-                if (e->ragdoll.state == State::active && e->ragdoll.part == p) out = transform_point(multiply(e->ragdoll.world, e->ragdoll.pose[b]), {});
-                else out = transform_point(multiply(g.actors_.frame(bot, 1), part.pose[b]), {});
+                // The middle of the bone: halfway to its first child (a head bone starts at the neck).
+                out = at(b);
+                for (std::size_t c = 0; c != part.mesh->bones.size(); ++c)
+                    if (part.mesh->bones[c].parent == std::int32_t(b)) {
+                        out = (out + at(c)) * .5f;
+                        break;
+                    }
                 return true;
             }
         }
@@ -348,7 +358,14 @@ struct RagdollViewProbe {
             const std::uint32_t after = g.game_tick_ - kill_tick;
             Vec3 target{};
             if (hit_bone != "none" && bone_point(g, hit_bone, target)) {
-                const bool aimed = aim(g, input, target);
+                // The round leaves the gun (combat_origin in game_actors.cpp: 49 units up, 20 ahead) towards the
+                // point the view meets the world. Aim the view at the world behind the bone on the
+                // gun's line through it, so the round passes through the bone.
+                const Vec3 gun = at(player->orientation) + Vec3{0, 0, player->fully_crouched ? 32.6735f : 49.084f} +
+                                 transform_vector(player->orientation, {0, 0, -1}) * 20.f;
+                const Vec3 line = normalized(target - gun);
+                const auto behind = g.collision_->trace(target, target + line * 5000.f, Bounds{}, 0x400);
+                const bool aimed = aim(g, input, behind.hit ? behind.end : target + line * 5000.f);
                 if (aimed && fired < rounds && after >= hit_at + fired * 250) {
                     input.fire = true;
                     ++fired;
@@ -671,7 +688,8 @@ def run(binary, data, out, chapter, preset, width, height, env_extra):
     settings = out / "settings.ini"
     settings.write_text(PRESETS[preset] + f"width={width}\nheight={height}\nvsync=0\nfullscreen=0\n")
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
-               XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", PUSU_RAGDOLL_LOG="1", **env_extra)
+               XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", **env_extra)
+    env.setdefault("PUSU_RAGDOLL_LOG", "1")
     if "RV_TIMING" in env_extra and "vulkan" in PRESETS[preset]:
         env["PUSU_GPU_CSV"] = str(out / "gpu.csv")  # Per-frame CPU and GPU stage times.
     log = out / "game.log"
