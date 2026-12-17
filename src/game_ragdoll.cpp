@@ -131,6 +131,16 @@ void Game::update_ragdolls() {
     if (!ragdolls_) return;
     using State = Entity::Ragdoll::State;
     bool active = false;
+    // A new body must see the props it starts inside (they stay passable for it, see
+    // RagdollWorld::spawn). Props are otherwise only kept while a body is simulated.
+    const bool spawning = std::any_of(entities_.begin(), entities_.end(), [&](const Entity& e) {
+        const auto* actor = e.kind == 1 && e.alive && e.ragdoll.state == State::none ? actors_.find(e.handle) : nullptr;
+        return actor && actor->combat_state == 5;
+    });
+    if (spawning) {
+        collect_ragdoll_props();
+        ragdolls_->set_props(ragdoll_props_);
+    }
     for (auto& e : entities_) {
         if (e.kind != 1) continue;
         auto& ragdoll = e.ragdoll;
@@ -173,6 +183,13 @@ void Game::restore_ragdolls() {
     begin_ragdolls();
     if (!ragdolls_) return;
     using State = Entity::Ragdoll::State;
+    const bool corpses = std::any_of(entities_.begin(), entities_.end(), [&](const Entity& e) {
+        const auto* actor = e.kind == 1 && e.alive ? actors_.find(e.handle) : nullptr;
+        return actor && actor->combat_state == 5;
+    });
+    if (!corpses) return;
+    collect_ragdoll_props(); // Before spawning: props a body starts inside stay passable for it.
+    ragdolls_->set_props(ragdoll_props_);
     bool any = false;
     for (auto& e : entities_) {
         if (e.kind != 1 || !e.alive) continue;
@@ -180,8 +197,6 @@ void Game::restore_ragdolls() {
         if (actor && actor->combat_state == 5) any |= start_ragdoll(e, 0);
     }
     if (!any) return;
-    collect_ragdoll_props();
-    ragdolls_->set_props(ragdoll_props_);
     ragdolls_->settle();
     for (auto& e : entities_) {
         auto& ragdoll = e.ragdoll;
