@@ -27,7 +27,7 @@ The ragdoll is visual only. The actor, its position, its animated bones and ever
 - **Physics library.** [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically into `pusu-game` only. It is built for baseline x86-64 without SSE4, AVX or FMA, single precision, with its cross-platform deterministic mode. All of it stays inside `src/ragdoll.cpp`. Its licence is installed as `share/doc/pusu/JoltPhysics-LICENSE.txt`; the AppImage carries it with the pinned source record in `usr/share/licenses/JoltPhysics/`.
 - **Level collision.** The brushes the character mover stands on (leaf brushes whose shader has trace mask 0x200) become convex hulls. They are built on a worker thread while the level loads. The three levels measured have 3,100 to 5,900 hulls and take 12 to 33 ms. Solid hulls push a limb out of a wall or floor instead of letting it fall through.
 - **Open volumes.** The game's sweeps are only stopped on the way into a brush. Some maps wrap whole rooms in a brush with a solid shader, and everything in the room moves freely inside it. A hull that contains the place where an actor stood is treated as open space.
-- **Props and doors.** Visible simple objects with trace mask 0x200 are boxes that follow their object, as the mover sees them. A prop the body already lies inside at the hand-off stays passable for that body.
+- **Props and doors.** Props are loaded into the physics world before a new body spawns, so a chair or crate it dies inside is passable for it from the start. Visible simple objects with trace mask 0x200 are boxes that follow their object, as the mover sees them. A prop the body already lies inside at the hand-off stays passable for that body.
 - **Body.** Sixteen parts per character: pelvis, spine, chest, head, upper arms, forearms, hands, thighs, shins and feet. Limbs are capsules and the rest are rounded boxes. Sizes come from that model's own skinned vertices and the joint axes from its own standing pose (`leg/still` with `common/motionless`), so thin, built and fat enemies get different bodies. Mass follows the body's volume, between 55 and 115 kg.
 - **Hand-off.** When the dying clip reaches its end (combat state 5) each part starts at its exact animated place with the speed it had over the last 50 ms of the clip. Joint limits are widened to hold the pose the clip ended in, so nothing snaps. A pose that lies partly inside the ground is simulated just high enough to be free (up to 48 units, or up to 96 units while the pelvis stays at most 24 units above the centre of the standing hull) and the drawn body eases up to it.
 - **Friction.** Body parts have friction 0.5 and the level 0.3, about 0.39 together. Stairs are often covered by an invisible ramp that the player walks on (27 degrees on the stairs in Surlar 2), so a body slides down the flight instead of sticking to it.
@@ -43,10 +43,18 @@ Measured in Surlar 2 at 3840×2160 on a Ryzen 9 5950X and Radeon RX 7900 XTX (RA
 | --- | --- | --- | --- | --- | --- |
 | Enhanced (Vulkan raster) | on | 4.11 ms (p99 4.69) | 4.07 ms (p99 4.71) | 3.12 ms (p99 3.54) | 3.14 ms (p99 3.45) |
 | Enhanced (Vulkan raster) | off | 4.09 ms (p99 4.97) | — | 3.12 ms (p99 3.33) | — |
-| Ray-Traced | on | 55.3–56.5 ms | 56.1 ms | 44.3 ms | 45.3 ms |
-| Ray-Traced | off | 53.9–54.6 ms | — | 41.7 ms | — |
+| Ray-Traced | on | 55.3–58.8 ms | 56.1 ms | 44.3 ms | 45.3 ms |
+| Ray-Traced | off | 53.9–55.3 ms | — | 41.7 ms | — |
 
-One simulation step of all bodies took at most 0.83 ms. With the raster renderer the difference is within measurement noise. With ray tracing the bodies at rest cost about 1.5 to 2.5 ms per frame at 4K (two alternating runs each for eight bodies, one run for four); the simulation itself is not the cause, since resting bodies are not stepped. The reason was not investigated further. Building the level collision for Surlar 2 (3,096 hulls) takes 13 ms on a worker thread while the level loads.
+One simulation step of all bodies took at most 0.83 ms. With the raster renderer the difference is within measurement noise.
+
+With ray tracing, eight bodies at rest cost about 1.5 to 3 ms per frame at 4K (two alternating runs each, two sessions; identical runs differ by up to 2 ms). This is GPU ray work on the bodies themselves, not work redone every frame:
+
+- A body at rest is not stepped, and its drawn bones, frame and culling frame stay bit-identical from frame to frame (`checks/ragdoll_view.py --timing` checks this).
+- The ray-tracing acceleration structure build is 0.33 ms per frame with or without ragdolls. Its cache keeps a body's structure because the skinned vertices do not change. CPU skinning, structure preparation and upload take the same time as for frozen bodies (the renderer skins every skinned model each frame either way).
+- Without ray-traced ambient occlusion and contact shadows the difference drops to about 0.75 ms (33.7 against 33.0 ms). Those short rays from the floor around a body that lies flat on it find the body. The frozen original bodies hang in the air or sink into the floor, which probably leaves less floor near them.
+
+Building the level collision for Surlar 2 (3,096 hulls) takes 13 ms on a worker thread while the level loads.
 - **Saves.** Ragdoll state is not saved and the save format is unchanged. After loading, every corpse falls again from its final dying pose and is simulated to rest before the first frame. The same save always shows the same bodies. They can lie a little differently from when the game was saved.
 - **Scripts.** A script that hides an actor hides its ragdoll. A script that moves, rotates, animates or deletes a dead actor gets the original frozen body back.
 

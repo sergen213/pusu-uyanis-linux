@@ -30,6 +30,9 @@ PRESETS = {
                "ray_area_lights=1\n"),
 }
 PRESETS["traced_off"] = PRESETS["traced"].replace("ragdolls=1", "ragdolls=0")
+# Ray-Traced without contact shadows and ambient occlusion (the rays that see skinned bodies most).
+PRESETS["traced_plain"] = PRESETS["traced"].replace("ray_ao=1", "ray_ao=0").replace("ray_contacts=1", "ray_contacts=0")
+PRESETS["traced_plain_off"] = PRESETS["traced_plain"].replace("ragdolls=1", "ragdolls=0")
 
 HEADER = r"""
 #include "game.hpp"
@@ -240,7 +243,14 @@ struct RagdollViewProbe {
         }
         std::cerr << out.str() << '\n';
     }
+    static inline std::chrono::steady_clock::time_point steered{};
+    static inline std::string last_label;
+    static inline std::map<std::string, std::vector<double>> update_ms;
     static void steer(Game& g, GameInput& input) {
+        steer_body(g, input);
+        steered = std::chrono::steady_clock::now();
+    }
+    static void steer_body(Game& g, GameInput& input) {
         ++frame;
         if (!g.controlled_player()) return;
         auto* player = g.actors_.player();
@@ -355,6 +365,7 @@ struct RagdollViewProbe {
         else if (g.ragdolls_ && g.ragdolls_->stats().awake) label = "simulating " + std::to_string(g.ragdolls_->stats().awake);
         else label = "at rest";
         frame_ms[label].push_back(ms);
+        last_label = label;
         if (g.ragdolls_) step_ms[label].push_back(g.ragdolls_->stats().last_step_ms);
     }
     static void summary(Game& g) {
@@ -366,14 +377,22 @@ struct RagdollViewProbe {
             std::ostringstream out;
             out << "RV timing " << label << ": frames " << values.size() << " mean " << sum / values.size() << " ms p50 " << at(.5)
                 << " p95 " << at(.95) << " p99 " << at(.99) << " max " << values.back();
+            if (auto found = update_ms.find(label); found != update_ms.end() && !found->second.empty()) {
+                double total = 0;
+                for (const double v : found->second) total += v;
+                out << " | game update mean " << total / found->second.size() << " ms";
+            }
             if (auto found = step_ms.find(label); found != step_ms.end() && !found->second.empty())
                 out << " | last ragdoll step max " << *std::max_element(found->second.begin(), found->second.end()) << " ms";
             std::cerr << out.str() << '\n';
         }
+        std::cerr << "RV drawn at rest: frames " << rest_frames << " with changed skinned objects " << changed_frames
+                  << ", skinned objects " << skinned << ", objects with culling off " << unculled
+                  << ", frames where a corpse pose changed " << changed_corpses << '\n';
         if (g.ragdolls_) {
             const auto s = g.ragdolls_->stats();
             std::cerr << "RV ragdolls corpses " << s.corpses << " simulated " << s.simulated << " awake " << s.awake << " steps " << s.steps
-                      << " worst step " << s.worst_step_ms << " ms level hulls " << s.level_hulls << " build " << s.level_build_ms << " ms\n";
+                      << " worst step " << s.worst_step_ms << " ms props " << s.props << " level hulls " << s.level_hulls << " build " << s.level_build_ms << " ms\n";
         }
     }
     // Open ground facing the capture camera across the corpse, in line of sight of it.
@@ -456,8 +475,46 @@ struct RagdollViewProbe {
             if (phase == blasting) begin_blast(g);
         }
     }
+    // At rest nothing drawn should change: count frames where any skinned object's bones,
+    // transform or lighting origin differ from the previous frame (RT and caches key on them).
+    static inline std::uint64_t previous_hash = 0, previous_corpses = 0, changed_corpses = 0, rest_frames = 0, changed_frames = 0, unculled = 0, skinned = 0;
+    static void watch(Game& g, const RenderScene& scene) {
+        if (!timing || phase != dying || !rest_tick || g.game_tick_ - rest_tick < 500) return;
+        std::uint64_t h = 1469598103934665603ull;
+        const auto mix = [&](const void* data, std::size_t size) {
+            for (std::size_t i = 0; i < size; ++i) h = (h ^ static_cast<const unsigned char*>(data)[i]) * 1099511628211ull;
+        };
+        std::uint64_t culled_off = 0, bodies = 0;
+        for (const auto& o : scene.objects) {
+            if (!o.culling_enabled) ++culled_off;
+            if (o.bones.empty()) continue;
+            ++bodies;
+            mix(o.transform.data(), sizeof o.transform);
+            mix(o.bones.data(), o.bones.size_bytes());
+            if (o.lighting_origin) mix(&*o.lighting_origin, sizeof(Vec3));
+            if (o.culling_transform) mix(o.culling_transform->data(), sizeof(Matrix));
+        }
+        std::uint64_t c = 1469598103934665603ull;
+        std::vector<std::uint32_t> all{bot};
+        all.insert(all.end(), others.begin(), others.end());
+        for (const auto handle : all) {
+            const auto& e = g.entities_[handle - 1];
+            const auto put = [&](const void* data, std::size_t size) {
+                for (std::size_t i = 0; i < size; ++i) c = (c ^ static_cast<const unsigned char*>(data)[i]) * 1099511628211ull;
+            };
+            if (e.ragdoll.state == State::active) {
+                put(e.ragdoll.pose.data(), e.ragdoll.pose.size() * sizeof(Matrix));
+                put(e.ragdoll.world.data(), sizeof(Matrix)); put(e.ragdoll.owner.data(), sizeof(Matrix));
+            } else for (const auto& part : e.model.parts) put(part.pose.data(), part.pose.size() * sizeof(Matrix));
+        }
+        if (rest_frames++) { if (h != previous_hash) ++changed_frames; if (c != previous_corpses) ++changed_corpses; }
+        previous_hash = h; previous_corpses = c; unculled = culled_off; skinned = bodies;
+    }
     static void view_of(Game& g, RenderScene& scene) {
+        if (timing && !last_label.empty() && steered.time_since_epoch().count())
+            update_ms[last_label].push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - steered).count());
         capture = false;
+        watch(g, scene);
         if (!start_tick) return;
         if (scan) {
             if (g.game_tick_ - start_tick < 1000) return;
@@ -534,6 +591,8 @@ def run(binary, data, out, chapter, preset, width, height, env_extra):
     settings.write_text(PRESETS[preset] + f"width={width}\nheight={height}\nvsync=0\nfullscreen=0\n")
     env = dict(os.environ, TMPDIR=str(out), XDG_DATA_HOME=str(out), XDG_CONFIG_HOME=str(out),
                XDG_CACHE_HOME=str(out), SDL_AUDIODRIVER="dummy", PUSU_RAGDOLL_LOG="1", **env_extra)
+    if "RV_TIMING" in env_extra and "vulkan" in PRESETS[preset]:
+        env["PUSU_GPU_CSV"] = str(out / "gpu.csv")  # Per-frame CPU and GPU stage times.
     log = out / "game.log"
     with log.open("w") as stream:
         subprocess.run([binary, "--data", data, "--chapter", chapter, "--settings", settings],
