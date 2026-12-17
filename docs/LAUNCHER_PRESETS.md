@@ -1,6 +1,12 @@
 # Launcher presets
 
-The launcher's preset buttons fill in the settings below; every field stays editable afterwards. "Restore saved" reloads the settings file.
+The launcher looks like the game's own settings screen. The page list on the left (Presets, Display, Image, Lighting, Gameplay, Audio, Updates) is set in the game's menu font over its arched menu hall, and the red arrow marks the page you're on. **Save settings** and **Play Pusu** stay at the bottom of every page.
+
+The **Presets** page has a card for each preset, with a scene from the game. Pressing a card fills in the settings below. Every field stays editable afterwards on its page. "Restore saved" reloads the settings file.
+
+Keyboard: Tab moves through the page list, the page and the bottom buttons. Ctrl+Page Up and Ctrl+Page Down switch pages. The Alt shortcuts (for example Alt+1 for Original, Alt+R for Renderer) still work from any page: the launcher opens the right page first.
+
+The menu hall, fonts and scenes are read from your imported game data at start-up. They are not shipped with the launcher. If they are missing, the launcher uses the packaged installer picture and ordinary fonts, and the cards appear without scenes. If the restored Enhanced UI pack is installed, its sharper menu picture, logo and fonts are used.
 
 | Button | Backend | What it sets |
 |---|---|---|
