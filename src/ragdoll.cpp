@@ -57,8 +57,12 @@ constexpr float unit = 1.75f / 98.168f;
 constexpr float gravity = 800.0f * unit;
 constexpr float step_seconds = 1.0f / RagdollWorld::steps_per_second;
 constexpr unsigned settle_steps = 3 * RagdollWorld::steps_per_second;
-constexpr unsigned ease_steps = 12;
+constexpr unsigned ease_steps = 12, max_ease_steps = 24; // A deep lift rises at about 120 units per second.
 constexpr float max_lift = 48; // Game units: a little under half a body height.
+// A clip that ends across a mound or up a flight of steps can bury the body
+// deeper; it may be lifted further while its pelvis stays below this height
+// over the centre of the standing hull, so a body is never put on top of a wall.
+constexpr float max_buried_lift = 96, lift_over_standing = 24;
 constexpr float degrees = JPH_PI / 180.0f;
 
 constexpr ObjectLayer layer_level = 0, layer_prop = 1, layer_corpse = 2;
@@ -431,6 +435,7 @@ struct Corpse {
     std::vector<BodyID> passable;  // Props the body started inside; they never push it.
     float raised{};                // Height added at the hand-off to clear the ground.
     unsigned ease_steps{};         // Steps left until the drawn body has caught up with it.
+    unsigned ease_total{};         // Length of that ease.
     bool simulated{}, awake{};
 };
 
@@ -576,7 +581,11 @@ struct RagdollWorld::State {
         stats.level_build_ms = level.milliseconds;
         if (!level.shape) return;
         BodyCreationSettings settings(level.shape, RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layer_level);
-        settings.mFriction = .5f;
+        // Combined with a body part's .5 this gives about .39: a body slides down
+        // anything steeper than 21 degrees. Stairs are often covered by an invisible
+        // ramp that the player walks on (27 degrees in surlar_2), so a body slides down
+        // the flight as it would tumble over the steps instead of sticking to the ramp.
+        settings.mFriction = .3f;
         settings.mRestitution = 0;
         level_body = bodies().CreateAndAddBody(settings, EActivation::DontActivate);
         level_shape = level.shape;
@@ -861,10 +870,15 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
             return worst;
         };
         const float tolerance = 1.5f * unit;
-        if (deepest(0) > tolerance) {
-            for (lift = 2; lift <= max_lift; lift += 2)
+        float limit = max_lift;
+        if (request.standing)
+            limit = std::clamp(request.standing->z + lift_over_standing - now[0].GetTranslation().GetZ(), max_lift, max_buried_lift);
+        if (const float buried = deepest(0); buried > tolerance) {
+            for (lift = 2; lift <= limit; lift += 2)
                 if (deepest(lift) <= tolerance) break;
-            if (lift > max_lift) lift = 0; // Inside a wall rather than a floor: the solver pushes it out sideways.
+            if (lift > limit) lift = 0; // Inside a wall rather than a floor: the solver pushes it out sideways.
+            if (s.log) std::fprintf(stderr, "ragdoll: %u buried %.1f units, lifted %.0f (limit %.0f)\n", request.owner,
+                                    buried / unit, lift, limit);
         }
         if (lift > 0) {
             const V3 raise(0, 0, lift);
@@ -1009,7 +1023,8 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
     corpse.start = now[0].GetTranslation() - V3(0, 0, lift);
     corpse.raised = lift;
     corpse.passable = std::move(passable);
-    corpse.ease_steps = lift > 0 ? ease_steps : 0;
+    corpse.ease_total = lift > 0 ? std::clamp(static_cast<unsigned>(lift / 2), ease_steps, max_ease_steps) : 0;
+    corpse.ease_steps = corpse.ease_total;
     corpse.simulated = corpse.awake = true;
     s.corpses.push_back(std::move(corpse));
     if (s.log) std::fprintf(stderr, "ragdoll: %u started with %zu bodies\n", request.owner, parts);
@@ -1133,10 +1148,11 @@ bool RagdollWorld::pose(std::uint32_t owner, const Matrix& actor_world, std::spa
         Quat to = corpse->rotation[part];
         if (corpse->previous_rotation[part].Dot(to) < 0) to = -to;
         const Quat rotation = (corpse->previous_rotation[part] + (to - corpse->previous_rotation[part]) * alpha).Normalized();
-        // The lift given at the hand-off fades in over a moment instead of popping.
-        const float eased = corpse->awake && corpse->ease_steps ?
-            std::clamp((static_cast<float>(corpse->ease_steps) - alpha) / ease_steps, 0.0f, 1.0f) : 0.0f;
-        return Mat44::sRotationTranslation(rotation, position - V3(0, 0, corpse->raised * eased * eased));
+        // The lift given at the hand-off fades in over a moment instead of popping:
+        // the drawn body starts at the animated place and rises out of the ground smoothly.
+        const float left = corpse->awake && corpse->ease_steps ?
+            std::clamp((static_cast<float>(corpse->ease_steps) - alpha) / static_cast<float>(corpse->ease_total), 0.0f, 1.0f) : 0.0f;
+        return Mat44::sRotationTranslation(rotation, position - V3(0, 0, corpse->raised * left * left * (3 - 2 * left)));
     };
     const V3 moved = place(0).GetTranslation() - corpse->start;
     travel = {moved.GetX(), moved.GetY(), moved.GetZ()};
