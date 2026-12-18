@@ -1,14 +1,13 @@
 # Pusu: Uyanış — native Linux
 
-A native Linux engine, installer and settings launcher for the Turkish game **Pusu: Uyanış**, which runs your own original game media without Wine.
+A native Linux engine and installer for the Turkish game **Pusu: Uyanış**, which runs your own original game media without Wine.
 
 ## What it is
 
 This is a reverse-engineered reimplementation of the game engine. It imports the data from your original disc image and runs it natively; the Windows executable is never run. It includes:
 
 - **`pusu-installer`**: a GTK installer that imports your own CUE, BIN or ISO disc image and creates application-menu and optional desktop shortcuts.
-- **`pusu-launcher`**: a settings launcher for graphics and audio that starts the game.
-- **`pusu-game`**: the engine, with an OpenGL renderer and a Vulkan renderer with optional hardware ray tracing.
+- **`pusu-game`**: the engine, with an OpenGL renderer and a Vulkan renderer with optional hardware ray tracing. All settings and updates are in the game's own menus.
 
 **Status:** in development. Native checks and selected OpenGL, Vulkan and installation tests have passed, but full campaign compatibility is not established. A user-reported flicker/noise problem is still unexplained and unfixed. Shutting the game down can take a while.
 
@@ -26,7 +25,7 @@ chmod +x Pusu-Linux-0.2.1-x86_64.AppImage
 ./Pusu-Linux-0.2.1-x86_64.AppImage
 ```
 
-**Already installed?** Run `./Pusu-Linux-0.2.1-x86_64.AppImage --setup` with the original CUE or BIN to install the new version. Otherwise the image opens your existing launcher. Use a fresh directory and keep the previous installation until you've tested the new one.
+**Already installed?** Newer versions install from inside the game: AYARLAR › YENİ SÜRÜM. **Coming from 0.2.1?** Its built-in updater cannot install this version: download the new AppImage once and run it. It updates your installation (your saves, settings and imported data stay) and starts the game; from then on updates happen inside the game.
 
 If FUSE is unavailable, prefix the command with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
@@ -35,24 +34,23 @@ If FUSE is unavailable, prefix the command with `APPIMAGE_EXTRACT_AND_RUN=1`.
 - x86-64 Linux with an Ubuntu 24.04 or compatible user space and a graphical desktop. The AppImage still uses the host's GTK 3, audio and window system, libarchive, libcurl, OpenSSL 3, json-c and graphics drivers. See the release notes for the Ubuntu packages.
 - **OpenGL:** a driver with OpenGL 3.3 core.
 - **Vulkan:** a Vulkan 1.2 device with descriptor indexing and buffer device addresses.
-- **Vulkan ray tracing:** additionally acceleration-structure, ray-query and deferred-host-operation support. On a GPU without it, turn ray tracing off in the launcher (`ray_tracing=0`) before playing; the game stops with an error instead of silently falling back.
+- **Vulkan ray tracing:** additionally acceleration-structure, ray-query and deferred-host-operation support. On a GPU without it, the game starts with ray tracing off and says so on the main menu (or set `ray_tracing=0`).
 
 HDR tonemapping produces SDR output. No minimum CPU speed is established.
 
 ## Usage
 
-The installer and launcher use the game's own look: the menu hall, the red logo and dark settings panels. The installer shows three steps (Choose media, Import, Play) and a red progress bar. After installation, **Open launcher** replaces the installer window. On subsequent starts the AppImage opens the launcher directly.
+The installer uses the game's own look: the menu hall, the red logo and dark panels. It shows three steps (Choose media, Import, Play) and a red progress bar. After installation, **Play Pusu** starts the game. On later starts the AppImage starts the installed game directly.
 
-The launcher has one page per topic (Presets, Display, Image, Lighting, Gameplay, Audio, Updates), with **Play Pusu** always at the bottom. Its page names, menu picture and preset scenes come from your imported game data; without them it falls back to plain fonts and the packaged picture. See [launcher presets](docs/LAUNCHER_PRESETS.md).
+All settings are in the game's menus: AYARLAR (main menu or pause menu) › GELİŞMİŞ has the presets (Orijinal, Gelişmiş, Işın izlemeli) and every graphics, display, lighting and game option, and every change applies at once, including switching between OpenGL and Vulkan. Display changes ask for confirmation for 15 seconds. AYARLAR › YENİ SÜRÜM checks for, downloads and installs a new version and restarts the game with it. See [in-game settings](docs/IN_GAME_SETTINGS.md).
 
 Original keeps the 4:3 composition. Enhanced extends the menu and loading pictures beyond the original frame. Menu controls keep their original proportions and click targets. Health and inventory follow the bottom corners. Both modes draw the original square marker in display pixels, without scaling it a second time with the HUD.
 
-**Game UI** defaults to **Original**. Select **Enhanced** in the launcher and press **Play** to use the restored menu and HUD. Switch back to **Original** at any time. The choice is independent of graphics presets and does not change imported game files. Builds without the artwork only offer Original. Older launchers do not recognize `enhanced_ui`; use separate settings files when switching versions.
+**Game UI** (GELİŞMİŞ › Oyun › Arayüz) defaults to **Original**. Choose **Gelişmiş** to switch to the restored menu and HUD at once. Switch back at any time. The choice is independent of graphics presets and does not change imported game files. Builds without the artwork only offer Original.
 
-Start the game from the shortcut the installer created; it opens the launcher. You can also run the programs directly against an imported data folder (paths below are from a source build; installed copies take the same options):
+Start the game from the shortcut the installer created. You can also run the game directly against an imported data folder (paths below are from a source build; installed copies take the same options):
 
 ```sh
-build/bin/pusu-launcher --data "$ASSET_ROOT"
 build/bin/pusu-game --data "$ASSET_ROOT" --renderer opengl
 build/bin/pusu-game --data "$ASSET_ROOT" --renderer vulkan
 
@@ -81,7 +79,7 @@ Choose 1 through 14 or a native level ID. Chapter starts read your settings and 
 
 For an automated check of the ending, [run the chapter 14 replay](docs/DEVELOPMENT.md#chapter-14-replay). It starts at the helicopter scene and checks that the credits scroll.
 
-Dead enemies become [ragdoll bodies](docs/RAGDOLLS.md) the moment they die: the dying animation plays on a physical body that takes each hit where it lands, falls onto stairs and slopes instead of flying off them, and goes limp as the animation ends. Bullets and explosions keep moving the bodies afterwards. The original froze them in the last animation frame. The launcher option **Ragdoll bodies** and the "1 Original" preset turn this off. It uses [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically; its licence is installed as `share/doc/pusu/JoltPhysics-LICENSE.txt`.
+Dead enemies become [ragdoll bodies](docs/RAGDOLLS.md) the moment they die: the dying animation plays on a physical body that takes each hit where it lands, falls onto stairs and slopes instead of flying off them, and goes limp as the animation ends. Bullets and explosions keep moving the bodies afterwards. The original froze them in the last animation frame. **Fizikli cesetler** (AYARLAR › GELİŞMİŞ › Oyun, switches at once, also mid-level) and the Orijinal preset turn this off. It uses [Jolt Physics](https://github.com/jrouwe/JoltPhysics) 5.3.0 (MIT), linked statically; its licence is installed as `share/doc/pusu/JoltPhysics-LICENSE.txt`.
 
 ## Build from source
 

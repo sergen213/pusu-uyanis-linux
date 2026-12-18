@@ -59,7 +59,9 @@ def check(appdir, data, installed):
     reference.update(("data/" + name, value) for name, value in assets.items())
     actual = owned_inventory(installed)
     compare("Installed content", reference, actual)
-    for name in ("bin/pusu-game", "bin/pusu-launcher"):
+    if "bin/pusu-launcher" in reference or (installed / "bin/pusu-launcher").exists():
+        raise ValueError("The settings launcher was removed; settings are in the game's menus")
+    for name in ("bin/pusu-game",):
         if name not in reference or not (installed / name).stat().st_mode & 0o111:
             raise ValueError(f"Missing or non-executable installed {name}")
     if not has_activity_marker(installed / "bin/pusu-game"):

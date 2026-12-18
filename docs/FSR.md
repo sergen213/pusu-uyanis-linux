@@ -1,6 +1,6 @@
 # AMD FSR 3.1.6 on Vulkan
 
-Choose **Vulkan** in the launcher, set **MSAA** to **0**, disable **Temporal upscaling** and enable **FSR upscaling**. Choose **FSR quality**. Start with **Quality** for upscaling or **Native AA** for full-resolution anti-aliasing. Enable **FSR frame generation** separately for one intermediate image between eligible world frames. Both options default off. A GPU can support upscaling alone.
+In AYARLAR › GELİŞMİŞ choose **Çizici: Vulkan**, set **Kenar yumuşatma** to **Kapalı**, turn off **Zamansal ölçekleme** and turn on **FSR ölçekleme** (all apply at once). Choose **FSR kalitesi**. Start with **Kalite** for upscaling or **Yerel (AA)** for full-resolution anti-aliasing. Enable **FSR kare üretimi** separately for one intermediate image between eligible world frames. Both options default off. A GPU can support upscaling alone.
 
 ```ini
 renderer=vulkan
@@ -31,10 +31,10 @@ cmake -S . -B build-fsr -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DPUSU_FSR3=ON -DPUSU_DXC="$(command -v dxc)" -DBUILD_TESTING=ON
 cmake --build build-fsr
 ctest --test-dir build-fsr --output-on-failure
-build-fsr/bin/pusu-launcher --data "$ASSET_ROOT"
+build-fsr/bin/pusu-game --data "$ASSET_ROOT"
 ```
 
-CMake detects DXC on first configuration. Set `-DPUSU_FSR3=OFF` for the build without AMD effects. No runtime shader compiler is required. The launcher queries both capabilities from the game. Invalid profiles produce an error and can be corrected in the launcher.
+CMake detects DXC on first configuration. Set `-DPUSU_FSR3=OFF` for the build without AMD effects. No runtime shader compiler is required. The settings pages offer only what the running renderer supports; a saved profile the GPU cannot run starts with FSR off and a note on the main menu.
 
 The [AMD source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX) provides the upscaler, optical flow and frame interpolation. See [SDK provenance](FSR_SDK.md), the [license](../third_party/fidelityfx/LICENSE.txt) and [file hashes](../third_party/fidelityfx/SOURCE.txt). Pusu handles pacing and HUD-free interpolation with its own render targets and swapchain.
 

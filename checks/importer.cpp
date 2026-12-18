@@ -176,8 +176,7 @@ static void installation_discovery(const fs::path& root) {
     const auto record = root / "config/pusu/install-root";
     assert(pusu::find_installation().empty());
     fs::create_directories(standard / "bin");
-    for (const auto* binary : {"pusu-game", "pusu-launcher"})
-        fs::copy_file("/proc/self/exe", standard / "bin" / binary);
+    fs::copy_file("/proc/self/exe", standard / "bin/pusu-game");
     for (const auto* directory : {"font", "galeri", "interface", "level", "material", "object",
                                   "particle", "script", "scshot", "sound", "textures"})
         fs::create_directories(standard / "data" / directory);
@@ -204,7 +203,7 @@ static void installation_discovery(const fs::path& root) {
     put(font, "damaged");
     assert(pusu::find_installation().empty());
     fs::rename(custom / "old-font", font);
-    fs::remove(custom / "bin/pusu-launcher");
+    fs::remove(custom / "bin/pusu-game");
     assert(pusu::find_installation().empty());
     fs::remove(record);
     fs::remove_all(custom);
@@ -217,11 +216,12 @@ static void runtime_updates(const fs::path& root) {
         for (const auto* child : {"bin", "lib", "share/pusu", "data/font"})
             fs::create_directories(directory / child);
         // Real native ELF fixtures, not synthetic headers or a substitute updater.
-        for (const auto* binary : {"pusu-game", "pusu-launcher"})
-            fs::copy_file("/proc/self/exe", directory / "bin" / binary);
+        fs::copy_file("/proc/self/exe", directory / "bin/pusu-game");
         put(directory / "lib/runtime-data", "old runtime bytes");
         put(directory / "share/pusu/pusu.svg", "<svg/>");
     }
+    // The installed runtime is a 0.2.1-style one, with the settings launcher the update drops.
+    fs::copy_file("/proc/self/exe", installed / "bin/pusu-launcher");
     put(installed / "data/font/console.fnt", "original retained asset");
     put(installed / "original-notice.txt", "original retained notice");
     put(installed / "share/pusu/removed-file", "obsolete owned runtime");
@@ -250,8 +250,8 @@ static void runtime_updates(const fs::path& root) {
     const auto asset_before = snapshot(installed / "data");
     put(runtime / "lib/runtime-data", "new runtime bytes");
     put(runtime / "share/pusu/added-file", "new owned runtime");
-    for (const auto* binary : {"pusu-game", "pusu-launcher"}) {
-        std::ofstream changed(runtime / "bin" / binary, std::ios::binary | std::ios::app);
+    {
+        std::ofstream changed(runtime / "bin/pusu-game", std::ios::binary | std::ios::app);
         changed << "new release ELF trailing data";
         if (!changed) throw std::runtime_error("cannot extend real ELF fixture");
     }
@@ -300,9 +300,9 @@ static void runtime_updates(const fs::path& root) {
     std::ifstream manifest_stream(installed / ".pusu-native-owned", std::ios::binary);
     const std::string manifest(std::istreambuf_iterator<char>(manifest_stream), {});
     for (const auto* name : {"data/font/console.fnt", "original-notice.txt", "lib/runtime-data",
-                             "share/pusu/added-file", "bin/pusu-game", "bin/pusu-launcher"})
+                             "share/pusu/added-file", "bin/pusu-game"})
         assert(manifest.find('\t' + std::string(name) + '\n') != std::string::npos);
-    for (const auto* name : {"data/save.psv", "settings.ini", "share/pusu/removed-file"})
+    for (const auto* name : {"data/save.psv", "settings.ini", "share/pusu/removed-file", "bin/pusu-launcher"})
         assert(manifest.find('\t' + std::string(name) + '\n') == std::string::npos);
     assert(file_identity(installed / "data/save.psv") == save_inode);
     assert(file_identity(installed / "settings.ini") == settings_inode);
@@ -639,7 +639,7 @@ int main(int argc, char** argv) try {
                                           root / "applications", root / "desktop"};
         pusu::install_source(request);
         assert(fs::is_regular_file(installed / "bin" / "pusu-game"));
-        assert(fs::is_regular_file(installed / "bin" / "pusu-launcher"));
+        assert(!fs::exists(installed / "bin" / "pusu-launcher"));
         assert(fs::is_directory(installed / "lib"));
         assert(fs::is_directory(installed / "share"));
         assert(fs::file_size(installed / "data" / "font" / "console.fnt") == 1376);
@@ -670,7 +670,7 @@ int main(int argc, char** argv) try {
             }
             return value;
         };
-        assert(arguments[0] == escaped_percent(installed / "bin/pusu-launcher"));
+        assert(arguments[0] == escaped_percent(installed / "bin/pusu-game"));
         assert(std::string(arguments[1]) == "--data");
         assert(arguments[2] == escaped_percent(installed / "data"));
         assert(std::string(arguments[3]) == "--settings");
@@ -789,6 +789,32 @@ int main(int argc, char** argv) try {
         assert(snapshot(root / "applications") == before_runtime_apps);
         assert(snapshot(root / "desktop") == before_runtime_desktop);
         assert(snapshot(root / "config") == before_runtime_config);
+        {
+            // A 0.2.1 menu entry started the removed settings launcher: the update makes it start the game.
+            std::ifstream current_stream(root / "applications/pusu-native.desktop", std::ios::binary);
+            const std::string current(std::istreambuf_iterator<char>(current_stream), {});
+            auto legacy = current;
+            const auto swap = [&](std::string_view from, std::string_view to) {
+                const auto at = legacy.find(from);
+                assert(at != std::string::npos);
+                legacy.replace(at, from.size(), to);
+            };
+            swap("Comment=Native Pusu game\n", "Comment=Native Pusu game and graphics settings\n");
+            swap("/bin/pusu-game\"", "/bin/pusu-launcher\"");
+            const auto menu_entry = fs::path(std::getenv("XDG_DATA_HOME")) / "applications/pusu-native.desktop";
+            const auto read = [&] {
+                std::ifstream stream(menu_entry, std::ios::binary);
+                return std::string(std::istreambuf_iterator<char>(stream), {});
+            };
+            // An entry the user edited is left alone.
+            put(menu_entry, legacy + "# edited by the user\n");
+            pusu::update_runtime(installed, runtime);
+            assert(read() == legacy + "# edited by the user\n");
+            put(menu_entry, legacy);
+            pusu::update_runtime(installed, runtime);
+            assert(read() == current);
+            fs::remove(menu_entry);
+        }
         const auto recovery_directory = [&](const std::string& message) {
             fs::path recovery;
             for (const auto& entry : fs::directory_iterator(root)) {

@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(pusu_linux VERSION 0.2.1 LANGUAGES CXX)
+# The version the game reports and the updater compares. Update checks build a second
+# copy with a higher value to stand in for the next release.
+set(PUSU_VERSION "${PROJECT_VERSION}" CACHE STRING "Version reported by the game and updater")
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -10,7 +13,6 @@ pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
 pkg_check_modules(JSON REQUIRED IMPORTED_TARGET json-c)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl>=7.85)
-pkg_check_modules(JPEG REQUIRED IMPORTED_TARGET libjpeg)
 
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_INSTALL_RPATH "$ORIGIN/../lib")
@@ -126,10 +128,10 @@ add_library(pusu_runtime STATIC
     src/renderer_vulkan.cpp src/renderer_vulkan_raster.cpp
     src/renderer_vulkan_quality.cpp src/renderer_vulkan_rt.cpp
     src/renderer_vulkan_water.cpp src/water.cpp
-    src/interface.cpp src/media.cpp src/scene_math.cpp)
+    src/interface.cpp src/live_settings.cpp src/media.cpp src/scene_math.cpp)
 add_dependencies(pusu_runtime pusu_vulkan_shaders)
 target_include_directories(pusu_runtime PRIVATE "${PUSU_SHADER_BINARY}")
-target_link_libraries(pusu_runtime PUBLIC pusu_core pusu_settings
+target_link_libraries(pusu_runtime PUBLIC pusu_core pusu_settings pusu_updater
     PkgConfig::SDL PkgConfig::FFMPEG GLEW::GLEW OpenGL::GL Vulkan::Vulkan pusu_squish Threads::Threads)
 # Corpse ragdolls. Jolt stays private to this one library so its headers and
 # floating-point options never reach the reverse-engineered game code.
@@ -261,32 +263,20 @@ if(EXISTS "${PUSU_MSI_ROOT}/lib/libmsi-1.0.so.0.0.0")
         "${CMAKE_BINARY_DIR}/lib/libgcab-1.0.so.0" DESTINATION lib)
 endif()
 
+# Download and verification only; installing a release is the installer's job.
+add_library(pusu_updater STATIC src/updater.cpp src/update_client.cpp)
+target_include_directories(pusu_updater PUBLIC src)
+target_link_libraries(pusu_updater PUBLIC OpenSSL::Crypto PkgConfig::CURL PkgConfig::JSON Threads::Threads)
+target_compile_definitions(pusu_updater PUBLIC PUSU_VERSION="${PUSU_VERSION}")
 add_executable(pusu-installer src/installer_main.cpp)
-target_link_libraries(pusu-installer PRIVATE pusu_importer PkgConfig::GTK Threads::Threads)
-add_library(pusu_updater STATIC src/updater.cpp)
-target_link_libraries(pusu_updater PUBLIC pusu_importer PkgConfig::CURL PkgConfig::JSON Threads::Threads)
-target_compile_definitions(pusu_updater PUBLIC PUSU_VERSION="${PROJECT_VERSION}")
-option(PUSU_SDL3_DISPLAYS "Probe launcher displays using SDL3 when available" ON)
-add_library(pusu_displays STATIC src/display_catalog.cpp)
-target_compile_features(pusu_displays PUBLIC cxx_std_20)
-target_include_directories(pusu_displays PUBLIC src)
-if(PUSU_SDL3_DISPLAYS)
-    pkg_check_modules(SDL3 QUIET IMPORTED_TARGET sdl3>=3.2.0)
-    if(SDL3_FOUND)
-        target_link_libraries(pusu_displays PUBLIC PkgConfig::SDL3)
-        target_compile_definitions(pusu_displays PUBLIC PUSU_SDL3_DISPLAYS)
-    endif()
-endif()
-add_executable(pusu-launcher src/launcher_main.cpp src/launcher_art.cpp)
-target_link_libraries(pusu-launcher PRIVATE pusu_displays pusu_updater PkgConfig::GTK PkgConfig::JPEG)
+target_link_libraries(pusu-installer PRIVATE pusu_importer pusu_updater PkgConfig::GTK Threads::Threads)
 add_dependencies(pusu-installer pusu_activity_lock_marker)
-add_dependencies(pusu-launcher pusu_activity_lock_marker)
 set(PUSU_SETUP_ART_DIR "${CMAKE_SOURCE_DIR}/packaging/art" CACHE PATH "Local installer.png and pusu.png inputs")
 foreach(art installer.png pusu.png)
     configure_file("${PUSU_SETUP_ART_DIR}/${art}" "${CMAKE_BINARY_DIR}/share/pusu/${art}" COPYONLY)
     install(FILES "${PUSU_SETUP_ART_DIR}/${art}" DESTINATION share/pusu)
 endforeach()
-install(TARGETS pusu-installer pusu-launcher RUNTIME DESTINATION bin)
+install(TARGETS pusu-installer RUNTIME DESTINATION bin)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -302,6 +292,11 @@ if(BUILD_TESTING)
     target_link_libraries(check_importer PRIVATE pusu_importer)
     add_executable(check_updater checks/updater.cpp)
     target_link_libraries(check_updater PRIVATE pusu_updater)
+    # In-game update against a loopback test release: checks/update_flow.py drives it.
+    add_executable(check_update_client checks/update_client.cpp)
+    target_link_libraries(check_update_client PRIVATE pusu_updater)
+    add_test(NAME update_flow COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/checks/update_flow.py"
+        headless "$<TARGET_FILE:check_update_client>")
     add_executable(check_scene_math checks/scene_math.cpp)
     target_link_libraries(check_scene_math PRIVATE pusu_runtime)
     add_executable(check_game_triggers checks/game_triggers.cpp)
@@ -348,6 +343,16 @@ if(BUILD_TESTING)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(check_ragdoll_steep PRIVATE -fno-access-control)
     endif()
+    # In-game settings pages and live apply without a GPU (imported data required).
+    add_executable(check_live_settings checks/live_settings.cpp)
+    target_link_libraries(check_live_settings PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_live_settings PRIVATE -fno-access-control -UNDEBUG)
+    endif()
+    add_test(NAME live_settings COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_live_settings>")
+    set_tests_properties(live_settings PROPERTIES SKIP_RETURN_CODE 77)
     # Real-play ragdoll probe: enemies with their AI, killed by the player's gun.
     add_executable(check_ragdoll_play checks/ragdoll_play.cpp)
     target_link_libraries(check_ragdoll_play PRIVATE pusu_runtime)
@@ -411,6 +416,16 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_death_retry>")
     set_tests_properties(death_retry PROPERTIES SKIP_RETURN_CODE 77)
+    # Ragdolls switched off and on mid-level from the in-game settings.
+    add_executable(check_ragdoll_switch checks/ragdoll_switch.cpp)
+    target_link_libraries(check_ragdoll_switch PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_ragdoll_switch PRIVATE -fno-access-control -UNDEBUG)
+    endif()
+    add_test(NAME ragdoll_switch COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_ragdoll_switch>")
+    set_tests_properties(ragdoll_switch PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)
@@ -419,8 +434,6 @@ if(BUILD_TESTING)
         "${CMAKE_SOURCE_DIR}/checks/game_cli.py" "$<TARGET_FILE:pusu-game>")
     add_test(NAME importer_cleanup COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_SOURCE_DIR}/checks/importer_cleanup.py" "$<TARGET_FILE:check_importer>")
-    add_executable(check_display_catalog checks/display_catalog.cpp)
-    target_link_libraries(check_display_catalog PRIVATE pusu_displays)
     pkg_check_modules(SDL_VIRTUAL QUIET sdl2>=2.0.14)
     if(SDL_VIRTUAL_FOUND)
         add_executable(check_gamepad checks/gamepad.cpp)
@@ -431,7 +444,7 @@ if(BUILD_TESTING)
         add_executable(check_${check} checks/${check}.cpp)
         target_link_libraries(check_${check} PRIVATE pusu_runtime)
     endforeach()
-    foreach(check display_catalog assets script_vm resources settings importer updater scene_math game_triggers renderer physical_material physical_lights ragdoll water)
+    foreach(check assets script_vm resources settings importer updater scene_math game_triggers renderer physical_material physical_lights ragdoll water)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(check_${check} PRIVATE -UNDEBUG)
         endif()

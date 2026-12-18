@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pusu {
 using ReleaseVersion = std::array<std::uint64_t, 3>;
@@ -21,10 +22,15 @@ void verify_update_image(const std::filesystem::path& image, const Release& rele
 struct UpdateRuntime {
     std::filesystem::path workspace, directory;
     ~UpdateRuntime();
+    void keep() noexcept; // Hand the workspace to another process; the destructor leaves it.
 };
+// Download, size and SHA256 check, and extraction of the verified release into a private
+// workspace. A progress callback that throws cancels the download.
 std::unique_ptr<UpdateRuntime> download_runtime(const Release& release, const ImportProgress& progress = {});
-// Throws only before commit; success execs the new launcher, restart failure exits.
-[[noreturn]] void apply_release_and_restart(const Release& release, const std::filesystem::path& destination,
-    const std::filesystem::path& data, const std::filesystem::path& settings,
-    const ImportProgress& progress = {});
+// Replace this process with a program (one place for the OS-specific call). Throws on failure.
+[[noreturn]] void replace_process(const std::filesystem::path& program, const std::vector<std::string>& arguments);
+// Replace this process with the downloaded release's installer, which installs it into
+// `root` and starts the installed game. Throws only if the installer cannot be started.
+[[noreturn]] void install_and_restart(UpdateRuntime& runtime, const Release& release, const std::filesystem::path& root,
+                                      const std::filesystem::path& data, const std::filesystem::path& settings);
 }

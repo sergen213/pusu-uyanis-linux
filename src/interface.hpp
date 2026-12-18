@@ -56,6 +56,16 @@ public:
     std::uint64_t resource_revision() const noexcept { return resource_revision_; }
     void show_menu(std::string_view page = "ana_sayfa");
     void hide_menu();
+    bool menu_visible() const noexcept { return menu_visible_; }
+    std::string_view active_page() const noexcept { return active_page_; }
+    // Menu pages written in the original page format: "page_new NAME" adds a page,
+    // "page_extend NAME" appends controls to a loaded one. Kept for reload_ui().
+    void add_page_text(std::string_view text);
+    // Reload fonts and pages after the UI asset set changed, keeping list state.
+    void reload_ui();
+    void set_help_text(std::string_view name, std::string_view value);
+    // Saving after an original menu change; defaults to write_settings(settings file).
+    void set_settings_writer(std::function<void()> writer) { writer_ = std::move(writer); }
     std::optional<float> credits_scroll() const noexcept {
         if(menu_visible_ && !loading_visible_ && active_page_=="emegi_gecenler")return scroll_;
         return std::nullopt;
@@ -73,6 +83,7 @@ public:
     bool action_down(std::string_view action, std::span<const Uint8> keyboard, Uint32 mouse_buttons) const;
     bool invert_mouse() const noexcept { return invert_mouse_; }
     void set_game_active(bool value) noexcept { game_active_ = value; }
+    bool game_active() const noexcept { return game_active_; }
     void set_settings_file(std::filesystem::path value) { settings_file_ = std::move(value); }
     void set_text(std::string_view name, std::string_view value);
     void show_panel(std::string_view name, bool visible);
@@ -80,8 +91,12 @@ public:
     void set_control_shader(std::string_view name,std::string_view shader);
     void set_list_items(std::string_view page,std::string_view name,std::span<const std::string> labels);
     int selected_item(std::string_view page,std::string_view name) const;
+    // Index of the list item with this text, or -1.
+    int item_index(std::string_view page,std::string_view name,std::string_view text) const;
     void set_selected_item(std::string_view page,std::string_view name,int index);
     void set_control_enabled(std::string_view name,bool enabled);
+    void set_control_width(std::string_view name,float width);
+    void set_control_rect_height(std::string_view name,float height);
     void set_fullscreen_quad(std::string_view shader,bool visible);
     void set_loading(std::string_view shader,float progress,bool visible);
     std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress,
@@ -107,6 +122,7 @@ private:
         std::array<float,4> normal{1,1,1,1},over{1,1,1,1},disabled{1,1,1,1};
         std::vector<Item> items; int selected{};
         bool list{},focus{},frame{},scroll{true},enabled{true},enabled_explicit{};
+        bool solid{}; // Added pages: a plain rectangle in the control's colour (no texture).
     };
     struct Page { std::string name,back; std::vector<Control> controls; };
     struct Edge {float amount{};bool spring{};int anchor{};};
@@ -165,6 +181,11 @@ private:
     void select_control(Control& control,int direction);
     bool menu_visible_{true},hud_visible_{true},outside_{},invert_mouse_{},game_active_{};
     void load_fonts(); void load_page(std::string_view); void load_hud();
+    void parse_page(Page&, std::string_view text);
+    void add_page(std::string_view text);
+    void save_settings();
+    std::vector<std::string> extensions_;
+    std::function<void()> writer_;
     void activate(Control&); void rebuild(const HudState&);
     void finalize_resources();
     void rebuild_console(std::uint32_t tick);

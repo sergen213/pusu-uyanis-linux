@@ -90746,10 +90746,9 @@
     "version": "16789e7-native-public-build",
     "executables": [
       "usr/bin/pusu-installer",
-      "usr/bin/pusu-launcher",
       "usr/bin/pusu-game"
     ],
-    "notice": "The native Linux installer, launcher, and game implementation were newly authored for this project. No source code from the unlicensed prior project is included. The project maintainer has selected GPL-3.0-only for the newly authored native implementation and project-authored build, check and packaging code. This prospective grant does not relicense original game artwork, recovered retail test fixtures/interoperability data, or upstream third-party material, and does not alter the contents or classification of previously built AppImages.",
+    "notice": "The native Linux installer and game implementation (including its in-game settings and updater) were newly authored for this project. No source code from the unlicensed prior project is included. The project maintainer has selected GPL-3.0-only for the newly authored native implementation and project-authored build, check and packaging code. This prospective grant does not relicense original game artwork, recovered retail test fixtures/interoperability data, or upstream third-party material, and does not alter the contents or classification of previously built AppImages.",
     "license_grant": {
       "license": "GPL-3.0-only",
       "scope": "newly-authored-native-implementation",

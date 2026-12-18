@@ -274,9 +274,18 @@ void validate_fsr(const Settings& settings) {
         throw std::runtime_error("FSR requires MSAA off. Set multisample anti-aliasing to 0 or disable FSR.");
 }
 
-void write_settings(const std::filesystem::path& path, const Settings& settings) {
+void assign_setting(Settings& settings, std::string_view key, std::string_view value) {
+    if (key == "lighting_preset") apply_lighting_preset(settings, value);
+    else assign(settings, key, value);
+}
+
+void validate_settings(const Settings& settings) {
     validate(settings);
     validate_fsr(settings);
+}
+
+void write_settings(const std::filesystem::path& path, const Settings& settings) {
+    validate_settings(settings);
     if (path.filename().empty() || path.filename() == "." || path.filename() == "..")
         throw std::runtime_error("Invalid settings filename: " + path.string());
     const auto parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();

@@ -215,7 +215,7 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
         make_target(*this,scene_target,world,VK_FORMAT_R16G16B16A16_SFLOAT,samples,true);
         if(settings.render_scale<100&&settings.temporal_upscale)
             make_target(*this,previous_scene,world,VK_FORMAT_R16G16B16A16_SFLOAT,VK_SAMPLE_COUNT_1_BIT,false);
-        if(previous_scene.framebuffer||(rt_enabled&&settings.ray_ao&&settings.ray_ao_filter))
+        if(previous_scene.framebuffer||needs_receiver(settings))
             for(auto& target:ao_history.targets)
                 make_target(*this,target,world,VK_FORMAT_R32G32B32A32_SFLOAT,VK_SAMPLE_COUNT_1_BIT,true);
         if(settings.fsr_upscale) {

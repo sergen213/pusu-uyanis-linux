@@ -1,0 +1,325 @@
+// In-game settings pages (docs/IN_GAME_SETTINGS.md), without a GPU:
+// every launcher setting is reachable from the main and pause menus with mouse,
+// keyboard and gamepad, changes go through the live path, the keep prompt
+// reverts unconfirmed display changes, and settings.ini round-trips.
+// Usage: check_live_settings ORIGINAL_ASSET_ROOT (skips with 77 without one).
+#include "interface.hpp"
+#include "live_settings.hpp"
+#include "renderer_vulkan.hpp"
+#include "resources.hpp"
+#include "settings.hpp"
+
+#include <SDL.h>
+#include <cassert>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+
+namespace {
+namespace fs = std::filesystem;
+using pusu::Settings;
+
+std::map<std::string, std::string> keys(const Settings& s, const fs::path& scratch) {
+    const auto file = scratch / "keys.ini";
+    pusu::write_settings(file, s);
+    std::map<std::string, std::string> result;
+    std::ifstream in(file);
+    for (std::string line; std::getline(in, line);) {
+        const auto equal = line.find('=');
+        result[line.substr(0, equal)] = line.substr(equal + 1);
+    }
+    return result;
+}
+std::set<std::string> changed(const Settings& a, const Settings& b, const fs::path& scratch) {
+    const auto x = keys(a, scratch), y = keys(b, scratch);
+    std::set<std::string> result;
+    for (const auto& [key, value] : x) if (y.at(key) != value) result.insert(key);
+    return result;
+}
+
+SDL_Event key(SDL_Scancode code) {
+    SDL_Event event{};
+    event.type = SDL_KEYUP;
+    event.key.keysym.scancode = code;
+    return event;
+}
+struct Driver {
+    pusu::Interface& ui;
+    void press(SDL_Scancode code) { ui.input(key(code), {0, 0}, true); }
+    void pad(SDL_GameControllerButton button) {
+        SDL_Event event{};
+        event.type = SDL_CONTROLLERBUTTONDOWN;
+        event.cbutton.which = 7;
+        event.cbutton.button = Uint8(button);
+        ui.input(event, {0, 0}, true);
+        event.type = SDL_CONTROLLERBUTTONUP;
+        ui.input(event, {0, 0}, true);
+    }
+    void click(pusu::Vec2 at) {
+        SDL_Event event{};
+        event.type = SDL_MOUSEMOTION;
+        ui.input(event, at, false);
+        event.type = SDL_MOUSEBUTTONUP;
+        event.button.button = SDL_BUTTON_LEFT;
+        ui.input(event, at, false);
+    }
+    // The page's controls are private; the check links with -fno-access-control.
+    const auto& controls() { return ui.pages_.at(ui.active_page_).controls; }
+    std::string focused() { return ui.focus_ >= 0 ? controls()[std::size_t(ui.focus_)].name : std::string(); }
+    const pusu::Interface::Control& control(std::string_view name) {
+        for (const auto& c : controls()) if (c.name == name) return c;
+        throw std::runtime_error("No control " + std::string(name) + " on " + ui.active_page_);
+    }
+    // Move the keyboard focus to a control by pressing Down.
+    bool focus(std::string_view name) {
+        for (int i = 0; i < 80; ++i) { press(SDL_SCANCODE_DOWN); if (focused() == name) return true; }
+        return false;
+    }
+};
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 2) return 77;
+    const auto scratch = fs::temp_directory_path() / ("pusu-live-settings-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(scratch);
+    struct Cleanup { fs::path path; ~Cleanup() { std::error_code ec; fs::remove_all(path, ec); } } cleanup{scratch};
+    SDL_setenv("XDG_DATA_HOME", scratch.c_str(), 1);
+    SDL_setenv("XDG_CONFIG_HOME", scratch.c_str(), 1);
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) throw std::runtime_error(SDL_GetError());
+    struct Quit { ~Quit() { SDL_Quit(); } } quit;
+
+    // settings.ini round-trip: every field, written and read back unchanged.
+    {
+        Settings all;
+        all.renderer = "vulkan"; all.enhanced_ui = true; all.width = 1366; all.height = 768;
+        all.display_index = 1; all.refresh_hz = 75; all.fullscreen = true; all.vsync = false;
+        all.gamepad = false; all.buffer_use = true; all.ragdolls = false; all.reference_fov = 97.25f;
+        all.mouse_sensitivity = -12.5f; all.msaa = 0; all.anisotropy = 4; all.gamma = 1.3f; all.bloom = false;
+        all.ray_tracing = true; all.render_scale = 77; all.ray_shadows = false; all.ray_reflections = false;
+        all.ray_ao = true; all.ray_gi = true; all.ray_gi_second_bounce = true; all.ray_gi_filter = true;
+        all.ray_contacts = true; all.ray_area_lights = true; all.ray_ao_filter = true; all.hdr_tonemapping = false;
+        all.temporal_upscale = false; all.ray_caster_shadows = false; all.ray_dynamic_lights = false;
+        all.lighting_bounce = 1.75f; all.fsr_upscale = true; all.fsr_frame_generation = true; all.fsr_quality = "balanced";
+        all.exposure_ev = -1.5f; all.rt_quality = 4; all.rt_debug = 3; all.rt_samples = 9; all.rt_max_height = 900;
+        all.rt_radius = 31.5f; all.sun_angle = 2.25f; all.sky_strength = 3.5f; all.rt_volume = true; all.auto_exposure = true;
+        all.adaptation_speed = 2.5f; all.virtual_light_enabled = true; all.virtual_light_azimuth = 123.5f;
+        all.virtual_light_elevation = -33.25f; all.virtual_light_red = .1f; all.virtual_light_green = .2f;
+        all.virtual_light_blue = .3f; all.virtual_light_strength = 9.5f; all.water_quality = 0;
+        all.restore_opening_dialogue = true; all.master_volume = .3f; all.sfx_volume = .4f; all.music_volume = .6f;
+        assert(all != Settings{});
+        pusu::write_settings(scratch / "round.ini", all);
+        assert(pusu::read_settings(scratch / "round.ini") == all);
+        // Each key alone, through the text form the live path uses.
+        const auto defaults = keys(Settings{}, scratch);
+        for (const auto& [name, value] : keys(all, scratch)) {
+            Settings one = all;
+            pusu::assign_setting(one, name, defaults.at(name));
+            pusu::assign_setting(one, name, value);
+            assert(one == all);
+        }
+    }
+
+    pusu::AssetStore assets(argv[1]);
+    pusu::MaterialLibrary materials(assets);
+    const auto file = scratch / "settings.ini";
+    Settings settings;
+    settings.renderer = "vulkan"; settings.ray_tracing = true; settings.rt_quality = 2;
+    settings.msaa = 0; settings.hdr_tonemapping = true; settings.virtual_light_enabled = true;
+    settings.render_scale = 80; settings.enhanced_ui = false;
+    settings.ray_ao = settings.ray_ao_filter = settings.ray_gi = true;
+    pusu::write_settings(file, settings);
+    pusu::Interface ui(assets, settings, materials);
+    ui.set_settings_file(file);
+    pusu::LiveSettings* owner = nullptr;
+    std::vector<std::string> game_actions;
+    ui.set_action_handler([&](const pusu::MenuAction& action) { if (!owner->action(action)) game_actions.push_back(action.name); });
+    pusu::LiveSettings live(settings, ui, file, true);
+    owner = &live;
+    pusu::VulkanCapabilities caps;
+    caps.available = caps.hardware_ray_tracing = caps.msaa = caps.anisotropy = caps.bloom = caps.gamma = caps.vsync = true;
+    caps.ray_shadows = caps.ray_reflections = caps.ray_ao = caps.ray_gi = caps.ray_contacts = caps.ray_area_lights = true;
+    caps.ray_ao_filter = caps.hdr_tonemapping = caps.temporal_upscale = caps.fsr_upscale = caps.fsr_frame_generation = true;
+    caps.msaa_values = {0, 2, 4, 8};
+    caps.anisotropy_values = {1, 2, 4, 8, 16};
+    caps.present_modes = {"fifo", "immediate"};
+    caps.renderer = "Check GPU";
+    live.set_backend(caps);
+
+    // Every launcher setting is changed by some row (the original GÖRÜNTÜ, SES and
+    // KONTROLLER rows keep gamma, effect/music volume and mouse sensitivity).
+    std::set<std::string> covered{"gamma", "sfx_volume", "music_volume", "mouse_sensitivity"};
+    const auto base = settings;
+    for (const auto& row : live.rows()) {
+        const auto count = row.labels(base).size();
+        for (std::size_t i = 0; i < count; ++i) {
+            auto candidate = base;
+            row.apply(candidate, int(i));
+            try { for (const auto& name : changed(base, candidate, scratch)) covered.insert(name); }
+            catch (const std::runtime_error&) {} // A combination the live path refuses.
+        }
+    }
+    // FSR choices need FSR on; borderless and exclusive fullscreen need the mode rows.
+    for (const auto& row : live.rows()) {
+        auto start = base;
+        start.fsr_upscale = true;
+        start.fullscreen = true;
+        start.lighting_bounce = 1.5f; // Lighting quality sets it, as the launcher presets did.
+        for (std::size_t i = 0; i < row.labels(start).size(); ++i) {
+            auto candidate = start;
+            row.apply(candidate, int(i));
+            try { for (const auto& name : changed(start, candidate, scratch)) covered.insert(name); }
+            catch (const std::runtime_error&) {}
+        }
+    }
+    std::set<std::string> launcher{"renderer", "enhanced_ui", "width", "height", "fullscreen", "vsync", "gamepad",
+        "buffer_use", "ragdolls", "reference_fov", "mouse_sensitivity", "msaa", "anisotropy", "render_scale", "gamma",
+        "bloom", "ray_tracing", "ray_shadows", "ray_reflections", "ray_ao", "ray_gi", "ray_gi_second_bounce",
+        "ray_gi_filter", "ray_contacts", "ray_area_lights", "ray_ao_filter", "ray_caster_shadows", "ray_dynamic_lights",
+        "lighting_bounce", "rt_quality", "rt_samples", "rt_volume", "fsr_quality", "fsr_upscale", "fsr_frame_generation",
+        "temporal_upscale", "hdr_tonemapping", "exposure_ev", "virtual_light_enabled", "virtual_light_azimuth",
+        "virtual_light_elevation", "virtual_light_red", "virtual_light_green", "virtual_light_blue",
+        "virtual_light_strength", "restore_opening_dialogue", "water_quality", "master_volume", "sfx_volume", "music_volume"};
+    // The dummy video driver has one display and no refresh rates.
+    if (SDL_GetNumVideoDisplays() > 1) launcher.insert("display_index");
+    for (const auto& name : launcher)
+        if (!covered.contains(name)) { std::cerr << "No in-game row changes " << name << '\n'; return 1; }
+
+    Driver drive{ui};
+    // Main menu → AYARLAR → GELİŞMİŞ by keyboard; the pause menu is the same page in play.
+    for (const bool playing : {false, true}) {
+        ui.set_game_active(playing);
+        ui.show_menu("ana_sayfa");
+        assert(drive.focus("ayarlar"));
+        drive.press(SDL_SCANCODE_RETURN);
+        assert(ui.active_page() == "ayarlar_goruntu");
+        assert(drive.focus("gelismis"));
+        drive.press(SDL_SCANCODE_RETURN);
+        assert(ui.active_page() == "gs_hazir");
+        drive.press(SDL_SCANCODE_ESCAPE);
+        assert(ui.active_page() == "ana_sayfa");
+    }
+    // Tabs: E/Page Down and the right shoulder forward, Q and the left shoulder back.
+    ui.show_menu("gs_hazir");
+    drive.press(SDL_SCANCODE_E);
+    assert(ui.active_page() == "gs_ekran");
+    drive.pad(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER);
+    assert(ui.active_page() == "gs_goruntu");
+    drive.pad(SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    drive.press(SDL_SCANCODE_Q);
+    assert(ui.active_page() == "gs_hazir");
+    drive.press(SDL_SCANCODE_Q);
+    assert(ui.active_page() == "gs_oyun");
+
+    // Every row: reachable, and Left/Right (keyboard, gamepad and mouse in turn)
+    // changes the live settings, asks for a rebuild or opens the keep prompt.
+    int method = 0;
+    for (const auto& row : live.rows()) {
+        auto start = base;
+        // Rows that only apply with another choice made first.
+        if (row.name == "fsr_kalite" || row.name == "fsr_kare") { start.fsr_upscale = true; start.render_scale = 100; }
+        if (row.name == "zamansal") start.render_scale = 80;
+        settings = start;
+        live.set_backend(caps);
+        ui.show_menu(row.page);
+        const std::string list = "list_gs_" + row.name;
+        if (!drive.focus(list)) { std::cerr << "Keyboard cannot reach " << list << '\n'; return 1; }
+        if (!drive.control(list).enabled && row.name == "ekran" && SDL_GetNumVideoDisplays() == 1) continue;
+        if (!drive.control(list).enabled) { std::cerr << list << " disabled: " << drive.control(list).help << '\n'; return 1; }
+        const auto before = settings;
+        const auto step = [&](int direction) {
+            switch (method % 3) {
+            case 0: drive.press(direction > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT); break;
+            case 1: drive.pad(direction > 0 ? SDL_CONTROLLER_BUTTON_DPAD_RIGHT : SDL_CONTROLLER_BUTTON_DPAD_LEFT); break;
+            default: {
+                const auto& c = drive.control(list);
+                drive.click({c.rect.x + c.rect.width * (direction > 0 ? .9f : .1f), c.rect.y + c.rect.height * .5f});
+            }
+            }
+        };
+        bool rebuild = false, prompt = false;
+        for (int direction : {1, -1}) {
+            step(direction);
+            rebuild = live.take_rebuild().has_value();
+            prompt = live.prompt_open();
+            if (settings != before || rebuild || prompt) break;
+        }
+        if (!(settings != before || rebuild || prompt)) { std::cerr << list << " changes nothing\n"; return 1; }
+        if (prompt) {
+            // Escape answers No: the display goes back and nothing was saved.
+            assert(ui.active_page() == "gs_onay");
+            assert(pusu::read_settings(file).width == before.width && pusu::read_settings(file).fullscreen == before.fullscreen);
+            drive.press(SDL_SCANCODE_ESCAPE);
+            assert(!live.prompt_open() && ui.active_page() == row.page);
+            assert(settings == before);
+        } else if (!rebuild) {
+            // Saved at once, and the file reads back as the live settings.
+            assert(pusu::read_settings(file) == settings);
+        }
+        ++method;
+    }
+
+    // Keep prompt: the countdown reverts; EVET keeps and saves.
+    settings = base;
+    live.set_backend(caps);
+    assert(live.set("vsync", "0"));
+    ui.show_menu("gs_ekran");
+    assert(drive.focus("list_gs_kip"));
+    drive.press(SDL_SCANCODE_RIGHT);
+    assert(live.prompt_open() && settings.fullscreen);
+    live.update(14.5f);
+    assert(live.prompt_open());
+    live.update(1);
+    assert(!live.prompt_open() && !settings.fullscreen && !pusu::read_settings(file).fullscreen);
+    ui.show_menu("gs_ekran");
+    assert(drive.focus("list_gs_kip"));
+    drive.press(SDL_SCANCODE_RIGHT);
+    assert(drive.focus("gs_onay_evet"));
+    drive.press(SDL_SCANCODE_RETURN);
+    assert(!live.prompt_open() && settings.fullscreen && pusu::read_settings(file).fullscreen);
+    // The original Ekran Boyutu row goes through the same prompt.
+    settings = base;
+    live.set_backend(caps);
+    ui.show_menu("ayarlar_goruntu");
+    assert(drive.focus("list_ekran_boyutu"));
+    drive.press(SDL_SCANCODE_RIGHT);
+    drive.press(SDL_SCANCODE_LEFT);
+    if (live.prompt_open()) {
+        drive.press(SDL_SCANCODE_ESCAPE);
+        assert(settings.width == base.width && settings.height == base.height);
+    }
+
+    // The renderer refuses what this device lacks, and fit_capabilities lowers it.
+    settings = base;
+    auto gl = caps;
+    gl.hardware_ray_tracing = gl.fsr_upscale = gl.fsr_frame_generation = false;
+    gl.msaa_values = {0, 4};
+    gl.anisotropy_values = {1, 2, 4};
+    gl.present_modes = {"fifo"};
+    live.set_backend(gl);
+    assert(!live.set("msaa", "8"));
+    assert(settings.msaa == base.msaa);
+    auto wanted = base;
+    wanted.renderer = "opengl"; wanted.msaa = 8; wanted.anisotropy = 16; wanted.vsync = false;
+    assert(pusu::fit_capabilities(wanted, gl));
+    assert(wanted.msaa == 4 && wanted.anisotropy == 4 && wanted.vsync && wanted.ray_tracing);
+    // Renderer and ray-tracing changes become rebuild requests, nothing else changes yet.
+    live.set_backend(caps);
+    assert(live.set("renderer", "opengl"));
+    const auto request = live.take_rebuild();
+    assert(request && request->renderer == "opengl" && settings.renderer == "vulkan");
+    // Presets: Original asks for OpenGL, Ray-Traced for a ray-query device.
+    assert(live.set("preset", "orijinal") && live.take_rebuild()->renderer == "opengl");
+    settings.ray_tracing = false;
+    assert(live.set("preset", "isin"));
+    const auto traced = live.take_rebuild();
+    assert(traced && traced->ray_tracing && traced->rt_quality == 2);
+    // Menu actions the settings pages do not own still reach the game.
+    ui.show_menu("ana_sayfa");
+    assert(!game_actions.empty());
+    std::cout << "In-game settings: " << live.rows().size() << " rows reachable and live\n";
+    return 0;
+}

@@ -4,7 +4,7 @@ Vulkan ray tracing with `rt_quality` above zero uses a physical material shader 
 
 ## What ray tracing adds over the baked lighting
 
-Pick **3 Ray-Traced** in the launcher and press Play. That preset selects the physical pipeline at the Balanced tier; **Lighting quality** offers Performance, Balanced, Quality and Ultra. OpenGL, the Original preset and `rt_quality=0` render as before.
+Pick **Işın izlemeli** in AYARLAR › GELİŞMİŞ › Hazır. That preset selects the physical pipeline at the Balanced tier; **Lighting quality** offers Performance, Balanced, Quality and Ultra. OpenGL, the Original preset and `rt_quality=0` render as before.
 
 ### What the retail data holds
 

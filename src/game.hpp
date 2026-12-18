@@ -69,6 +69,11 @@ public:
         scene_preparer_=scene_preparer;window_servicer_=window_servicer;
     }
     void action(const MenuAction& action);
+    // After a renderer rebuild: prepare the loaded level and reflections again
+    // through the loading callbacks. Game state is not touched.
+    void reprepare_renderer();
+    // In-game settings: ragdolls on or off mid-level. Presentation only; no game state.
+    void switch_ragdolls(bool on);
     void save(const std::filesystem::path& destination) const;
     void load(const std::filesystem::path& source);
     // Returned spans borrow game-owned cached data until the next update/load.
@@ -237,6 +242,8 @@ private:
     ParticleRuntime effects_;
     PhysicalMaterials physical_materials_;
     std::unique_ptr<RagdollWorld> ragdolls_;
+    // In-game settings: the world of a level whose ragdolls were switched off mid-level.
+    std::unique_ptr<RagdollWorld> parked_ragdolls_;
     std::vector<RagdollProp> ragdoll_props_;
     std::vector<Matrix> ragdoll_previous_,ragdoll_reference_;
     std::vector<BoneFrame> ragdoll_locals_;

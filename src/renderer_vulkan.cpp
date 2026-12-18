@@ -489,7 +489,7 @@ void VulkanRenderer::State::apply_settings(const Settings& config) {
     validate_settings(config);
     if(config.ray_tracing!=rt_enabled)throw std::runtime_error("Changing Vulkan hardware ray-query device enablement requires a new launch");
     const bool targets=config.msaa!=settings.msaa||config.vsync!=settings.vsync||
-        (rt_enabled&&(config.ray_ao&&config.ray_ao_filter)!=(settings.ray_ao&&settings.ray_ao_filter))||
+        needs_receiver(config)!=needs_receiver(settings)||
         (config.render_scale<100&&config.temporal_upscale!=settings.temporal_upscale)||
         (config.fsr_upscale&&config.fsr_quality!=settings.fsr_quality)||
         config.fsr_upscale!=settings.fsr_upscale||config.fsr_frame_generation!=settings.fsr_frame_generation||
@@ -1078,6 +1078,7 @@ void VulkanRenderer::scene_size(int& width,int& height) const noexcept {
     height=int(state_->scene_target.extent.height);
 }
 void VulkanRenderer::set_gpu_timing(bool enabled) noexcept{state_->timing=enabled&&state_->timestamp_mask;}
+void VulkanRenderer::restart_history() noexcept{state_->ao_history.valid=state_->fsr_valid=false;state_->fsr_index=0;}
 std::vector<double> VulkanRenderer::take_gpu_times(){return std::move(state_->gpu_times);}
 void VulkanRenderer::after_present(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     auto& state=*state_;if(!state.presented)return;

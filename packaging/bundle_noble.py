@@ -140,7 +140,7 @@ def stage(root, upstream, media, work):
     lib.mkdir(exist_ok=True)
     if any(lib.iterdir()):
         raise ValueError(f'Expected an empty {lib}')
-    # SDL3's pkg-config can prepend /usr/local/lib to the launcher's RUNPATH.
+    # SDL3's pkg-config can prepend /usr/local/lib to a binary's RUNPATH.
     # Finalize the executables before generating the game activity marker.
     for name in BINARIES:
         run('patchelf', '--set-rpath', '$ORIGIN/../lib', root / 'bin' / name)

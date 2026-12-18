@@ -65,6 +65,10 @@ public:
     void scene_size(int& width, int& height) const noexcept;
     // Self-test only. Read completed submissions without waiting on the current frame.
     void set_gpu_timing(bool enabled) noexcept;
+    // Live settings checks: restart temporal filters as a lighting change does, so a
+    // fresh start and a live change can be compared with equally long histories (and
+    // the FSR jitter sequence from its start, as when FSR is switched on).
+    void restart_history() noexcept;
     std::vector<double> take_gpu_times();
     // Copy the final SDR output before present, RGBA8/top-left; explicit transfer wait.
     void readback(std::span<std::uint8_t> rgba,std::size_t row_pitch);

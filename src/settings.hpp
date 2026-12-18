@@ -57,6 +57,7 @@ struct Settings {
     int water_quality{1};
     bool restore_opening_dialogue{};
     float master_volume{1.0f}, sfx_volume{0.75f}, music_volume{0.75f};
+    bool operator==(const Settings&) const = default;
 };
 
 // Strict key=value native configuration. Missing file uses these defaults;
@@ -65,6 +66,11 @@ Settings read_settings(const std::filesystem::path& path);
 // Check feature combinations after any renderer override. Reading remains
 // permissive here so that a stale selection can be corrected in the launcher.
 void validate_fsr(const Settings& settings);
+// Everything write_settings accepts: ranges, renderer name and the FSR rules.
+void validate_settings(const Settings& settings);
+// Set one settings.ini key from its text form, with the file's parsing rules.
+// "lighting_preset" applies apply_lighting_preset. Unknown keys and bad values throw.
+void assign_setting(Settings& settings, std::string_view key, std::string_view value);
 void validate_lighting(const Settings& settings);
 // Set every lighting field to one of lighting_tiers; an unknown name throws.
 // A settings file applies this through lighting_preset, the launcher through
