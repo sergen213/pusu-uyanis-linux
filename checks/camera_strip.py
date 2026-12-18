@@ -46,9 +46,9 @@ static int strip_controlled = 0, strip_turn = -1;
 static double strip_carry = 0;
 static std::FILE* strip_log = nullptr;
 """
-TIMER_OLD = "const double elapsed = double(now - previous) / double(frequency);"
-TIMER_NEW = ("const double elapsed = strip_config().mode == 1 ? strip_config().dt "
-             ": double(now - previous) / double(frequency);")
+# Prefix only: the right-hand side differs between versions (the live-settings script adds a fixed step).
+TIMER_OLD = "const double elapsed = "
+TIMER_NEW = "const double elapsed = strip_config().mode == 1 ? strip_config().dt : "
 INPUT = r"""
             if (strip_config().mode >= 0) {
                 strip_controlled = game.controlled_player() ? strip_controlled + 1 : 0;

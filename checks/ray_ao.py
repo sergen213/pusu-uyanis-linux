@@ -113,10 +113,10 @@ def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe=
             raise RuntimeError("Review the loading presenter before injecting a stall")
         source = source.replace(loading, loading + loading_probe)
     if fixed_step:
-        timer = "const double elapsed = double(now - previous) / double(frequency);"
+        timer = "const double elapsed = "  # prefix: the right-hand side differs between versions
         if source.count(timer) != 1:
             raise RuntimeError("Review the game clock before replaying Vulkan frames")
-        source = source.replace(timer, "const double elapsed = 1.0/30;")
+        source = source.replace(timer, "const double elapsed = 1.0/30; [[maybe_unused]] const double wall_elapsed = ")
     driver = scratch / "probe.cpp"
     driver.write_text((BUILD_COUNTER if probe == PROBE else "") + source.replace(ANCHOR, probe + ANCHOR))
     commands = subprocess.check_output(["ninja", "-t", "commands", "pusu-game"], cwd=build, text=True)

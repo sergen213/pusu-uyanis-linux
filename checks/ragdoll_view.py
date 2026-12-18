@@ -664,8 +664,8 @@ def build(build_dir, scratch):
     main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
     source = main.read_text()
     swaps = [
-        ("const double elapsed = double(now - previous) / double(frequency);",
-         "const double elapsed = pusu::RagdollViewProbe::fixed_step ? 1.0/30 : double(now - previous) / double(frequency);"),
+        # Prefix only: the right-hand side differs between versions (the live-settings script adds a fixed step).
+        ("const double elapsed = ", "const double elapsed = pusu::RagdollViewProbe::fixed_step ? 1.0/30 : "),
         ("game.update(simulation_step, input);",
          "pusu::RagdollViewProbe::steer(game, input);\n        game.update(simulation_step, input);"),
         ("const auto scene = game.frame();",

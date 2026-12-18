@@ -138,10 +138,11 @@ def build(build_dir, source_root, scratch):
     source = main.read_text()
     if source.count(ANCHOR) != 1:
         raise RuntimeError("Review the game render loop before probing")
-    timer = "const double elapsed = double(now - previous) / double(frequency);"
+    timer = "const double elapsed = "  # prefix: the right-hand side differs between versions
     if source.count(timer) != 1:
         raise RuntimeError("Review the game clock before probing")
-    source = source.replace(timer, "const double elapsed = 1.0/30;").replace(ANCHOR, DRIVER + ANCHOR)
+    source = (source.replace(timer, "const double elapsed = 1.0/30; [[maybe_unused]] const double wall_elapsed = ")
+              .replace(ANCHOR, DRIVER + ANCHOR))
     driver = scratch / "probe.cpp"
     driver.write_text(source)
     commands = subprocess.check_output(["ninja", "-t", "commands", "pusu-game"], cwd=build_dir, text=True)

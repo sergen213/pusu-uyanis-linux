@@ -101,7 +101,7 @@ def build(build_dir, scratch, walk, look, turn, turns, start, no_ui, strip, came
     main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
     source = main.read_text()
     hook = "if(test && test->harabe)test->harabe_input(interface,replay,buttons);"
-    timer = "const double elapsed = double(now - previous) / double(frequency);"
+    timer = "const double elapsed = "  # prefix: the right-hand side differs between versions
     for anchor in (ANCHOR, hook, timer):
         if source.count(anchor) != 1:
             raise RuntimeError(f"Review game_main.cpp before scripting water play: {anchor}")
@@ -110,7 +110,8 @@ def build(build_dir, scratch, walk, look, turn, turns, start, no_ui, strip, came
                          .replace("@START@", str(start)).replace("@NOUI@", "true" if no_ui else "false")
                          .replace("@STRIP@", str(strip))
                          .replace("@CAMERA@", ", ".join(f"{float(v)}f" for v in camera)))
-    source = (source.replace(hook, hook + fill(INPUT)).replace(timer, "const double elapsed = 1.0/30;")
+    source = (source.replace(hook, hook + fill(INPUT))
+              .replace(timer, "const double elapsed = 1.0/30; [[maybe_unused]] const double wall_elapsed = ")
               .replace(ANCHOR, fill(PROBE) + ANCHOR))
     driver = scratch / "play.cpp"
     driver.write_text(STATE + source)

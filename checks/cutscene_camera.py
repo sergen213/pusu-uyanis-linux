@@ -14,7 +14,8 @@ import subprocess
 
 RENDER = "        renderer.render(scene, interface.draw_data());\n"
 UPDATE = "        game.update(simulation_step, input);\n"
-TIMER = "const double elapsed = double(now - previous) / double(frequency);"
+# Prefix only: the right-hand side differs between versions (the live-settings script adds a fixed step).
+TIMER = "const double elapsed = "
 CLASS = "class Game {\n"
 
 HEADER = r"""
@@ -146,7 +147,7 @@ def build_probe(build, scratch):
         raise RuntimeError("Review the Game class before probing cutscenes")
     # A same-layout copy that befriends the probe; quoted includes resolve here first.
     (scratch / "game.hpp").write_text(header.replace(CLASS, CLASS + "    friend struct CutsceneProbe;\n"))
-    source = source.replace(TIMER, "const double elapsed = 1.0/30;")
+    source = source.replace(TIMER, "const double elapsed = 1.0/30; [[maybe_unused]] const double wall_elapsed = ")
     source = source.replace(RENDER, PRE + RENDER + POST)
     source = source.replace(UPDATE, UPDATE + ACT)
     marker = "std::filesystem::path screenshot("
