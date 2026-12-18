@@ -181,6 +181,10 @@ in a hard-linked scratch copy of the imported data (the original data is untouch
 (GELİŞMİŞ › Işık), `guncelleme.png` (YENİ SÜRÜM while downloading), `onay.png` (keep-settings prompt).
 Generator: `.work/mock/make_pages.py`; capture: `.work/mock/capture.sh` (private KWin).
 
+The real pages (step 2), drawn by the game itself through `--live-script` `menu` commands, at 1280×720 with the
+original and the Enhanced UI, OpenGL and Vulkan: `.work/wt-settings/.work/menus/ui{0,1}-{opengl,vulkan}/*.png`
+(local only, same reason).
+
 ## 5. Re-create paths (renderer switch, ray-tracing switch)
 
 Both run only while the menu is open, between frames, at the top of the loop (before `game.update`). Game state,
@@ -309,11 +313,22 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
 - `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body
   that finished dying while off in its last frame and lets a still-dying one fall; game state equals the same fight
   with ragdolls left on.
-- `checks/live_settings.py` (GPU, private KWin): for 49 cases covering every setting, a run that changes the
+- `checks/live_settings.py` (GPU, private KWin): for 48 cases covering every setting, a run that changes the
   setting live at frame 150 is compared at frame 240 with a fresh start that had the setting from the beginning:
   game state (save files, except the real-time audio playback positions) must be identical and the frame within
-  the noise of two fresh starts. `vk_to_opengl`, `gl_to_vulkan`, `vk_rays_on` and `rt_off` are the live renderer
-  and device switches.
+  the noise of two fresh starts or of one frame to the next. Both runs restart the temporal filters at frame 150
+  (a live change does that itself): without it the fresh start has 240 frames of accumulated ray-traced lighting
+  against 90 and differs by about 1.2 grey levels on average, although the setting itself is applied the same.
+  `vk_to_opengl`, `gl_to_vulkan`, `vk_rays_on` and `rt_off` are the live renderer and device switches.
+
+Results (2026-12-18, AMD Radeon RX 7900 XTX, RADV, 640×360): all 48 cases have identical game state. 47 frames
+match a fresh start exactly (difference 0.000); with frame generation (`vk_fsr_frames`) the captured frame is
+sometimes a generated one, so that case is measured against its own second fresh start. Two fresh starts are
+bit-identical in every group. Found and fixed on the way: ray-traced bounce light with ambient occlusion off but
+its filter on crashed the Vulkan renderer (`needs_receiver`), from a fresh start as well as live.
+
+Known: in one of about 25 test runs the game closed by itself (exit code 0) right after a live OpenGL → Vulkan
+switch; 20 further switches did not repeat it. The live script now logs quit and close events to catch it.
 
 Run the GPU check:
 

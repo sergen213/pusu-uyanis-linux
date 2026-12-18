@@ -141,7 +141,7 @@ private:
             int position = SDL_WINDOWPOS_CENTERED;
             if (!hidden && settings.display_index >= 0) {
                 if (settings.display_index >= SDL_GetNumVideoDisplays())
-                    throw std::runtime_error("Saved display unavailable. Select Automatic in the launcher.");
+                    throw std::runtime_error("Saved display unavailable. Select Automatic in AYARLAR > GELİŞMİŞ > Ekran.");
                 position = SDL_WINDOWPOS_CENTERED_DISPLAY(settings.display_index);
             }
             if (settings.fullscreen && !settings.refresh_hz && !hidden) flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -223,7 +223,7 @@ private:
                 if (SDL_GetDisplayMode(display, i, &mode) == 0 && mode.w == settings.width &&
                     mode.h == settings.height && mode.refresh_rate == settings.refresh_hz) break;
             if (i >= count)
-                throw std::runtime_error("Requested resolution and refresh unavailable. Select borderless in the launcher.");
+                throw std::runtime_error("Requested resolution and refresh unavailable. Select Kenarlıksız in AYARLAR > GELİŞMİŞ > Ekran.");
             if (SDL_SetWindowDisplayMode(window_, &mode) != 0)
                 throw std::runtime_error(std::string("Fullscreen mode: ") + SDL_GetError());
             flags = SDL_WINDOW_FULLSCREEN;
@@ -1069,11 +1069,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         bool pause{};
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT) closing = true;
+            if (event.type == SDL_QUIT) { closing = true; if (script) std::cerr << "Live script: quit event\n"; }
             // A window replaced by a renderer switch may still report its last events.
             if (event.type == SDL_WINDOWEVENT && event.window.windowID != SDL_GetWindowID(window.get())) continue;
             if (event.type == SDL_WINDOWEVENT) {
-                if (event.window.event == SDL_WINDOWEVENT_CLOSE) closing = true;
+                if (event.window.event == SDL_WINDOWEVENT_CLOSE) { closing = true; if (script) std::cerr << "Live script: window closed\n"; }
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { focused = false; capture_screen = false; }
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) focused = true;
                 if (event.window.event == SDL_WINDOWEVENT_MINIMIZED) minimized = true;

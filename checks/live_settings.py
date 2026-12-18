@@ -189,6 +189,11 @@ def main():
         # between two frames of the fresh start (a floor of 0.05 grey levels on average).
         next_frame = difference(args.out / name / "fresh/frame.png", args.out / name / "fresh/next.png")["mean"]
         limit = max(0.05, 2 * noise[group]["mean"], 2 * next_frame)
+        if {**base, **changes}.get("fsr_frame_generation") == "1":
+            # Which frame (rendered or generated) the capture reads depends on presentation
+            # timing: measure this case's own noise with a second fresh start.
+            run(args.game, args.data, args.out / name / "fresh2", {**base, **changes}, {})
+            limit = max(limit, 2 * difference(args.out / name / "fresh/frame.png", args.out / name / "fresh2/frame.png")["mean"])
         ok = state and frame["mean"] <= limit
         # How much the setting changes the picture; below the limit it has no visible effect here.
         effect = (difference(args.out / name / "fresh/frame.png", args.out / f"noise-{group}/fresh1/frame.png")
