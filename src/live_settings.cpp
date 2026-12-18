@@ -2,6 +2,7 @@
 
 #include "interface.hpp"
 #include "renderer_vulkan.hpp"
+#include "update_client.hpp"
 
 #include <SDL.h>
 #include <algorithm>
@@ -121,11 +122,12 @@ struct PageText {
         colors(active ? "0.0 0.0 0.0 1.0" : "0.42 0.42 0.42 1.0", "0.0 0.0 0.0 1.0", "0.42 0.42 0.42 0.5");
         if (!target.empty()) set("activate_page", quote(target));
     }
-    void nav() {
+    void nav(bool update_page = false) {
         big("goruntu", 75, 335, "GÖRÜNTÜ", "ayarlar_goruntu", false);
         big("ses", 75, 385, "SES", "ayarlar_ses", false);
         big("kontroller", 75, 435, "KONTROLLER", "ayarlar_kontroller", false);
-        big("gelismis", 75, 485, "GELİŞMİŞ", "gs_hazir", true);
+        big("gelismis", 75, 485, "GELİŞMİŞ", "gs_hazir", !update_page);
+        big("surum", 75, 535, "YENİ SÜRÜM", "gs_surum", update_page);
         big("ana_menu", 75, 585, "ANA MENÜ", "ana_sayfa", false);
     }
     void panel() {
@@ -159,7 +161,8 @@ struct PageText {
         set("text", quote(r.label)); set("font", quote("menu_secenekler")); set("frame", quote("menu_panel_small") + " 579 23 -20");
         colors("1.0 1.0 1.0 1.0", "1.0 1.0 1.0 1.0", "0.45 0.45 0.45 1.0"); set("help_text", quote(r.help));
         add("list", "list_gs_" + r.name); set("xy", "760 " + format(r.y, "%g")); set("width", "150"); set("height", "23");
-        set("font", quote("menu_secenekler")); colors("0.7 0.7 0.7 1.0", "1.0 1.0 1.0 1.0", "0.45 0.45 0.45 1.0");
+        // Values in the labels' white: pale grey on the panel reads as disabled.
+        set("font", quote("menu_secenekler")); colors("1.0 1.0 1.0 1.0", "1.0 1.0 1.0 1.0", "0.45 0.45 0.45 1.0");
         set("help_text", quote(r.help));
     }
     void action_row(std::string_view name, float y, std::string_view value, std::string_view help) {
@@ -609,13 +612,55 @@ void LiveSettings::build_pages() {
         PageText p;
         p.raw("page_extend " + std::string(page));
         p.big("gelismis", 75, 485, "GELİŞMİŞ", "gs_hazir", false);
+        p.big("surum", 75, 535, "YENİ SÜRÜM", "gs_surum", false);
         for (const auto& row : rows_) if (row.page == page) p.row(row);
         ui_.add_page_text(cp1254(p.text));
     }
     {
         PageText p;
         p.raw("page_extend ana_sayfa");
-        p.label("label_gs_not", 75, 650, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
+        p.label("label_gs_not", 75, 632, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
+        ui_.add_page_text(cp1254(p.text));
+    }
+    {
+        // YENİ SÜRÜM: check, download and install from inside the game (§6).
+        PageText p;
+        p.raw("page_new gs_surum");
+        p.raw("page_set_back_page ana_sayfa");
+        p.background();
+        p.nav(true);
+        p.panel();
+        p.section("label_gs_guncelleme", 203, "Güncelleme");
+        p.label("label_gs_kurulu", 370, 233, "menu_secenekler", "Kurulu sürüm: " PUSU_VERSION, "1.0 1.0 1.0 1.0");
+        p.label("label_gs_son", 370, 258, "menu_secenekler", "Son sürüm: denetlenmedi", "1.0 1.0 1.0 1.0");
+        p.add("button", "frame_gs_cubuk"); p.set("xy", "370 298"); p.set("width", "540"); p.set("height", "18");
+        p.set("shader", PageText::quote("menu_panel_small")); p.set("z", "-1");
+        p.add("button", "frame_gs_dolu"); p.set("xy", "372 300"); p.set("width", "0"); p.set("height", "14");
+        p.set("shader", PageText::quote("menu_panel")); p.set("z", "-1");
+        p.colors("0.6 0.05 0.05 1.0", "0.6 0.05 0.05 1.0", "0.6 0.05 0.05 1.0"); // The game's blood red.
+        p.label("label_gs_surum_durum", 370, 328, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
+        p.label("label_gs_surum_not", 370, 353, "menu_secenekler",
+                "Kayıtlarınız, ayarlarınız ve oyun dosyalarınız korunur.", "1.0 1.0 1.0 1.0");
+        p.big("gs_surum_denetle", 380, 540, "DENETLE", {}, false);
+        p.set("help_text", PageText::quote("GitHub'daki son kararlı sürümü denetler."));
+        p.big("gs_surum_indir", 530, 540, "İNDİR", {}, false);
+        p.set("help_text", PageText::quote("Yeni sürümü indirir ve doğrular; bu sırada oynamaya devam edebilirsiniz."));
+        p.big("gs_surum_kur", 660, 540, "KUR VE AÇ", {}, false);
+        p.set("help_text", PageText::quote("Yeni sürümü kurar ve oyunu yeni sürümle ana menüde yeniden açar."));
+        ui_.add_page_text(cp1254(p.text));
+    }
+    {
+        PageText p;
+        p.raw("page_new gs_kur_onay");
+        p.raw("page_set_back_page gs_surum");
+        p.background();
+        p.panel();
+        p.label("item_gs_kur_onay", 470, 305, "menu_secenekler", "Oyun yeni sürümle yeniden başlayacak.", "1.0 1.0 1.0 1.0");
+        p.label("label_gs_kur_kayip", 470, 330, "menu_secenekler",
+                "Son kayıt noktasından sonraki ilerleme kaybolur.", "1.0 1.0 1.0 1.0");
+        p.label("label_gs_kur_soru", 470, 355, "menu_secenekler", "Devam edilsin mi?", "1.0 1.0 1.0 1.0");
+        p.big("gs_kur_evet", 555, 405, "EVET", {}, false);
+        p.big("gs_kur_hayir", 655, 405, "HAYIR", "gs_surum", false);
         ui_.add_page_text(cp1254(p.text));
     }
     {
@@ -626,7 +671,7 @@ void LiveSettings::build_pages() {
         p.background();
         p.panel();
         p.label("item_gs_onay", 470, 330, "menu_secenekler", "Bu ekran ayarları kalsın mı?", "1.0 1.0 1.0 1.0");
-        p.label("label_gs_sayac", 470, 355, "menu_secenekler", "15 saniye içinde eski ayarlara dönülecek.", "0.7 0.7 0.7 1.0");
+        p.label("label_gs_sayac", 470, 355, "menu_secenekler", "15 saniye içinde eski ayarlara dönülecek.", "1.0 1.0 1.0 1.0");
         p.big("gs_onay_evet", 555, 405, "EVET", {}, false);
         p.big("gs_onay_hayir", 655, 405, "HAYIR", {}, false);
         ui_.add_page_text(cp1254(p.text));
@@ -730,7 +775,33 @@ void LiveSettings::close_prompt(bool keep) {
     refresh();
 }
 
+void LiveSettings::set_updates(UpdateClient& updates) {
+    updates_ = &updates;
+    refresh_update();
+}
+
+void LiveSettings::refresh_update() {
+    if (!updates_) return;
+    const auto view = updates_->view();
+    using Stage = UpdateClient::Stage;
+    std::string latest = "Son sürüm: denetlenmedi";
+    if (!view.latest.empty()) {
+        std::string_view tag = view.latest;
+        if (tag.starts_with('v')) tag.remove_prefix(1);
+        if (tag.ends_with("-linux")) tag.remove_suffix(6);
+        latest = "Son sürüm: " + std::string(tag) + " (GitHub)";
+    }
+    ui_.set_text("label_gs_son", cp1254(latest));
+    ui_.set_text("label_gs_surum_durum", cp1254(view.message.empty() ? " " : view.message));
+    ui_.set_control_width("frame_gs_dolu", float(std::lround(536 * std::clamp(view.fraction, 0.0, 1.0))));
+    const bool busy = view.stage == Stage::checking || view.stage == Stage::downloading;
+    ui_.set_control_enabled("gs_surum_denetle", updates_->installed() && !busy);
+    ui_.set_control_enabled("gs_surum_indir", view.stage == Stage::checked && view.newer);
+    ui_.set_control_enabled("gs_surum_kur", view.stage == Stage::ready);
+}
+
 void LiveSettings::update(float seconds) {
+    if (updates_ && (ui_.active_page() == "gs_surum" || updates_->busy())) refresh_update();
     if (!prompt_) return;
     prompt_->left -= seconds;
     const int shown = std::max(0, int(std::ceil(prompt_->left)));
@@ -776,6 +847,7 @@ bool LiveSettings::action(const MenuAction& action) {
     const std::string_view name = action.name;
     if (name.ends_with("_on_activate")) {
         if (name.starts_with("gs_") || name.starts_with("ayarlar_")) refresh();
+        if (name == "gs_surum_on_activate") refresh_update();
         return false;
     }
     if (name == "gs_sekme") {
@@ -788,6 +860,16 @@ bool LiveSettings::action(const MenuAction& action) {
         return true;
     }
     if (name == "gs_onay_evet" || name == "gs_onay_hayir") { close_prompt(name == "gs_onay_evet"); return true; }
+    if (updates_ && name == "gs_surum_denetle") { updates_->check(); refresh_update(); return true; }
+    if (updates_ && name == "gs_surum_indir") { updates_->download(); refresh_update(); return true; }
+    if (updates_ && name == "gs_surum_kur") {
+        if (updates_->view().stage != UpdateClient::Stage::ready) return true;
+        // Never leave a level without asking: progress since the last checkpoint is lost.
+        if (ui_.game_active()) ui_.show_menu("gs_kur_onay");
+        else install_ = true;
+        return true;
+    }
+    if (name == "gs_kur_evet") { install_ = true; return true; }
     if (name.starts_with("list_gs_")) {
         const auto row = std::find_if(rows_.begin(), rows_.end(), [&](const Row& r) { return "list_gs_" + r.name == name; });
         if (row == rows_.end()) return true;

@@ -292,6 +292,7 @@ int Interface::item_index(std::string_view page,std::string_view name,std::strin
 }
 void Interface::set_selected_item(std::string_view page,std::string_view name,int index){for(auto& c:pages_.at(std::string(page)).controls)if(c.name==name){if(index<0||index>=static_cast<int>(c.items.size()))throw std::runtime_error("Original list selection outside bounds");c.selected=index;if(c.focus)update_binding(c);if(page=="ayarlar_goruntu")update_graphics_options();return;}throw std::runtime_error("Unknown original list "+std::string(name));}
 void Interface::set_control_enabled(std::string_view name,bool enabled){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name){c.enabled=enabled;c.enabled_explicit=true;}}
+void Interface::set_control_width(std::string_view name,float width){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name)c.rect.width=width;}
 void Interface::set_control_shader(std::string_view name,std::string_view shader) {
     for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name&&c.shader!=shader)c.shader=shader;
 }

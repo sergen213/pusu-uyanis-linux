@@ -2,6 +2,7 @@
 #include "game.hpp"
 #include "interface.hpp"
 #include "live_settings.hpp"
+#include "update_client.hpp"
 #include "media.hpp"
 #include "renderer.hpp"
 #include "renderer_shared.hpp"
@@ -43,8 +44,8 @@ struct Options {
     std::filesystem::path data{pusu::user_data_directory() / "data"};
     std::filesystem::path settings{pusu::user_settings_file()};
     std::filesystem::path report, live_script;
-    std::string renderer, chapter;
-    bool list{}, capabilities{}, help{};
+    std::string renderer, chapter, updated, update_failed;
+    bool list{}, capabilities{}, help{}, version{};
 };
 Options options(int argc, char** argv) {
     Options result;
@@ -68,6 +69,10 @@ Options options(int argc, char** argv) {
             if (result.report.empty()) throw std::runtime_error("Missing self-test report path");
         }
         else if (argument == "--live-script") result.live_script = value();
+        // Set by the installer after an in-game update, see docs/IN_GAME_SETTINGS.md §6.
+        else if (argument == "--updated") result.updated = value();
+        else if (argument == "--update-failed") result.update_failed = value();
+        else if (argument == "--version") result.version = true;
         else if (argument == "--list-renderers") result.list = true;
         else if (argument == "--capabilities") result.capabilities = true;
         else if (argument == "--help" || argument == "-h") result.help = true;
@@ -78,8 +83,8 @@ Options options(int argc, char** argv) {
         (!result.report.empty() && !result.chapter.empty() && result.chapter!=pusu::Game::chapter_level("2") &&
          result.chapter!=pusu::Game::chapter_level("14")))
         throw std::runtime_error("Only chapters 2 and 14 support --self-test. Other launch modes are exclusive.");
-    if (!result.live_script.empty() && (result.chapter.empty() || !result.report.empty()))
-        throw std::runtime_error("--live-script requires --chapter and no --self-test.");
+    if (!result.live_script.empty() && !result.report.empty())
+        throw std::runtime_error("--live-script cannot be combined with --self-test.");
     return result;
 }
 void isolate_chapter(const std::string& chapter) {
@@ -900,7 +905,7 @@ struct LiveScript {
             if (!(words >> step.frame >> step.command)) continue;
             words >> step.key >> step.value;
             if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit" &&
-                step.command != "menu" && step.command != "reset")
+                step.command != "menu" && step.command != "reset" && step.command != "press" && step.command != "await")
                 throw std::runtime_error("Unknown live settings script command " + step.command);
             script.steps.push_back(std::move(step));
         }
@@ -910,7 +915,7 @@ struct LiveScript {
 int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& materials,
               pusu::Settings& settings, const std::filesystem::path& settings_file, SelfTest* test,
               std::string_view chapter, const std::filesystem::path& ui_pack, const LiveScript* script,
-              std::vector<std::string> notes) {
+              std::vector<std::string> notes, pusu::UpdateClient& updates, bool& install) {
     pusu::Interface interface(assets, settings, materials);
     interface.set_settings_file(settings_file);
     pusu::Media media(assets, settings);
@@ -927,7 +932,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     std::error_code pack_error;
     live.emplace(settings, interface, settings_file, std::filesystem::is_regular_file(ui_pack / "font/fonts.lst", pack_error));
     live->set_backend(renderer.hardware());
-    for (const auto& note : notes) live->notice(note);
+    live->set_updates(updates);
+    {
+        std::string joined;
+        for (const auto& note : notes) joined += (joined.empty() ? "" : "\n") + note;
+        if (!joined.empty()) live->notice(joined);
+    }
     if (test) {
         test->device=renderer.hardware().renderer;
         test->driver=renderer.hardware().version;
@@ -1163,11 +1173,15 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if (script && active) {
             for (; script_step < script->steps.size() && script->steps[script_step].frame <= script_frame; ++script_step) {
                 const auto& step = script->steps[script_step];
+                // "await update": hold the script (frames still count) until the update worker is idle.
+                if (step.command == "await" && updates.busy()) break;
                 std::cerr << "Live script frame " << script_frame << ": " << step.command << ' ' << step.key << ' ' << step.value << '\n';
                 if (step.command == "quit") closing = true;
                 else if (step.command == "shot") script_shots.push_back(step.key);
                 else if (step.command == "save") game.save(script->directory / (step.key + ".sav"));
                 else if (step.command == "menu") interface.show_menu(step.key);
+                else if (step.command == "press") { if (!live->action({step.key, {}, -1})) game.action({step.key, {}, -1}); }
+                else if (step.command == "await") {}
                 else if (step.command == "reset") { if (auto* vulkan = renderer.vulkan()) vulkan->restart_history(); }
                 else {
                     std::string error;
@@ -1178,6 +1192,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (closing) break;
         }
         if (auto next = live->take_rebuild()) rebuild_renderer(std::move(*next));
+        if (live->install_requested()) { install = true; break; }
         game.switch_ragdolls(settings.ragdolls);
         if (!test && settings.gamepad != gamepad.has_value()) {
             if (settings.gamepad) gamepad.emplace(); else gamepad.reset();
@@ -1404,13 +1419,16 @@ int main(int argc, char** argv) {
                 "       pusu-game --chapter ID [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --self-test NEW.json [--chapter 2|14] [--data DIR] [--settings FILE] [--renderer opengl|vulkan]\n"
                 "       pusu-game --list-renderers\n"
-                "       pusu-game --capabilities\n\n"
+                "       pusu-game --capabilities\n"
+                "       pusu-game --version\n\n"
                 "--data DIR        Original game data extracted by the native installer.\n"
                 "--settings FILE   Native key=value settings (missing file uses defaults).\n"
                 "--chapter ID      Test chapter 1..14 or a native ID in a fresh temporary profile.\n"
                 "                  Saves stay there and do not count toward campaign progress.\n"
                 "--list-renderers  Implemented backend names without opening a window.\n"
-                "--capabilities    JSON with actual OpenGL/Vulkan display/device capabilities.\n\n"
+                "--capabilities    JSON with actual OpenGL/Vulkan display/device capabilities.\n"
+                "--version         Print the game version.\n\n"
+                "All settings and updates are in the menus: AYARLAR > GELIŞMIŞ and YENI SÜRÜM.\n"
                 "Menu input follows the authored controls. Escape pauses/resumes play.\n"
                 "Controls and save/load are available in the original menus.\n"
                 "Windows are resizable/high-DPI; fullscreen uses the desktop unless refresh_hz is set.\n"
@@ -1424,6 +1442,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
+        if (request.version) { std::cout << "pusu-game " PUSU_VERSION "\n"; return 0; }
         const auto runtime_root = std::filesystem::canonical("/proc/self/exe").parent_path().parent_path();
         const InstalledActivity activity(runtime_root);
         if (request.capabilities) { capabilities(); return 0; }
@@ -1436,7 +1455,7 @@ int main(int argc, char** argv) {
             } else if(!request.chapter.empty())test.start_finale();
         }
         // Without a launcher, interactive starts must open with settings that work.
-        const bool interactive = !test.file && request.chapter.empty();
+        const bool interactive = !test.file && request.chapter.empty() && request.live_script.empty();
         std::vector<std::string> notes;
         pusu::Settings settings;
         try { settings = pusu::read_settings(request.settings); }
@@ -1452,6 +1471,17 @@ int main(int argc, char** argv) {
             std::error_code ignored;
             std::filesystem::rename(request.settings, request.settings.string() + ".bad", ignored);
             notes.push_back("Ayar dosyası bozuktu; varsayılan ayarlarla başlatıldı.");
+        }
+        if (!request.updated.empty()) {
+            std::string_view tag = request.updated;
+            if (tag.starts_with('v')) tag.remove_prefix(1);
+            if (tag.ends_with("-linux")) tag.remove_suffix(6);
+            std::cerr << "pusu-game " PUSU_VERSION ": started after an update to " << tag << '\n';
+            notes.push_back("Pusu " + std::string(tag) + " sürümüne güncellendi.");
+        }
+        if (!request.update_failed.empty()) {
+            std::cerr << "pusu-game " PUSU_VERSION ": update failed: " << request.update_failed << '\n';
+            notes.push_back("Güncelleme yapılmadı.\n" + pusu::update_failure_text(request.update_failed));
         }
         if (!request.renderer.empty()) settings.renderer = request.renderer;
         if (settings.renderer != "opengl" && settings.renderer != "vulkan")
@@ -1479,6 +1509,10 @@ int main(int argc, char** argv) {
         test.ray_ao_filter=test.ray_ao && settings.ray_ao_filter;
         test.temporal_upscale=settings.renderer=="vulkan" && settings.render_scale<100 && settings.temporal_upscale;
         test.msaa=settings.msaa;
+        // In-game update: only an owned installation updates itself (a test profile never does).
+        const bool owned = std::filesystem::exists(std::filesystem::symlink_status(runtime_root / ".pusu-native-owned"));
+        pusu::UpdateClient updates(owned && !test.file && request.chapter.empty() ? runtime_root : std::filesystem::path{});
+        bool install = false;
         {
             pusu::AssetStore assets(request.data);
             if (settings.enhanced_ui && !assets.use_enhanced_ui(runtime_root / "share/pusu/enhanced-ui"))
@@ -1514,8 +1548,17 @@ int main(int argc, char** argv) {
             const auto script = request.live_script.empty() ? std::optional<LiveScript>() : LiveScript::read(request.live_script);
             game_loop(*window, assets, materials, settings, isolated ? pusu::user_settings_file() : request.settings,
                       test.file ? &test : nullptr, request.chapter, runtime_root / "share/pusu/enhanced-ui",
-                      script ? &*script : nullptr, std::move(notes));
+                      script ? &*script : nullptr, std::move(notes), updates, install);
             if(test.file)test.game_released=SelfTest::Clock::now();
+        }
+        if (install) {
+            // Window, renderer and audio are closed; the activity lock closes with exec.
+            auto runtime = updates.take_runtime();
+            const auto release = updates.release();
+            if (!runtime || !release) throw std::runtime_error("Update install requested without a verified download");
+            std::cerr << "pusu-game " PUSU_VERSION ": installing " << release->tag << '\n';
+            pusu::install_and_restart(*runtime, *release, runtime_root, std::filesystem::absolute(request.data),
+                                      std::filesystem::absolute(request.settings));
         }
         if(test.file)test.platform_released=SelfTest::Clock::now();
         if(test.file && test.fsr_upscale && !test.counts.upscaled)

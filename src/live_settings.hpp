@@ -13,6 +13,7 @@ namespace pusu {
 class Interface;
 struct MenuAction;
 struct VulkanCapabilities;
+class UpdateClient;
 
 // UTF-8 to the menu fonts' Windows-1254 bytes. Unknown characters become '?'.
 std::string cp1254(std::string_view utf8);
@@ -44,6 +45,9 @@ public:
     // Change one settings.ini key (or "preset" = orijinal|gelismis|isin) through
     // the same path as a menu row. Display changes are kept without asking.
     bool set(std::string_view key, std::string_view value, std::string* error = nullptr);
+    // YENİ SÜRÜM page: in-game update. The game installs once install_requested().
+    void set_updates(UpdateClient& updates);
+    bool install_requested() const noexcept { return install_; }
     // One plain line on the main menu, e.g. a start-up fallback.
     void notice(std::string_view utf8);
     const Settings& saved() const noexcept { return saved_; }
@@ -72,6 +76,9 @@ private:
     struct Prompt { Settings before; std::string page; float left{}; int shown{-1}; };
     std::optional<Prompt> prompt_;
     std::string status_;
+    UpdateClient* updates_{};
+    bool install_{};
+    void refresh_update();
 
     void build_rows();
     void build_pages();

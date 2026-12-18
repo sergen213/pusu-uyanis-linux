@@ -35,7 +35,8 @@ std::filesystem::path find_installation();
 // finished, so the caller may release its source tree there. Callback failure
 // leaves the old root intact; later publication failures use atomic rollback.
 // No callbacks follow successful commit; the caller must immediately exec the
-// installed launcher rather than continue using the replaced runtime.
+// installed game rather than continue using the replaced runtime. Shortcuts that
+// started the launcher of releases up to 0.2.1 are rewritten to start the game.
 void update_runtime(const std::filesystem::path& destination,
                     const std::filesystem::path& runtime_directory,
                     const ImportProgress& progress = {});

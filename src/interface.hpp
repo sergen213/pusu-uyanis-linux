@@ -82,6 +82,7 @@ public:
     bool action_down(std::string_view action, std::span<const Uint8> keyboard, Uint32 mouse_buttons) const;
     bool invert_mouse() const noexcept { return invert_mouse_; }
     void set_game_active(bool value) noexcept { game_active_ = value; }
+    bool game_active() const noexcept { return game_active_; }
     void set_settings_file(std::filesystem::path value) { settings_file_ = std::move(value); }
     void set_text(std::string_view name, std::string_view value);
     void show_panel(std::string_view name, bool visible);
@@ -93,6 +94,7 @@ public:
     int item_index(std::string_view page,std::string_view name,std::string_view text) const;
     void set_selected_item(std::string_view page,std::string_view name,int index);
     void set_control_enabled(std::string_view name,bool enabled);
+    void set_control_width(std::string_view name,float width);
     void set_fullscreen_quad(std::string_view shader,bool visible);
     void set_loading(std::string_view shader,float progress,bool visible);
     std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress,

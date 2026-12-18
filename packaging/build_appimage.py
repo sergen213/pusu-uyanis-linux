@@ -15,7 +15,7 @@ import tarfile
 from license_bundle import _asset, bundle_licenses
 
 HERE = Path(__file__).resolve().parent
-BINARIES = ("pusu-installer", "pusu-game", "pusu-launcher")
+BINARIES = ("pusu-installer", "pusu-game")
 SOURCE_PART_MAX_BYTES = 1_900_000_000
 SOURCE_KINDS = {"source", "recipe", "build-material"}
 # Keep the host dynamic loader, libc ABI and hardware-specific driver stack together.

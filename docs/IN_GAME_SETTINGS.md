@@ -1,7 +1,7 @@
 # In-game settings and updates
 
-Status: step 2 done — every launcher setting is in the game's own menus and applies at once (§10). Step 3 (in-game
-update, removal of `pusu-launcher`, §6–§7) is next.
+Status: steps 2 and 3 done — every launcher setting is in the game's own menus and applies at once, updates
+install from inside the game, and `pusu-launcher` is gone (§6, §7, §10).
 
 The GTK launcher (`src/launcher_main.cpp`) goes away as a settings screen. The game starts straight into its own
 main menu, every launcher setting lives in the original menus and applies at once, and updates are checked,
@@ -213,71 +213,89 @@ message instead of ending the game.
 
 ## 6. In-game update and restart
 
-Same checks as today (`src/updater.cpp`): GitHub "latest" stable release only, fixed repository and asset name,
-exact size, GitHub's SHA256 digest, extraction of the verified AppImage without running its installer, and the
-importer's `update_runtime` (activity lock, owned-file inventory, retained assets, atomic publish).
+Implemented (step 3). The checks are the same as before (`src/updater.cpp`): GitHub "latest" stable release only,
+fixed repository and asset name, exact size, GitHub's SHA256 digest, extraction of the verified AppImage without
+running its installer, and the importer's `update_runtime` (activity lock, owned-file inventory, retained assets,
+atomic publish).
 
-Flow on the YENİ SÜRÜM page:
+Flow on the **YENİ SÜRÜM** page (AYARLAR, main menu or pause menu; `src/live_settings.cpp`, `src/update_client.cpp`):
 
-1. **DENETLE** (check): background thread, `latest_release()`. Shows installed and latest version. Manual only,
-   as today; nothing is contacted unless the player asks.
-2. **İNDİR** (download): background thread, `download_runtime()`: download with a progress bar, size and SHA256
-   check, extract to a private temporary folder. The game stays fully playable meanwhile.
-3. **KUR VE AÇ** (install and restart): only from the menu. If a level is loaded, ask first: "Oyun yeniden
+1. **DENETLE** (check): worker thread, `latest_release()`. Shows installed and latest version. Manual only;
+   nothing is contacted unless the player asks.
+2. **İNDİR** (download): worker thread, `download_runtime()`: progress bar, size and SHA256 check, extraction to a
+   private `/tmp/pusu-update-*` folder. The game stays playable meanwhile.
+3. **KUR VE AÇ** (install and restart). With a level loaded the game asks first: "Oyun yeni sürümle yeniden
    başlayacak. Son kayıt noktasından sonraki ilerleme kaybolur. Devam edilsin mi?" EVET / HAYIR.
-4. The game saves settings, leaves the main loop normally (renderer, window and audio are closed in order) and
-   replaces itself with the **new, verified** version's installer from the temporary folder:
-   `pusu-installer --finish-update --destination ROOT --data … --settings …`. Replacing the process releases the
-   game's activity lock (its descriptor is close-on-exec). The installer runs `update_runtime` (no GTK window in
-   this mode) and replaces itself with the installed new `bin/pusu-game`, which opens at the main menu with one
-   line: "0.3.0 sürümüne güncellendi." The installer removes the temporary folder.
-5. Failure before the install is committed (no network, wrong checksum, another Pusu window still open, disk
-   full): the old version is untouched. Before step 4 the message simply appears on the page. During step 4 the
-   installer starts the **old** installed game with `--update-failed "…"`, which shows the reason on the main
-   menu in plain words, e.g. "Güncelleme yapılmadı: başka bir Pusu penceresi açık. Onu kapatıp tekrar deneyin."
-6. Failure after commit but before the restart (very unlikely): a message box says the update is installed and
-   to start the game from its shortcut.
+4. The game leaves its main loop normally (renderer, window and audio close in order) and replaces itself
+   (`install_and_restart`) with the **new, verified** release's installer from the temporary folder:
+   `pusu-installer --finish-update --destination ROOT --data … --settings … --workspace … --version TAG`.
+   Replacing the process releases the game's activity lock (its descriptor is close-on-exec). The installer runs
+   `update_runtime` (no window), removes the temporary folder and replaces itself with the installed new
+   `bin/pusu-game --updated TAG`, which opens at the main menu with "Pusu 0.2.2 sürümüne güncellendi."
+5. A failure during download (no network, interrupted download, wrong checksum, full disk) appears on the page
+   in plain words, removes the partial download and changes nothing. A failure during step 4 (for example another
+   Pusu window still running) leaves the installation unchanged; the installer starts the **old** game with
+   `--update-failed …`, which shows "Güncelleme yapılmadı." and the reason on the main menu.
+6. If the new game cannot be started after a committed install (very unlikely), the installer shows the error in
+   a message box; the shortcut starts the new version.
 
-Why the install step runs in the new installer and not in the game: `update_runtime` lives in the importer
-library, which pulls in the disc-import libraries (libarchive, GIO, msi, gcab). The game links only the download
-and verification part of `updater.cpp` (curl, json-c, OpenSSL), so its dependencies do not grow. It also means
-the install logic that runs is always the new release's, and it is the same shape Windows needs (a running
-`.exe` cannot replace itself).
+The install step runs in the new release's installer, not in the game: `update_runtime` lives in the importer
+library with the disc-import libraries (libarchive, GIO, msi, gcab). The game links only the download and
+verification part (`pusu_updater`: curl, json-c, OpenSSL). The install logic that runs is always the new
+release's, and it is the shape Windows needs (a running `.exe` cannot replace itself).
 
-Which installation is updated: the recorded installation (`find_installation`), not the folder the running binary
-came from. That also makes updating work when the game was started from the AppImage, which today fails because
-the AppImage's own folder is read-only.
+Only an owned installation updates itself: the game must run from a folder with `.pusu-native-owned`. The
+installer, when started with an installation present (AppImage double-click, shortcut of a 0.2.1 install),
+starts the **installed** game; if the installer itself is newer than the installed game, it first updates the
+installation from itself, with a small progress window, and the game then shows the same "güncellendi" line.
 
-OS-specific steps are kept in one small function each (`platform::start_process`, `platform::replace_process`,
-`platform::install_and_restart`), so the Windows port swaps only those:
+Plain-words messages are chosen by `update_failure_text` from the technical error, which also goes to stderr.
+
+Test hook: `PUSU_UPDATE_TEST_SERVER=http://127.0.0.1:PORT` makes the updater use a loopback server for metadata
+(`/releases/latest`) and the asset (`/download/TAG/ASSET`). Only 127.0.0.1 is accepted; size and SHA256 checks
+are unchanged.
+
+OS-specific steps are in one small function each in `src/updater.cpp` (`replace_process`, `install_and_restart`)
+and in the installer (`finish_update`, `open_game`), so the Windows port swaps only those:
 
 | Step | Linux (now) | Windows ZIP (later) |
 | --- | --- | --- |
 | Release asset | `…-x86_64.AppImage`, tag `vX.Y.Z-linux` | Separate ZIP asset and tag suffix; `release_version` and `parse_release` take the platform suffix |
 | Unpack | run the verified AppImage with `--appimage-extract` | unzip the verified ZIP in-process (no execution) |
-| Hand over to the installer | `execv` of the unpacked `pusu-installer --finish-update` | `CreateProcess` of the unpacked `pusu-installer.exe --finish-update --wait-pid <old pid>`, then exit; it waits for the old process before touching files (a running `.exe` and its folder cannot be replaced) |
+| Hand over to the installer | `execv` of the unpacked `pusu-installer --finish-update` | `CreateProcess` of the unpacked `pusu-installer.exe --finish-update --wait-pid <old pid>`, then exit; it waits for the old process before touching files |
 | Publish | `update_runtime` (stage + rename) | same staging; swap the install folder by rename once the old process is gone |
 | Restart | `execv` of the installed `pusu-game` | `CreateProcess` of the installed `pusu-game.exe`, then exit |
 
 ## 7. `pusu-launcher` and desktop entries
 
-Owner decision (2026-12-18): **remove `pusu-launcher`** in step 3, with no pass-through program. The game starts
-straight into its own menus. New installs and desktop entries run `bin/pusu-game --data … --settings …`; the
-installer, when a game is already installed, starts `pusu-game`; `update_runtime` no longer needs `pusu-launcher`.
-The AppImage's entry point, the `.desktop` file, the packaging checks and manifests, and the tests that name
-`pusu-launcher` change with it. Only `pusu-installer` keeps GTK.
+Done (owner decision 2026-12-18): **`pusu-launcher` is removed**, with no pass-through program, together with its
+GTK settings window, its artwork code and the SDL3 display list it used. The game starts straight into its own
+menus. Only `pusu-installer` keeps GTK.
+
+- New installs write menu and desktop entries that run `bin/pusu-game --data … --settings …`.
+- `update_runtime` no longer needs or installs `bin/pusu-launcher`; updating a 0.2.1 installation removes it and
+  rewrites that installation's menu entry and desktop copy (only entries exactly as 0.2.1 wrote them; edited or
+  unrelated entries are left alone). Installations found through an old entry are still recognized.
+- The installer's "Open launcher" button is now **Play Pusu**; on later starts it starts the installed game.
+- Packaging: the AppImage carries `pusu-installer` and `pusu-game` (AppRun is still the installer);
+  `check_installed.py` refuses an installation that still has the launcher; `license_bundle.py` and
+  `public-provenance.json` list the two project executables.
 
 What this means for players of 0.2.1: its built-in updater restarts into `bin/pusu-launcher`, which the new release
-no longer has, so **0.2.1 users must download the new AppImage once by hand**. From then on updates happen inside
-the game.
+no longer has, so it refuses the update and nothing changes. **0.2.1 users download the new AppImage once and run
+it**: it updates the installation in place and starts the game. From then on updates happen inside the game.
 
 Draft release-notes text:
 
 > **Settings are now inside the game.** Open AYARLAR › GELİŞMİŞ from the main menu or the pause menu; every
 > change applies at once, including switching between OpenGL and Vulkan. The separate settings window is gone.
 >
-> **0.2.1 users: download the new AppImage once.** The 0.2.1 updater cannot install this version. After this one
-> manual update, new versions install from inside the game.
+> **Updates are inside the game too.** AYARLAR › YENİ SÜRÜM checks, downloads, verifies and installs a new version
+> and restarts the game with it.
+>
+> **0.2.1 users: download the new AppImage once and run it.** The 0.2.1 updater cannot install this version. The
+> new AppImage updates your installation (saves, settings and imported game data stay) and starts the game.
+> After this one manual update, new versions install from inside the game.
 
 ## 8. Phases and estimates
 
@@ -290,7 +308,7 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
 | C | Display move, window mode and resolution lists, 15-second keep prompt (also for Ekran Boyutu) | 5 | done |
 | D | Renderer switch and ray-query device rebuild, level re-prepare, rollback | 10 | done |
 | E | Enhanced UI switch, gamepad on/off, start-up fallbacks, live ragdoll switch | 7 | done |
-| F | In-game update page and restart (§6), launcher removal, installer/desktop/AppImage/packaging changes, GTK only for the installer | 11 | step 3 |
+| F | In-game update page and restart (§6), launcher removal, installer/desktop/AppImage/packaging changes, GTK only for the installer | 11 | done |
 | G | Checks and docs; final screenshots and the update check in step 3 | 8 | step 2 part done |
 | | **Total** | **56** | |
 

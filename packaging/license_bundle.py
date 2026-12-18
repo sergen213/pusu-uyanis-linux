@@ -652,9 +652,9 @@ def bundle_licenses(elf_records: list[dict], provenance_path: Path, licenses_dir
     if not isinstance(project, dict):
         raise ValueError("project_author must be an object")
     project_paths = _strings(project.get("executables"), "project_author.executables")
-    permitted = {"usr/bin/pusu-installer", "usr/bin/pusu-launcher", "usr/bin/pusu-game"}
+    permitted = {"usr/bin/pusu-installer", "usr/bin/pusu-game"}
     if set(project_paths) - permitted:
-        raise ValueError("project authorship is restricted to the three newly authored native executables")
+        raise ValueError("project authorship is restricted to the two newly authored native executables")
     installed, owners = _installed()
     groups: dict[tuple[str, str], tuple[dict, list[dict]]] = {}
     failures = []

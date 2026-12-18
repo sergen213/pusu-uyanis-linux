@@ -15,7 +15,6 @@
 !/docs/RAY_TRACED_SHADOWS.md
 !/docs/GLOBAL_ILLUMINATION.md
 !/docs/RAY_TRACED_REFLECTIONS.md
-!/docs/LAUNCHER_PRESETS.md
 !/docs/MATERIAL_SYSTEM.md
 !/docs/DENOISING.md
 !/docs/PATH_TRACING_REFERENCE.md
@@ -56,13 +55,13 @@
 !/checks/cutscene_camera.py
 !/checks/game_cli.py
 !/checks/live_settings.py
+!/checks/update_flow.py
 !/checks/importer_cleanup.py
 !/checks/menu_viewport.py
 !/checks/game_replay.py
 !/checks/ray_ao.py
 !/checks/camera_return.py
 !/checks/ao_filter.py
-!/checks/launcher_presets.py
 !/checks/ray_areas.py
 !/checks/lighting_lab.py
 !/checks/lighting_reference.py

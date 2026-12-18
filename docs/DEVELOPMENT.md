@@ -239,7 +239,7 @@ The check also compares 4,096 stereo frames from a restored stream with uninterr
 
 The opening script requests `sound/dialog/indoor_small/mafya-GAIN_04.ogg`. That path was absent in the tested import. A patched Windows file trace also failed to open it. By default the engine logs the missing request and keeps the original silence.
 
-Enable **Restore missing opening dialogue** in the launcher or set `restore_opening_dialogue=1` in settings.ini before starting a new game. If the requested file is absent, the opening cue alone uses the supplied `sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg`. The original volume and timing remain in effect, so the 6.52-second recording overlaps Fatih’s reply after about four seconds. Existing checkpoints retain their saved audio paths. No recording is bundled or changed.
+Enable **Eksik açılış diyaloğunu onar** (AYARLAR › GELİŞMİŞ › Oyun) or set `restore_opening_dialogue=1` in settings.ini before starting a new game. If the requested file is absent, the opening cue alone uses the supplied `sound/dialog/bot/indoor_small/mafya-GAIN_04.ogg`. The original volume and timing remain in effect, so the 6.52-second recording overlaps Fatih’s reply after about four seconds. Existing checkpoints retain their saved audio paths. No recording is bundled or changed.
 
 For the tested import, replace `--opening-audio` with `--restored-dialogue` in the replay check below when using this option. It requires the additional voice channel to advance between the taxi and Fatih cues.
 
@@ -251,13 +251,13 @@ After the death animation finishes, release Return, keypad Enter or the active c
 
 ### Display and input options
 
-The launcher uses SDL3 3.2 or newer when available to list displays and fullscreen modes. Configure with `-DPUSU_SDL3_DISPLAYS=OFF` for a build with only automatic placement, windowed and borderless controls. The game retains its SDL2 video, audio and image dependencies.
+AYARLAR › GELİŞMİŞ › Ekran lists displays and fullscreen modes from SDL and applies them at once, with a 15-second confirmation.
 
-In settings, `display_index=-1` selects automatic placement. Explicit indices start at zero. With `fullscreen=1`, `refresh_hz=0` uses the desktop. A positive rate requests an advertised fullscreen width, height and integer Hz combination. Desktop compositors control actual presentation. Select borderless if a saved mode becomes unavailable. Choosing a new resolution in the original game menu clears the rate request.
+In settings, `display_index=-1` selects automatic placement. Explicit indices start at zero. With `fullscreen=1`, `refresh_hz=0` uses the desktop. A positive rate requests an advertised fullscreen width, height and integer Hz combination. Desktop compositors control actual presentation. If a saved display or mode becomes unavailable the game starts in a window and says so. Choosing a new resolution in the original game menu clears the rate request.
 
 `gamepad=1` enables the first mapped controller. Move with the left stick or D-pad and look with the right stick. A jumps, B crouches and X interacts. Hold the left shoulder to walk. Release the right shoulder to switch slots. Use the left trigger for aim, the right trigger for fire and Y for reload. Start sends Escape on release. In menus, use D-pad Up and Down to move, Left and Right to change a selection, A to activate and B to go back. A pauses or resumes the credits. B cancels keyboard rebinding. Menu actions take effect on release. Set `gamepad=0` to disable this input. Automated replays ignore controllers.
 
-Enable **Buffer short Use taps** in the launcher or set `buffer_use=1` to remember a sampled Use press until the next movement update. The interaction still fires on release. This option defaults to off. It cannot recover a press and release that both occur between input samples. The chapter 9 interface check exercises a fresh checkpoint at 20 and 240 Hz with buffering enabled and checks the default at 20 Hz.
+Enable **Kısa 'Kullan' basışlarını tut** (AYARLAR › GELİŞMİŞ › Oyun) or set `buffer_use=1` to remember a sampled Use press until the next movement update. The interaction still fires on release. This option defaults to off. It cannot recover a press and release that both occur between input samples. The chapter 9 interface check exercises a fresh checkpoint at 20 and 240 Hz with buffering enabled and checks the default at 20 Hz.
 
 Run `build/bin/check_gamepad "$ASSET_ROOT"` for the virtual-controller
 Harabe replay. After walking and reloading, the test restores one checkpoint

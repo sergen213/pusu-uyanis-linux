@@ -11,7 +11,10 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <system_error>
+#include <vector>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <thread>
@@ -22,6 +25,26 @@ namespace {
 namespace fs = std::filesystem;
 constexpr std::string_view asset_name = "Pusu-Uyanis-Linux-x86_64.AppImage";
 constexpr std::string_view repository_url = "https://github.com/sergen213/pusu-uyanis-linux/releases/download/";
+constexpr std::string_view metadata_url = "https://api.github.com/repos/sergen213/pusu-uyanis-linux/releases/latest";
+// Update checks only: PUSU_UPDATE_TEST_SERVER=http://127.0.0.1:PORT serves the release
+// metadata at /releases/latest and assets at /download/TAG/ASSET. Loopback only; the
+// size and SHA256 checks stay exactly as for GitHub.
+struct TestServer { std::string base, port; };
+const std::optional<TestServer>& test_server() {
+    static const auto server = []() -> std::optional<TestServer> {
+        const char* value = std::getenv("PUSU_UPDATE_TEST_SERVER");
+        if (!value || !*value) return std::nullopt;
+        const std::string_view text(value);
+        constexpr std::string_view prefix = "http://127.0.0.1:";
+        const auto port = text.substr(std::min(text.size(), prefix.size()));
+        if (!text.starts_with(prefix) || port.empty() || port.size() > 5 ||
+            !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; }))
+            throw std::runtime_error("PUSU_UPDATE_TEST_SERVER must be http://127.0.0.1:PORT");
+        return TestServer{std::string(text), std::string(port)};
+    }();
+    return server;
+}
+std::string download_base() { return test_server() ? test_server()->base + "/download/" : std::string(repository_url); }
 constexpr std::uint64_t max_image = 2ULL * 1024 * 1024 * 1024;
 constexpr std::size_t max_metadata = 1024 * 1024;
 struct Descriptor {
@@ -54,6 +77,12 @@ void validate_url(const std::string& url, bool metadata) {
         return status == CURLUE_OK ? std::string(raw) : std::string{};
     };
     const auto host = part(CURLUPART_HOST), port = part(CURLUPART_PORT);
+    if (const auto& server = test_server()) {
+        if (part(CURLUPART_SCHEME) != "http" || host != "127.0.0.1" || port != server->port ||
+            !part(CURLUPART_USER).empty() || !part(CURLUPART_PASSWORD).empty() || !part(CURLUPART_FRAGMENT).empty())
+            throw std::runtime_error("Update URL is outside the loopback test server.");
+        return;
+    }
     if (part(CURLUPART_SCHEME) != "https" || (!port.empty() && port != "443") ||
         !part(CURLUPART_USER).empty() || !part(CURLUPART_PASSWORD).empty() || !part(CURLUPART_FRAGMENT).empty() ||
         (metadata ? host != "api.github.com" :
@@ -65,6 +94,7 @@ struct Sink {
     int fd{-1};
     std::uint64_t count{}, maximum{};
     bool failed{};
+    int error{}; // errno of a failed write, e.g. ENOSPC.
     const ImportProgress* progress{};
 };
 std::size_t receive(char* bytes, std::size_t size, std::size_t count, void* context) noexcept {
@@ -79,7 +109,7 @@ std::size_t receive(char* bytes, std::size_t size, std::size_t count, void* cont
             while (offset < length) {
                 const auto written = write(sink.fd, bytes + offset, length - offset);
                 if (written < 0 && errno == EINTR) continue;
-                if (written <= 0) { sink.failed = true; return 0; }
+                if (written <= 0) { sink.error = written < 0 ? errno : EIO; sink.failed = true; return 0; }
                 offset += static_cast<std::size_t>(written);
             }
         }
@@ -112,8 +142,8 @@ void transfer(std::string url, Sink& sink, bool metadata) {
         const auto remaining = std::chrono::duration_cast<std::chrono::seconds>(deadline - std::chrono::steady_clock::now()).count();
         if (remaining <= 0) throw std::runtime_error("GitHub update transfer timed out.");
         option(CURLOPT_URL, url.c_str());
-        option(CURLOPT_PROTOCOLS_STR, "https");
-        option(CURLOPT_REDIR_PROTOCOLS_STR, "https");
+        option(CURLOPT_PROTOCOLS_STR, test_server() ? "http" : "https");
+        option(CURLOPT_REDIR_PROTOCOLS_STR, test_server() ? "http" : "https");
         option(CURLOPT_FOLLOWLOCATION, 0L);
         option(CURLOPT_SSL_VERIFYPEER, 1L);
         option(CURLOPT_SSL_VERIFYHOST, 2L);
@@ -142,7 +172,8 @@ void transfer(std::string url, Sink& sink, bool metadata) {
         option(CURLOPT_WRITEFUNCTION, &receive);
         option(CURLOPT_WRITEDATA, &sink);
         const auto result = curl_easy_perform(curl.get());
-        if (sink.failed) throw std::runtime_error("Update response exceeded its declared bound or could not be written.");
+        if (sink.error) throw std::system_error(sink.error, std::generic_category(), "Cannot write update download");
+        if (sink.failed) throw std::runtime_error("Update response exceeded its declared bound or the download was cancelled.");
         if (result != CURLE_OK)
             throw std::runtime_error(std::string("GitHub HTTPS transfer failed: ") + (diagnostic[0] ? diagnostic : curl_easy_strerror(result)));
         long status = 0;
@@ -265,7 +296,7 @@ Release parse_release(std::string_view json) {
             throw std::runtime_error("Release AppImage has no valid GitHub SHA256 digest.");
         result.sha256.erase(0, 7);
         result.url = text(member(asset, "browser_download_url", json_type_string));
-        if (result.url != std::string(repository_url) + result.tag + "/" + std::string(asset_name))
+        if (result.url != download_base() + result.tag + "/" + std::string(asset_name))
             throw std::runtime_error("Release AppImage URL does not match the fixed public repository, tag and asset.");
         validate_url(result.url, false);
     }
@@ -275,7 +306,7 @@ Release parse_release(std::string_view json) {
 Release latest_release() {
     Sink sink;
     sink.maximum = max_metadata;
-    transfer("https://api.github.com/repos/sergen213/pusu-uyanis-linux/releases/latest", sink, true);
+    transfer(test_server() ? test_server()->base + "/releases/latest" : std::string(metadata_url), sink, true);
     return parse_release(sink.metadata);
 }
 void verify_update_image(const fs::path& image, const Release& release) {
@@ -334,34 +365,37 @@ std::unique_ptr<UpdateRuntime> download_runtime(const Release& release, const Im
     for (const auto& path : {runtime->workspace / "squashfs-root", runtime->directory,
             runtime->directory / "bin", runtime->directory / "lib", runtime->directory / "share"})
         if (fs::symlink_status(path).type() != fs::file_type::directory) throw std::runtime_error("Verified release is missing its native runtime layout.");
-    for (auto name : {"pusu-game", "pusu-launcher"}) {
+    for (auto name : {"pusu-game", "pusu-installer"}) {
         const auto binary = runtime->directory / "bin" / name;
         if (fs::symlink_status(binary).type() != fs::file_type::regular || access(binary.c_str(), X_OK))
             throw std::runtime_error("Verified release is missing an executable native runtime binary.");
     }
     return runtime;
 }
-[[noreturn]] void apply_release_and_restart(const Release& release, const fs::path& destination,
-    const fs::path& data, const fs::path& settings, const ImportProgress& progress) {
-    auto runtime = download_runtime(release, progress);
-    // Allocate restart arguments before publication. No GTK or throwing operations after commit.
-    std::string launcher = (destination / "bin/pusu-launcher").string(), data_argument = data.string(), settings_argument = settings.string();
-    char* arguments[] = {launcher.data(), const_cast<char*>("--data"), data_argument.data(),
-        const_cast<char*>("--settings"), settings_argument.data(), nullptr};
-    const auto source = runtime->directory;
-    update_runtime(destination, source, [&](double fraction, std::string_view message) {
-        // Importer has finished all source reads at .98, before publication.
-        // Remove the workspace now so committed success goes straight to execv.
-        if (fraction >= .98 && runtime) runtime.reset();
-        report(progress, .7 + .3 * fraction, message);
-    });
-    execv(launcher.c_str(), arguments);
-    const auto reason = errno;
-    constexpr char failure[] = "Pusu update committed, but restarting the installed launcher failed. The old launcher is stopping; start the installed shortcut manually. Error: ";
-    (void)write(STDERR_FILENO, failure, sizeof failure - 1);
-    const char* detail = strerror(reason);
-    (void)write(STDERR_FILENO, detail, strlen(detail));
-    (void)write(STDERR_FILENO, "\n", 1);
-    _exit(127);
+void UpdateRuntime::keep() noexcept { workspace.clear(); }
+[[noreturn]] void replace_process(const fs::path& program, const std::vector<std::string>& arguments) {
+    std::vector<std::string> owned{program.string()};
+    owned.insert(owned.end(), arguments.begin(), arguments.end());
+    std::vector<char*> argv;
+    for (auto& argument : owned) argv.push_back(argument.data());
+    argv.push_back(nullptr);
+    execv(program.c_str(), argv.data());
+    throw std::system_error(errno, std::generic_category(), "Cannot start " + program.string());
+}
+[[noreturn]] void install_and_restart(UpdateRuntime& runtime, const Release& release, const fs::path& root,
+                                      const fs::path& data, const fs::path& settings) {
+    const auto installer = runtime.directory / "bin/pusu-installer";
+    const auto workspace = runtime.workspace;
+    // The new release's installer owns and removes the workspace from here on.
+    runtime.keep();
+    try {
+        replace_process(installer, {"--finish-update", "--destination", root.string(), "--data", data.string(),
+                                    "--settings", settings.string(), "--workspace", workspace.string(),
+                                    "--version", release.tag});
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(workspace, ignored);
+        throw;
+    }
 }
 }

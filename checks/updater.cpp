@@ -29,13 +29,8 @@ int main(int argc, char** argv) {
         });
         std::cout << release.tag << ' ' << release.size << ' ' << release.sha256 << '\n';
         assert(fs::is_regular_file(runtime->directory / "bin/pusu-game"));
-        assert(fs::is_regular_file(runtime->directory / "bin/pusu-launcher"));
+        assert(fs::is_regular_file(runtime->directory / "bin/pusu-installer"));
         return 0;
-    }
-    if (argc == 5 && std::string_view(argv[1]) == "--apply-latest") {
-        // Explicit real-release integration check, never a production downgrade switch.
-        apply_release_and_restart(latest_release(), fs::absolute(argv[2]), fs::absolute(argv[3]), fs::absolute(argv[4]));
-        return 1;
     }
     assert(argc == 1);
     assert(release_version("v0.10.0-linux") > release_version("v0.9.99-linux"));

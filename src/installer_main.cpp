@@ -1,6 +1,7 @@
 #include "importer.hpp"
 #include "settings.hpp"
 #include "setup_art.hpp"
+#include "updater.hpp"
 
 #include <gtk/gtk.h>
 #include <algorithm>
@@ -9,10 +10,14 @@
 #include <exception>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <vector>
 #include <unistd.h>
 
 namespace {
@@ -25,15 +30,118 @@ void error_dialog(GtkWindow* parent, const std::string& message) {
     gtk_widget_destroy(dialog);
 }
 
-[[noreturn]] void open_launcher(const fs::path& root) {
-    // Replace the installer so the AppImage runtime stays mounted for the
-    // packaged launcher and its sibling game, including on a newer release.
-    const auto launcher = pusu::executable_directory() / "pusu-launcher";
-    const auto data = root / "data";
-    const auto settings = pusu::user_settings_file();
-    ::execl(launcher.c_str(), launcher.c_str(), "--data", data.c_str(),
-            "--settings", settings.c_str(), static_cast<char*>(nullptr));
-    throw std::system_error(errno, std::generic_category(), "Cannot open the Pusu launcher");
+void report_to_stderr(double fraction, std::string_view message) {
+    std::cerr << static_cast<int>(std::clamp(fraction, 0.0, 1.0) * 100) << "% " << message << '\n';
+}
+
+// Version of the installed game; nullopt for games older than --version (0.2.1 and earlier).
+std::optional<pusu::ReleaseVersion> installed_version(const fs::path& root) {
+    std::string game = (root / "bin/pusu-game").string();
+    gchar* arguments[] = {game.data(), const_cast<gchar*>("--version"), nullptr};
+    gchar *output = nullptr, *diagnostic = nullptr;
+    gint status = 0;
+    if (!g_spawn_sync(nullptr, arguments, nullptr, G_SPAWN_DEFAULT, nullptr, nullptr, &output, &diagnostic, &status, nullptr))
+        return std::nullopt;
+    std::unique_ptr<gchar, decltype(&g_free)> owned_output(output, g_free), owned_diagnostic(diagnostic, g_free);
+    if (!g_spawn_check_wait_status(status, nullptr) || !output) return std::nullopt;
+    std::string_view text(output);
+    constexpr std::string_view prefix = "pusu-game ";
+    if (!text.starts_with(prefix)) return std::nullopt;
+    text.remove_prefix(prefix.size());
+    if (const auto end = text.find_first_of("\r\n"); end != text.npos) text = text.substr(0, end);
+    try { return pusu::release_version("v" + std::string(text) + "-linux"); }
+    catch (const std::exception&) { return std::nullopt; }
+}
+
+// Start the installed game. A newer installer (a downloaded AppImage) first brings the
+// installation up to its own version: the one manual update from 0.2.1, whose built-in
+// updater cannot install releases without the settings launcher.
+// update_runtime with a small progress window when a display is available (it copies the
+// whole installation and can take a minute).
+void update_with_progress(const fs::path& root) {
+    const auto runtime = pusu::executable_directory();
+    if (!gtk_init_check(nullptr, nullptr)) { pusu::update_runtime(root, runtime, report_to_stderr); return; }
+    struct State { std::mutex mutex; double fraction{}; std::string message{"Preparing"}; bool done{}; std::exception_ptr error; } state;
+    auto* window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
+    gtk_window_set_title(GTK_WINDOW(window), "Pusu: Uyanış — updating");
+    gtk_window_set_default_size(GTK_WINDOW(window), 520, -1);
+    pusu::install_setup_style(window, "");
+    auto* box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_container_set_border_width(GTK_CONTAINER(box), 24);
+    gtk_container_add(GTK_CONTAINER(window), box);
+    auto* title = gtk_label_new("Updating your Pusu installation to " PUSU_VERSION ".\nSaved games, settings and imported game data are kept.");
+    gtk_label_set_xalign(GTK_LABEL(title), 0);
+    auto* bar = gtk_progress_bar_new();
+    auto* status = gtk_label_new("");
+    gtk_label_set_xalign(GTK_LABEL(status), 0);
+    for (auto* widget : {title, bar, status}) gtk_box_pack_start(GTK_BOX(box), widget, FALSE, FALSE, 0);
+    g_signal_connect(window, "delete-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer) -> gboolean { return TRUE; }), nullptr);
+    gtk_widget_show_all(window);
+    struct Widgets { State* state; GtkWidget *bar, *status; } widgets{&state, bar, status};
+    const auto timer = g_timeout_add(100, +[](gpointer value) -> gboolean {
+        auto& w = *static_cast<Widgets*>(value);
+        std::lock_guard lock(w.state->mutex);
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(w.bar), w.state->fraction);
+        gtk_label_set_text(GTK_LABEL(w.status), w.state->message.c_str());
+        if (w.state->done) gtk_main_quit();
+        return G_SOURCE_CONTINUE;
+    }, &widgets);
+    std::thread worker([&] {
+        try {
+            pusu::update_runtime(root, runtime, [&](double fraction, std::string_view message) {
+                report_to_stderr(fraction, message);
+                std::lock_guard lock(state.mutex);
+                state.fraction = fraction;
+                state.message = message;
+            });
+        } catch (...) { state.error = std::current_exception(); }
+        std::lock_guard lock(state.mutex);
+        state.done = true;
+    });
+    gtk_main();
+    worker.join();
+    g_source_remove(timer);
+    gtk_widget_destroy(window);
+    while (gtk_events_pending()) gtk_main_iteration();
+    if (state.error) std::rethrow_exception(state.error);
+}
+
+[[noreturn]] void open_game(const fs::path& root) {
+    const auto installed = installed_version(root);
+    std::vector<std::string> arguments{"--data", (root / "data").string(), "--settings", pusu::user_settings_file().string()};
+    if (!installed || *installed < pusu::current_release_version()) {
+        std::cerr << "Updating the installed runtime to " PUSU_VERSION "\n";
+        update_with_progress(root);
+        // The game says so on its main menu.
+        arguments.insert(arguments.end(), {"--updated", "v" PUSU_VERSION "-linux"});
+    }
+    pusu::replace_process(root / "bin/pusu-game", arguments);
+}
+
+// Second half of an in-game update (docs/IN_GAME_SETTINGS.md §6). The game started this
+// installer from the verified release it extracted into `workspace`; install it, remove the
+// workspace and start the installed game. On failure the installation is unchanged and the
+// old game starts with the reason.
+int finish_update(const fs::path& root, const fs::path& data, const fs::path& settings,
+                  const fs::path& workspace, const std::string& version) {
+    const auto own = fs::weakly_canonical(pusu::executable_directory());
+    const auto space = fs::weakly_canonical(workspace);
+    if (!workspace.is_absolute() || !space.filename().string().starts_with("pusu-update-") ||
+        own.lexically_relative(space).empty() || *own.lexically_relative(space).begin() == "..")
+        throw std::runtime_error("--finish-update must run from its own update workspace");
+    std::string failure;
+    try { pusu::update_runtime(root, own, report_to_stderr); }
+    catch (const std::exception& error) { failure = error.what(); }
+    std::error_code ignored;
+    fs::remove_all(space, ignored);
+    if (failure.empty()) {
+        std::cerr << "pusu-installer: installed " << version << ", starting the new game\n";
+        pusu::replace_process(root / "bin/pusu-game",
+            {"--data", data.string(), "--settings", settings.string(), "--updated", version});
+    }
+    std::cerr << "pusu-installer: update failed, starting the installed game: " << failure << '\n';
+    pusu::replace_process(root / "bin/pusu-game",
+        {"--data", data.string(), "--settings", settings.string(), "--update-failed", failure});
 }
 
 struct Installer {
@@ -175,13 +283,13 @@ void install_complete(GObject*, GAsyncResult* result, gpointer data) {
     gtk_widget_set_sensitive(ui.launch, ok);
     set_step(ui, ok ? 2 : 0);
     if (ok) {
-        // Opening the launcher is now the main action.
+        // Playing is now the main action.
         gtk_style_context_remove_class(gtk_widget_get_style_context(ui.install), "primary");
         gtk_style_context_add_class(gtk_widget_get_style_context(ui.install), "ghost");
         gtk_style_context_remove_class(gtk_widget_get_style_context(ui.launch), "ghost");
         gtk_style_context_add_class(gtk_widget_get_style_context(ui.launch), "primary");
         gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(ui.progress), 1);
-        gtk_label_set_text(GTK_LABEL(ui.status), "Installation complete. Open the launcher to configure and play Pusu.");
+        gtk_label_set_text(GTK_LABEL(ui.status), "Installation complete. Play Pusu: settings are in the game's AYARLAR menu.");
         gtk_widget_grab_focus(ui.launch);
     } else {
         gtk_label_set_text(GTK_LABEL(ui.status), error->message);
@@ -319,7 +427,7 @@ int graphical_install(const std::string& launch_error = {}) {
     ui.install = gtk_button_new_with_mnemonic("_Install");
     gtk_widget_set_can_default(ui.install, TRUE);
     gtk_window_set_default(GTK_WINDOW(ui.window), ui.install);
-    ui.launch = gtk_button_new_with_mnemonic("_Open launcher");
+    ui.launch = gtk_button_new_with_mnemonic("_Play Pusu");
     gtk_widget_set_sensitive(ui.launch, FALSE);
     for (auto [button, role] : {std::pair{ui.install, "primary"}, std::pair{ui.launch, "ghost"}}) {
         gtk_style_context_add_class(gtk_widget_get_style_context(button), "action");
@@ -331,7 +439,7 @@ int graphical_install(const std::string& launch_error = {}) {
     g_signal_connect(ui.install, "clicked", G_CALLBACK(start_install), &ui);
     g_signal_connect(ui.launch, "clicked", G_CALLBACK(+[](GtkButton*, gpointer value) {
         auto& state = *static_cast<Installer*>(value);
-        try { open_launcher(state.installed_directory); }
+        try { open_game(state.installed_directory); }
         catch (const std::exception& error) { error_dialog(GTK_WINDOW(state.window), error.what()); }
     }), &ui);
     g_signal_connect(ui.window, "delete-event", G_CALLBACK(+[](GtkWidget*, GdkEvent*, gpointer value) -> gboolean {
@@ -366,7 +474,8 @@ int graphical_install(const std::string& launch_error = {}) {
 
 void usage() {
     std::cout << "Pusu native installer\n"
-        "  pusu-installer                         open launcher if installed, otherwise setup\n"
+        "  pusu-installer                         start the installed game (updating it first if this\n"
+        "                                         installer is newer), otherwise setup\n"
         "  pusu-installer --setup                 always open graphical setup\n"
         "  pusu-installer --extract-only SOURCE --destination DIR\n"
         "  pusu-installer --install --cue SOURCE --destination DIR --applications-dir DIR [--desktop-dir DIR]\n"
@@ -379,13 +488,29 @@ int main(int argc, char** argv) {
         if (argc == 1) {
             const auto root = pusu::find_installation();
             if (root.empty()) return graphical_install();
-            try { open_launcher(root); }
+            try { open_game(root); }
             catch (const std::exception& error) {
                 std::cerr << "pusu-installer: " << error.what() << '\n';
                 return graphical_install(error.what());
             }
         }
         if (argc == 2 && std::string_view(argv[1]) == "--setup") return graphical_install();
+        if (argc == 12 && std::string_view(argv[1]) == "--finish-update") {
+            fs::path root, data, settings, workspace;
+            std::string version;
+            for (int i = 2; i + 1 < argc; i += 2) {
+                const std::string_view option = argv[i];
+                if (option == "--destination") root = argv[i + 1];
+                else if (option == "--data") data = argv[i + 1];
+                else if (option == "--settings") settings = argv[i + 1];
+                else if (option == "--workspace") workspace = argv[i + 1];
+                else if (option == "--version") version = argv[i + 1];
+                else throw std::runtime_error("Unknown --finish-update option: " + std::string(option));
+            }
+            if (root.empty() || data.empty() || settings.empty() || workspace.empty() || version.empty())
+                throw std::runtime_error("--finish-update needs --destination, --data, --settings, --workspace and --version");
+            return finish_update(root, data, settings, workspace, version);
+        }
         pusu::InstallRequest request;
         bool extract = false, install = false;
         for (int i = 1; i < argc; ++i) {

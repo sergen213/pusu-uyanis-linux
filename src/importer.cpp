@@ -957,7 +957,7 @@ struct Runtime {
         bin = checked_absolute(fs::is_regular_file(runtime / "pusu-game") ? runtime : runtime / "bin");
         lib = checked_absolute(fs::is_directory(runtime / "lib") ? runtime / "lib" : bin.parent_path() / "lib");
         share = checked_absolute(fs::is_directory(runtime / "share") ? runtime / "share" : bin.parent_path() / "share");
-        native_binary(bin / "pusu-game"); native_binary(bin / "pusu-launcher");
+        native_binary(bin / "pusu-game");
     }
 };
 std::string desktop_quote(const fs::path& path) {
@@ -978,9 +978,12 @@ std::string desktop_value(const fs::path& path) {
     }
     return out;
 }
-std::string desktop_entry(const fs::path& root, const fs::path& settings, const fs::path& icon) {
-    return std::string(desktop_header) + "Type=Application\nVersion=1.0\nName=Pusu: Uyanış\nComment=Native Pusu game and graphics settings\nExec=" +
-        desktop_quote(root / "bin/pusu-launcher") + " --data " + desktop_quote(root / "data") + " --settings " + desktop_quote(settings) +
+// The game starts into its own menus. Releases up to 0.2.1 started a separate settings
+// launcher; `legacy` rebuilds their entries so they are still recognized and replaced.
+std::string desktop_entry(const fs::path& root, const fs::path& settings, const fs::path& icon, bool legacy = false) {
+    return std::string(desktop_header) + "Type=Application\nVersion=1.0\nName=Pusu: Uyanış\nComment=" +
+        (legacy ? "Native Pusu game and graphics settings" : "Native Pusu game") + "\nExec=" +
+        desktop_quote(root / (legacy ? "bin/pusu-launcher" : "bin/pusu-game")) + " --data " + desktop_quote(root / "data") + " --settings " + desktop_quote(settings) +
         "\nIcon=" + desktop_value(icon) + "\nTerminal=false\nCategories=Game;ActionGame;\nStartupNotify=true\n";
 }
 fs::path recorded_installation() {
@@ -1008,7 +1011,8 @@ fs::path shortcut_installation() {
     const fs::path icon(value.get());
     const auto root = icon.parent_path().parent_path().parent_path();
     if (icon != root / "share/pusu/pusu.png" && icon != root / "share/pusu/pusu.svg") return {};
-    if (text != desktop_entry(root, user_settings_file().lexically_normal(), icon)) return {};
+    const auto settings = user_settings_file().lexically_normal();
+    if (text != desktop_entry(root, settings, icon) && text != desktop_entry(root, settings, icon, true)) return {};
     return root;
 }
 bool launchable(const fs::path& root) {
@@ -1019,7 +1023,7 @@ bool launchable(const fs::path& root) {
         if (!fs::is_directory(checked_absolute(root / "data" / directory))) return false;
     // Reinstall verifies every owned byte. Startup only hashes native binaries
     // and small boot assets, without walking or hashing the whole disc.
-    for (const auto* name : {"bin/pusu-game", "bin/pusu-launcher", "data/font/console.fnt",
+    for (const auto* name : {"bin/pusu-game", "data/font/console.fnt",
                              "data/font/fonts.lst", "data/interface/interface.txt",
                              "data/interface/menu_ana_sayfa.txt", "data/script/common.shader"}) {
         auto it = owned.find(name);
@@ -1216,7 +1220,6 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
     Temporary stage(root.path.parent_path()), scratch(root.path.parent_path());
     extract_into(request.source, stage.path / "data", scratch.path, progress);
     copy_runtime_file(runtime.bin / "pusu-game", stage.path / "bin/pusu-game", true);
-    copy_runtime_file(runtime.bin / "pusu-launcher", stage.path / "bin/pusu-launcher", true);
     copy_tree(runtime.lib, stage.path / "lib"); copy_tree(runtime.share, stage.path / "share");
     fs::path icon;
     for (const auto* filename : {"pusu.png", "pusu.svg"})
@@ -1259,7 +1262,7 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
     if (!root.existed) fail("Runtime update requires an existing owned native installation");
     const auto old_owned = previous_owned(root.path);
     require_owned_files(root.path, old_owned);
-    for (const auto* required : {"bin/pusu-game", "bin/pusu-launcher", "data/font/console.fnt"})
+    for (const auto* required : {"bin/pusu-game", "data/font/console.fnt"})
         if (!old_owned.contains(required)) fail("Owned native installation payload is incomplete");
     for (const auto* prefix : {"lib/", "share/"})
         if (std::none_of(old_owned.begin(), old_owned.end(),
@@ -1269,7 +1272,9 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
         fail("Owned native installation desktop icon is absent");
     const auto existing_icon = old_owned.contains("share/pusu/pusu.png") ?
         "share/pusu/pusu.png" : "share/pusu/pusu.svg";
-    native_binary(root.path / "bin/pusu-game"); native_binary(root.path / "bin/pusu-launcher");
+    native_binary(root.path / "bin/pusu-game");
+    // Releases up to 0.2.1 also installed a settings launcher; the update drops it.
+    if (old_owned.contains("bin/pusu-launcher")) native_binary(root.path / "bin/pusu-launcher");
     const auto old_game = identity(root.path / "bin/pusu-game");
     const bool locked_runtime = activity_lock_protocol(root.path, old_owned);
     const Runtime runtime(runtime_directory);
@@ -1283,7 +1288,6 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
         if (!runtime_file(name)) copy_runtime_file(root.path / name, stage.path / name);
     report(progress, 0.6, "Copying verified release runtime");
     copy_runtime_file(runtime.bin / "pusu-game", stage.path / "bin/pusu-game", true);
-    copy_runtime_file(runtime.bin / "pusu-launcher", stage.path / "bin/pusu-launcher", true);
     copy_tree(runtime.lib, stage.path / "lib"); copy_tree(runtime.share, stage.path / "share");
     const auto owned = inventory(stage.path);
     if (std::none_of(owned.begin(), owned.end(),
@@ -1302,8 +1306,22 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
     if (!same_identity(root.path / "bin/pusu-game", old_game))
         fail("Installed game executable identity changed during runtime update");
     if (!locked_runtime) require_idle_game(old_game);
-    std::vector<IntegrationChange> none;
-    publish(stage, root, none, &old_owned, &preserved, progress, true);
-    // No callback after commit: the caller must immediately exec the new launcher.
+    // Shortcuts of this installation keep working: entries that started the removed
+    // launcher now start the game. Unrelated or edited entries are left alone.
+    std::vector<IntegrationChange> shortcuts;
+    const auto settings = user_settings_file().lexically_normal();
+    const auto icon = root.path / existing_icon;
+    const auto entry = desktop_entry(root.path, settings, icon);
+    std::vector<fs::path> directories{user_data_directory().parent_path() / "applications"};
+    if (const char* desktop = g_get_user_special_dir(G_USER_DIRECTORY_DESKTOP)) directories.emplace_back(desktop);
+    for (const auto& directory : directories) {
+        const auto file = directory / desktop_name;
+        std::error_code missing;
+        if (!fs::is_regular_file(fs::symlink_status(file, missing)) ||
+            read_text(file, 65536) != desktop_entry(root.path, settings, icon, true)) continue;
+        shortcuts.emplace_back(file, entry, desktop_header, true);
+    }
+    publish(stage, root, shortcuts, &old_owned, &preserved, progress, true);
+    // No callback after commit: the caller must immediately exec the new game.
 }
 } // namespace pusu
