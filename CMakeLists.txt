@@ -348,6 +348,30 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_live_settings>")
     set_tests_properties(live_settings PROPERTIES SKIP_RETURN_CODE 77)
+    # Real-play ragdoll probe: enemies with their AI, killed by the player's gun.
+    add_executable(check_ragdoll_play checks/ragdoll_play.cpp)
+    target_link_libraries(check_ragdoll_play PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_ragdoll_play PRIVATE -fno-access-control)
+    endif()
+    # Real deaths that sent bodies flying in 0.2.1 (docs/RAGDOLLS.md): each enemy, killed by the
+    # player's magnum at its own post, must end within 200 units of where it died and at most
+    # 150 below it. Stairs: down the surlar_4 courtyard flight (627 units in 0.2.1). Scaffold:
+    # shot off the surlar_2 scaffold (550). Wall top: squeezed off the surlar_1 wall (409).
+    foreach(spec "stairs:4:60:chest:below:60:0" "scaffold:2:367:chest:below:60:6" "wall_top:1:714:head:any:240:2")
+        string(REPLACE ":" ";" case "${spec}")
+        list(GET case 0 name)
+        list(GET case 1 chapter)
+        list(GET case 2 bot)
+        list(GET case 3 aim)
+        list(GET case 4 from)
+        list(GET case 5 rate)
+        list(GET case 6 after)
+        add_test(NAME ragdoll_real_${name} COMMAND sh -c
+            "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\" ${chapter} --kill --rate ${rate} --aim ${aim} --from ${from} --when now --weapon magnum --after ${after} --limit 200,150 ${bot}"
+            "$<TARGET_FILE:check_ragdoll_play>")
+        set_tests_properties(ragdoll_real_${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)
