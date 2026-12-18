@@ -423,30 +423,37 @@ struct CameraProbe {
     static double ms(Clock::time_point at, Clock::time_point origin) {
         return std::chrono::duration<double, std::milli>(at - origin).count();
     }
-    void row(Clock::time_point at, const char* kind, double elapsed, const pusu::RenderScene& scene, unsigned ticks,
-             double mouse_in, double mouse_used, const Row& r) {
+    struct Line { double elapsed{}, mouse_in{}, mouse_used{}; std::uint32_t tick{}; unsigned ticks{}; int phase{};
+                  std::array<double, 2> cpu{}; Row r; };
+    std::optional<Line> held; // a native image the pacing thread presents after present() returns
+    void row(Clock::time_point at, const char* kind, const Line& l) {
         const double interval = last == Clock::time_point{} ? 0 : ms(at, last);
         last = at;
         std::fprintf(log, "%.4f,%s,%.4f,%.4f,%u,%u,%.1f,%.1f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.3f,%.3f\n",
-                     ms(at, origin), kind, interval, elapsed * 1000, scene.tick_milliseconds, ticks, mouse_in,
-                     mouse_used, r.yaw, r.pitch, r.camera.x, r.camera.y, r.camera.z, r.player.x, r.player.y,
-                     r.player.z, driving ? phase : 0, cpu_ms[0], cpu_ms[1]);
+                     ms(at, origin), kind, interval, l.elapsed * 1000, l.tick, l.ticks, l.mouse_in, l.mouse_used,
+                     l.r.yaw, l.r.pitch, l.r.camera.x, l.r.camera.y, l.r.camera.z, l.r.player.x, l.r.player.y,
+                     l.r.player.z, l.phase, l.cpu[0], l.cpu[1]);
     }
-    // After a successful present; generated_ns is the queue time of an interpolated midpoint, or 0.
+    static Clock::time_point at_ns(std::int64_t ns) { return Clock::time_point(std::chrono::nanoseconds(ns)); }
+    // After a successful present. generated_ns: queue time of this frame's interpolated midpoint, or 0
+    // (its native image is then presented later); paced_ns: queue time of the previous held native image.
     void presented(const pusu::Game& game, const pusu::RenderScene& scene, double elapsed, double mouse_in,
-                   std::int64_t generated_ns) {
+                   std::int64_t generated_ns, std::int64_t paced_ns) {
         if (!log) return;
         const auto now = Clock::now();
+        if (held && paced_ns) row(at_ns(paced_ns), "native", *held);
+        held.reset();
         Row r;
         const auto& f = scene.camera.frame0;
         // The view looks along -column two of the logical camera basis.
         r.yaw = std::atan2(-double(f[9]), -double(f[8])) * 180 / M_PI;
         r.pitch = std::asin(std::clamp(-double(f[10]), -1.0, 1.0)) * 180 / M_PI;
         r.camera = scene.camera.position;
-        if (const auto* player = game.controlled_player())
-            r.player = {player->orientation[12], player->orientation[13], player->orientation[14]};
-        r.valid = true;
         const auto& probe = game.update_probe();
+        r.player = probe.player;
+        r.valid = true;
+        Line line{elapsed, mouse_in, probe.mouse.x, scene.tick_milliseconds, probe.movement_ticks,
+                  driving ? phase : 0, cpu_ms, r};
         if (generated_ns && previous.valid) {
             // FSR presents the halfway image between the previous and this native frame first.
             Row mid;
@@ -456,10 +463,12 @@ struct CameraProbe {
             mid.pitch = (previous.pitch + r.pitch) / 2;
             mid.camera = (previous.camera + r.camera) * .5f;
             mid.player = (previous.player + r.player) * .5f;
-            row(Clock::time_point(std::chrono::nanoseconds(generated_ns)), "generated", elapsed, scene,
-                probe.movement_ticks, mouse_in, probe.mouse.x, mid);
+            auto generated = line;
+            generated.r = mid;
+            row(at_ns(generated_ns), "generated", generated);
         }
-        row(now, "native", elapsed, scene, probe.movement_ticks, mouse_in, probe.mouse.x, r);
+        if (generated_ns) held = line;
+        else row(now, "native", line);
         previous = r;
     }
     // Emulates a display refresh by holding the loop to <hz> without vsync.
@@ -1195,7 +1204,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         const bool presented = renderer.present();
         if (presented)
             camera_probe.presented(game, scene, elapsed, probe_mouse,
-                                   renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0);
+                                   renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0,
+                                   renderer.vulkan() ? renderer.vulkan()->paced_native_present_ns() : 0);
         camera_probe.pace();
         if (presented) {
             if(test && renderer.vulkan())test->counts=renderer.vulkan()->frame_counts();

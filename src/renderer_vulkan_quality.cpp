@@ -321,11 +321,6 @@ void VulkanRenderer::State::prepare_fsr(const RenderScene& scene) {
     else if(elapsed>500)++frame_counts.fsr_timeouts;
     else fsr_reset=false;
     fsr_frame_ms=fsr_reset?0.f:elapsed;
-    if(fsr_reset)fsr_period_ms=0;
-    else if(elapsed<250.f) {
-        // IKV pacing policy. Bound the influence of a single compositor stall.
-        fsr_period_ms=fsr_period_ms>0?fsr_period_ms*.9f+std::min(elapsed,fsr_period_ms*1.5f)*.1f:elapsed;
-    }
     fsr_generation=scene.generation;
     fsr_offset=fsr->jitter(fsr_index);
     const float fov=camera.reference_fov_degrees>0?camera.reference_fov_degrees:settings.reference_fov;

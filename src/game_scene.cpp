@@ -165,6 +165,40 @@ void Game::rebuild_frame() {
     auto draw_random=actors_.random_state();
     const auto* previous_draws=draws_.data();
     draws_.clear();particles_.clear();
+    // Presentation between movement polls; nothing below changes game state. The polls run at
+    // 30 Hz on a whole-millisecond clock (the original's too) and only interpolate positions,
+    // so a turn showed as 33 ms steps. With the player's own camera live, the view and the
+    // player model turn by what the next poll will apply (ActorRuntime::presented_look), and
+    // actors are drawn at the exact frame time. Polls run one millisecond after their deadline
+    // (native_tick_due), so time is measured from then; at each poll this meets the polled state.
+    presented_camera_.reset();
+    const double render_ms=clock_*1000;
+    const ActorState* live=smooth_presentation_ && level_ && !menu_ && scheduler_ready_ && player_ &&
+        !selected_camera_ && !camera_blocked_ &&
+        static_cast<std::uint32_t>(static_cast<std::uint64_t>(render_ms))==game_tick_ ? controlled_player() : nullptr;
+    const auto exact_offset=[&](const ActorState& actor) {
+        const auto& previous=actor.previous_position;const auto& current=actor.position;
+        const auto displaced=[](float a,float b){return std::abs(static_cast<long double>(a)-b)>.0001L;};
+        if(!displaced(previous.x,current.x)&&!displaced(previous.y,current.y)&&!displaced(previous.z,current.z))
+            return Vec3{};
+        const double whole=std::min<std::uint32_t>(game_tick_-actor.position_time_tick,33);
+        const double exact=std::clamp(render_ms-actor.position_time_tick-1,0.0,33.0);
+        return (current-previous)*static_cast<float>((exact-whole)/33);
+    };
+    Matrix player_shift=identity_matrix();
+    if(live) {
+        constexpr double interval=33; // game.cpp native_interval_ms
+        const double fraction=(render_ms-(static_cast<double>(next_tick_)-interval+1))/interval;
+        const float f=static_cast<float>(std::clamp(fraction,0.0,1.0));
+        // The next poll adds held stick motion for a whole interval (GameInput::apply_stick).
+        const Vec2 raw{pending_mouse_.x+static_cast<float>(presented_stick_.x*(interval/1000)*f),
+                       pending_mouse_.y+static_cast<float>(presented_stick_.y*(interval/1000)*f)};
+        const auto drawn=actors_.presented_orientation(actors_.presented_look(raw,f),
+            scene_position(live->orientation)+exact_offset(*live));
+        player_shift=multiply(ActorRuntime::model_frame(drawn),inverse_rigid(ActorRuntime::model_frame(live->orientation)));
+        presented_camera_=actors_.presented_camera(drawn);
+        update_probe_.player=scene_position(drawn);
+    } else if(const auto* player=actors_.player()) update_probe_.player=scene_position(player->orientation);
     // `ragdoll` replaces only what is drawn: the bones of one part and the
     // transform they hang from. Saved model state keeps the animated values.
     const auto emit=[&](auto&& self,Entity::Model& model,const Matrix& world,const Matrix& owner,bool culling_enabled,bool visible,
@@ -228,6 +262,7 @@ void Game::rebuild_frame() {
         }
         update_actor_projection(e,&draw_random);
         const Matrix world=(e.kind==1 || e.kind==2)?actors_.frame(e.handle,1):e.orientation;
+        const auto first_draw=draws_.size();
         if(e.ragdoll.state==Entity::Ragdoll::State::active) {
             const auto attached=[](auto&& count,const Entity::Model& model)->std::size_t {
                 std::size_t n=model.linked.size();
@@ -238,9 +273,24 @@ void Game::rebuild_frame() {
             e.ragdoll.attached.reserve(attached(attached,e.model));
             emit(emit,e.model,world,e.ragdoll.owner,culling_enabled,visible,&e.ragdoll,&e.ragdoll.attached);
         }
-        else emit(emit,e.model,world,*owner,culling_enabled,visible);
+        else {
+            emit(emit,e.model,world,*owner,culling_enabled,visible);
+            const auto* actor=live?actors_.find(e.handle):nullptr;
+            if(actor && !actor->retired) {
+                Matrix shift=player_shift;
+                if(actor!=live) {
+                    const auto offset=exact_offset(*actor);
+                    shift=identity_matrix();shift[12]=offset.x;shift[13]=offset.y;shift[14]=offset.z;
+                }
+                for(auto i=first_draw;i<draws_.size();++i)draws_[i].transform=multiply(shift,draws_[i].transform);
+            }
+        }
     }
     update_camera_scene();
+    if(presented_camera_) {
+        presented_camera_->near_plane=camera_.near_plane;presented_camera_->far_plane=camera_.far_plane;
+        presented_camera_->reference_fov_degrees=camera_.reference_fov_degrees;
+    }
     const auto objects=effects_.objects();draws_.insert(draws_.end(),objects.begin(),objects.end());
     const auto particles=effects_.particles();particles_.insert(particles_.end(),particles.begin(),particles.end());
     const auto impacts=physical_materials_.objects();draws_.insert(draws_.end(),impacts.begin(),impacts.end());
