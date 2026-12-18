@@ -189,7 +189,8 @@ SETTINGS = "renderer=opengl\nwidth=1280\nheight=720\nfullscreen=0\nvsync=1\ngame
 
 def install(installer, iso, base):
     """One owned installation in BASE/root, with its own XDG home BASE/home."""
-    if (base / "root/.pusu-native-owned").exists():
+    game = Path(installer).parent / "pusu-game"
+    if (base / "root/.pusu-native-owned").exists() and digest(base / "root/bin/pusu-game") == digest(game):
         return
     shutil.rmtree(base, ignore_errors=True)
     home = base / "home"
