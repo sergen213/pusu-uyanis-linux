@@ -26,7 +26,8 @@ repo=https://repo.msys2.org/mingw/ucrt64
 mirrors=("$repo" https://mirror.msys2.org/mingw/ucrt64 https://mirror.umd.edu/msys2/mingw/ucrt64)
 P=mingw-w64-ucrt-x86_64
 # Game, importer and in-game updater libraries. No UI toolkit: settings live in the game's own menus.
-PKGS=($P-SDL2 $P-glew $P-libsquish $P-openssl $P-zlib $P-vulkan-headers $P-vulkan-loader
+# Not MSYS2's SDL2: it is sdl2-compat, which loads SDL3.dll at run time; real SDL2 is built below.
+PKGS=($P-glew $P-libsquish $P-openssl $P-zlib $P-vulkan-headers $P-vulkan-loader
       $P-libpng $P-libjpeg-turbo $P-libvorbis $P-libogg
       $P-libarchive $P-glib2 $P-msitools $P-gcab $P-curl-winssl $P-json-c)
 
@@ -124,6 +125,10 @@ cmake_lib() { # name tarball directory options...
     rm -rf "$S/build/$dir" "$S/build/$name"
     mark_done "$name" "$tarball" "$toolchain"
 }
+# Real SDL2 (the AppImage bundles Ubuntu's 2.30.0, which no longer builds against mingw-w64 14 headers:
+# XINPUT_CAPABILITIES_EX is redefined; 2.32.10 is the newest SDL2 release and has the fix).
+cmake_lib sdl2 "$S/cache/SDL2-2.32.10.tar.gz" SDL2-2.32.10 \
+    -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST=OFF -DSDL_TESTS=OFF
 # Same codec selection as packaging/build_sdl_extensions.sh.
 cmake_lib sdl2-image "$S/cache/libsdl2-image_2.8.2+dfsg.orig.tar.gz" SDL2_image-2.8.2 \
     -DSDL2IMAGE_{VENDORED,SAMPLES,DEPS_SHARED,BACKEND_STB,BACKEND_WIC}=OFF \

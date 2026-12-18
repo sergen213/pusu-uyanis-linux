@@ -2,6 +2,7 @@
 # source: the same upstream archives (and hashes) as the AppImage recipes.
 # msys2: MSYS2 UCRT64 package closure, written by `sysroot.sh --resolve` from the repository database.
 source bda602e66efa78163a8c6d3280b984f75e680d6fe4d521761fa8d72c816e2e08 ffmpeg-6.1.7.tar.xz https://ffmpeg.org/releases/ffmpeg-6.1.7.tar.xz
+source 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165 SDL2-2.32.10.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
 source 8f9058eda5d74235d98a96be0cdf64576063fb2eafa59eae1fdb1ed44ed4d171 libsdl2-image_2.8.2+dfsg.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/universe/libs/libsdl2-image/libsdl2-image_2.8.2+dfsg.orig.tar.gz
 source 3832013fd7e43473fb5e21016cee50036162d5e72323f33537109a0e0b1fd3ba libsdl2-mixer_2.8.0+dfsg.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/universe/libs/libsdl2-mixer/libsdl2-mixer_2.8.0+dfsg.orig.tar.gz
 msys2 bbb3902c8d814bb32e8dee71859ec8742f74ed94ef3e8d2da23518caf329e168 mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-brotli-1.2.1-2-any.pkg.tar.zst
@@ -44,8 +45,6 @@ msys2 0ecc9880b20cf7a1d82bf079a1b4272d9093abfa1a40a299cef4dd9bcf364d4e mingw-w64
 msys2 f39eafa75a09b7e47d87bf73dd02975b4ac115dc799e0b73c7b2471190839d8e mingw-w64-ucrt-x86_64-msitools-0.106-4-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-msitools-0.106-4-any.pkg.tar.zst
 msys2 13573870b96706a91d1670f641aaf9828d471105a272f14ef01eba9c9d66dfaf mingw-w64-ucrt-x86_64-openssl-4.1.1-2-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-openssl-4.1.1-2-any.pkg.tar.zst
 msys2 27d024ddb232d43f899f7f0e858a27606d4948b97b206d9cd1046b0bffc3e9c2 mingw-w64-ucrt-x86_64-pcre2-10.50-2-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-pcre2-10.50-2-any.pkg.tar.zst
-msys2 680a43d259d4415856ea6798104d3da511038d34ff52dfafb09119882a4927f0 mingw-w64-ucrt-x86_64-sdl2-compat-2.32.76-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-sdl2-compat-2.32.76-1-any.pkg.tar.zst
-msys2 88f52d2cee6fd5aaa91a3389ba974e0fe089005d5f8bd36867997ca59f1cfa81 mingw-w64-ucrt-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-sdl3-3.4.22-1-any.pkg.tar.zst
 msys2 dd8af2f770b3241d8c299343c12cd4d7e3b94c47195608158d28788a01575323 mingw-w64-ucrt-x86_64-tzdata-2026f-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-tzdata-2026f-1-any.pkg.tar.zst
 msys2 be602b2657cace531316e78b1eda4087e8f7f84ebb877f08fba198a2db06406a mingw-w64-ucrt-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-vulkan-headers-1~1.4.363.0-1-any.pkg.tar.zst
 msys2 065076fe13d39ab97eea4740596426d5ae741b5044e48e1c9495d04835c92dbe mingw-w64-ucrt-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-vulkan-loader-1~1.4.363.0-1-any.pkg.tar.zst
