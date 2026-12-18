@@ -430,6 +430,7 @@ private:
     bool start_ragdoll(Entity&,float interval,bool powered);
     bool dying_target(std::uint32_t handle,double time_ms,std::span<Matrix> pose,Matrix& world,float& progress);
     void drop_ragdoll(std::uint32_t handle,bool decline);
+    bool ragdoll_visible(const Entity& e,bool visible) const;
     void collect_ragdoll_props();
     void rebuild_frame();
     void update_player(float seconds, const GameInput& input);

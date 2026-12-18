@@ -372,6 +372,35 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:check_ragdoll_play>")
         set_tests_properties(ragdoll_real_${name} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
+    # Enemies whose on_dead script swaps them for an authored fall from their post
+    # (docs/RAGDOLLS.md, "Falls from a post"). Off the post, ragdolls on: the body is drawn
+    # where it fell and the demo is not (the owner's Harabe report: bot_surlar_2_3 walked off
+    # its scaffold, then its death showed a body falling from the empty scaffold). On the post,
+    # or with ragdolls off: the authored fall, as in the original.
+    foreach(spec "harabe_off_post|2|367|bot_surlar_2_3|bot_surlar_2_3:3095,52,130|0"
+                 "harabe_on_post|2|367|bot_surlar_2_3|-|0"
+                 "harabe_original|2|367|bot_surlar_2_3|bot_surlar_2_3:3095,52,130|1"
+                 "wall_off_post|1|714|bot_surlar_1_11|bot_surlar_1_11:6060,-1760,125|0"
+                 "wall_on_post|1|714|bot_surlar_1_11|-|0")
+        string(REPLACE "|" ";" case "${spec}")
+        list(GET case 0 name)
+        list(GET case 1 chapter)
+        list(GET case 2 bot)
+        list(GET case 3 enemy)
+        list(GET case 4 place)
+        list(GET case 5 off)
+        set(environment "")
+        if(NOT place STREQUAL "-")
+            set(environment "RAGDOLL_PLACE=${place} ")
+        endif()
+        if(off STREQUAL "1")
+            set(environment "${environment}RAGDOLL_OFF=1 ")
+        endif()
+        add_test(NAME ragdoll_real_${name} COMMAND sh -c
+            "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec env ${environment}\"$0\" \"$PUSU_ASSET_ROOT\" ${chapter} --kill --weapon cz75 --substitute ${enemy} ${bot}"
+            "$<TARGET_FILE:check_ragdoll_play>")
+        set_tests_properties(ragdoll_real_${name} PROPERTIES SKIP_RETURN_CODE 77)
+    endforeach()
     # Imported-data real death: prompt after the dying clip, Enter reloads the checkpoint.
     add_executable(check_death_retry checks/death_retry.cpp)
     target_link_libraries(check_death_retry PRIVATE pusu_runtime)
