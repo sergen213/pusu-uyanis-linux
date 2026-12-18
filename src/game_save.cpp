@@ -2407,6 +2407,8 @@ void Game::load_checkpoint(const std::filesystem::path& source) {
     if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
 }
 void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
+    loading_trace("save_load begin %s purpose=%s shader='%s'",source.stem().string().c_str(),
+        purpose==SnapshotPurpose::checkpoint?"checkpoint":"exact",loading_shader_.c_str());
     std::istringstream envelope(file_bytes(source),std::ios::binary);
     validate_envelope(envelope);
     // Scratch reconstruction uses the shared shader epoch; rejected loads must
@@ -2469,6 +2471,7 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     scratch.clear_membership();
     for(auto& e:scratch.entities_)scratch.refresh_membership(e);
     auto prepared_audio=media_.prepare_restore(audio);
+    loading_trace("save_load parsed (scratch built, level %s)",scratch.level_name_.c_str());
     // All bounded parsing and asset/script construction complete before live
     // aliases or gameplay state are touched. Reloaded hosts capture this Game.
     runtime_.swap_state(scratch.runtime_); // Quiescence is checked before any mutation.
@@ -2482,9 +2485,11 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     saved_interface_.reset();
     // 0042f3f0: restored scene -> loading .9 -> 004088b0/00406340.
     // The swaps retain the staged frame's borrowed storage; frame() uses the live generation.
+    loading_trace("save_load committed shader='%s'",loading_shader_.c_str());
     if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,.9f);
     if(scene_preparer_)scene_preparer_(loading_context_,frame(),bsp_path_);
     if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,1);
+    loading_trace("save_load end");
 }
 
 void Game::save_checkpoint(std::string_view name) {

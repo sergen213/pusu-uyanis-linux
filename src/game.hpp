@@ -33,6 +33,15 @@ class Media;
 struct MenuAction;
 struct HudState;
 
+// Diagnostic only: PUSU_LOADING_LOG=<file> appends a millisecond timeline of
+// loads and presents. Disabled (no file, no cost beyond one check) by default.
+bool loading_trace_enabled() noexcept;
+void loading_trace(const char* format, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 1, 2)))
+#endif
+    ;
+
 // Action values are resolved through the original configurable input bindings.
 // Mouse deltas are relative device motion, not authored-menu coordinates.
 struct GameInput {

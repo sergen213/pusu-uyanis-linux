@@ -1149,6 +1149,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if (width <= 0 || height <= 0) return;
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
+        if (pusu::loading_trace_enabled()) {
+            int points_width{}, points_height{};
+            SDL_GetWindowSize(state.window.get(), &points_width, &points_height);
+            pusu::loading_trace("present loading shader='%.*s' progress=%.3f quads=%zu drawable=%dx%d window=%dx%d",
+                int(shader.size()), shader.data(), progress, draws.size(), width, height, points_width, points_height);
+        }
         // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
         for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
         state.renderer.apply_settings(state.settings);
@@ -1165,18 +1171,23 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         +[](void* context, const pusu::Level& level, std::uint64_t generation, std::string_view shader) {
             struct ProgressContext { LoadingContext& loading; std::string_view shader; };
             ProgressContext progress{*static_cast<LoadingContext*>(context), shader};
+            pusu::loading_trace("level_preparer begin generation=%llu", static_cast<unsigned long long>(generation));
             progress.loading.renderer.prepare_level(level, generation,
                 +[](void* context, float value) {
                     auto& progress = *static_cast<ProgressContext*>(context);
                     progress.loading.present(&progress.loading, progress.shader, value);
                 }, &progress);
+            pusu::loading_trace("level_preparer end");
         },
         +[](void* context, const pusu::RenderScene& scene, std::string_view bsp_path) {
             auto& state = *static_cast<LoadingContext*>(context);
             // Load/on_start can invalidate previous UI shader views. The normal update
             // rebuilds and prepares current UI before rendering; reflections need only the scene.
+            pusu::loading_trace("scene_preparer begin generation=%llu", static_cast<unsigned long long>(scene.generation));
             state.renderer.prepare(scene, {});
+            pusu::loading_trace("scene_preparer prepared");
             state.renderer.prepare_reflections(scene, bsp_path);
+            pusu::loading_trace("scene_preparer end");
         },
         +[](void* context) {
             static_cast<LoadingContext*>(context)->service_window();
@@ -1477,7 +1488,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             test->last-test->moving>=std::chrono::seconds(3);
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
+        const auto trace_render_start = CameraProbe::Clock::now();
         renderer.render(scene, interface.draw_data());
+        const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);
         if (!script_shots.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             const auto shot = screenshot(window, renderer.vulkan());
             std::filesystem::copy_file(shot, script->directory / (script_shots.front() + ".png"), std::filesystem::copy_options::overwrite_existing);
@@ -1499,6 +1512,20 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
         const bool presented = renderer.present();
+        if (pusu::loading_trace_enabled()) {
+            // Every frame for 3 s after a scene generation change, otherwise one per second.
+            static std::uint64_t trace_generation{};
+            static CameraProbe::Clock::time_point trace_changed{}, trace_last{};
+            const auto now = CameraProbe::Clock::now();
+            if (scene.generation != trace_generation) { trace_generation = scene.generation; trace_changed = now; }
+            if (now - trace_changed < std::chrono::seconds(3) || now - trace_last >= std::chrono::seconds(1)) {
+                trace_last = now;
+                pusu::loading_trace("frame %s level=%d generation=%llu tick=%u menu=%d quads=%zu elapsed_ms=%.1f render_ms=%.1f presented=%d",
+                    interface.menu_visible() ? "menu" : "game", scene.level != nullptr,
+                    static_cast<unsigned long long>(scene.generation), scene.tick_milliseconds,
+                    int(interface.menu_visible()), interface.draw_data().size(), elapsed * 1000, trace_render_ms, int(presented));
+            }
+        }
         if (presented)
             camera_probe.presented(game, scene, elapsed, probe_mouse,
                                    renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0,
