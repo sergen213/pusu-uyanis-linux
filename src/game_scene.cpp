@@ -260,6 +260,7 @@ void Game::rebuild_frame() {
             if(e.kind==2 && (actor->player_camera.near || actor->player_camera.special))
                 visible=false;
         }
+        if(ragdolls_) visible=ragdoll_visible(e,visible); // Enhanced mode: see Game::ragdoll_visible (game_ragdoll.cpp).
         update_actor_projection(e,&draw_random);
         const Matrix world=(e.kind==1 || e.kind==2)?actors_.frame(e.handle,1):e.orientation;
         const auto first_draw=draws_.size();

@@ -51,7 +51,7 @@ struct RagdollViewProbe {
     using State = Game::Entity::Ragdoll::State;
     enum Phase { waiting, placed, dying, shooting, blasting, finished };
     static inline Phase phase = waiting;
-    static inline bool scan = false, shot = false, done = false, capture = false;
+    static inline bool scan = false, shot = false, done = false, capture = false, loaded = false;
     static inline std::uint32_t frame = 0, every = 2, start_tick = 0, phase_tick = 0, rest_tick = 0;
     static inline std::uint32_t bot = 0, barrel = 0, fired = 0;
     // RV_HIT=bone (or "none"): rounds from the player's gun at that bone while the enemy dies,
@@ -305,6 +305,22 @@ struct RagdollViewProbe {
             if (const char* n = std::getenv("RV_REST_MS")) rest_ms = std::uint32_t(std::atoi(n));
         }
         player->health = player_health; // The player must survive the staging.
+        // RV_LOAD=save.psv: load it first; RV_LOOK_ONLY: then just show the game's own camera.
+        if (const char* save = std::getenv("RV_LOAD"); save && !loaded) {
+            loaded = true;
+            g.load(save);
+            std::cerr << "RV loaded " << save << '\n';
+            return;
+        }
+        if (std::getenv("RV_LOOK_ONLY")) {
+            player = g.actors_.player();
+            if (frame % 30 == 0)
+                std::cerr << "RV player " << player->position.x << ',' << player->position.y << ',' << player->position.z << " camera "
+                          << g.camera_.position.x << ',' << g.camera_.position.y << ',' << g.camera_.position.z << " forward "
+                          << -g.camera_.frame0[8] << ',' << -g.camera_.frame0[9] << ',' << -g.camera_.frame0[10] << '\n';
+            if (frame > 400) done = true;
+            return;
+        }
         if (scan) return;
         if (timing) measure(g);
         const std::uint32_t since = g.game_tick_ - phase_tick;
@@ -605,6 +621,7 @@ struct RagdollViewProbe {
         capture = false;
         watch(g, scene);
         if (!start_tick) return;
+        if (std::getenv("RV_LOOK_ONLY")) { capture = frame % every == 0 && frame > 60; if (capture) report(g, "look"); return; }
         if (scan) {
             if (g.game_tick_ - start_tick < 1000) return;
             if (views.empty() && view == 0) { survey(g); if (views.empty()) { done = true; return; } }
@@ -760,6 +777,8 @@ if __name__ == "__main__":
     parser.add_argument("--window", help="from,to: capture every frame this many ms after the kill")
     parser.add_argument("--seed", type=int, help="random state before the kill (picks the dying clip)")
     parser.add_argument("--size", default="1280x720")
+    parser.add_argument("--load", help="load this save (.psv) before staging")
+    parser.add_argument("--look-only", action="store_true", help="after --load, capture the game's own camera only")
     parser.add_argument("--build-only", action="store_true", help="compile the probe into OUTPUT/probe and stop")
     parser.add_argument("--binary", type=Path, help="reuse a probe compiled with --build-only")
     args = parser.parse_args()
@@ -779,6 +798,8 @@ if __name__ == "__main__":
         extra.update(RV_HIT=args.hit, RV_HIT_AT=str(args.hit_at), RV_ROUNDS=str(args.rounds))
         if args.blast_at is not None: extra["RV_BLAST_AT"] = str(args.blast_at)
     if args.seed is not None: extra["RV_SEED"] = str(args.seed)
+    if args.load: extra["RV_LOAD"] = str(Path(args.load).resolve())
+    if args.look_only: extra["RV_LOOK_ONLY"] = "1"
     if args.timing: extra.update(RV_TIMING="1", RV_REALTIME="1")
     extra["RV_REST_MS"] = str(args.rest_ms)
     if args.binary:

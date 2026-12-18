@@ -15,6 +15,9 @@
 //          --aim head|chest|legs  --after N (rounds into the dying body)
 //          --from any|below|above  --dir K (vantage choice)
 //          --when now|running|steep  --delay MS (AI runs this long first)
+//   check_ragdoll_play ROOT SOURCE --fight [--seconds S] [--approach D] [--weapon own|...] [--aim ...] [--after N]
+//       the player fights from where SOURCE left it: turns to the nearest enemy in sight, walks
+//       up to D units and shoots, then N rounds into the dying body; every death is followed to rest
 //
 // Runs with dummy video and audio; no GPU, no window.
 #include <span>
@@ -26,6 +29,7 @@
 #include "scene_math.hpp"
 
 #include <SDL.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -35,6 +39,10 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <map>
+#include <optional>
+#include <sstream>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -50,6 +58,14 @@ struct RagdollPlayProbe {
         // the enemy died, or more than DROP below it (it went over an edge), or no kill happened.
         float max_travel = -1, max_drop = -1;
         bool failed = false;
+        bool keep_weapon = false; // --weapon own: the weapon the save holds.
+        std::optional<Vec3> start; // --at
+        bool walk = false;         // --walk
+        float hitch = 0;           // --hitch MS
+        float cease = 0;           // --cease MS
+        std::vector<Vec3> route;   // --route x,y;x,y;...
+        std::string substitute;    // --substitute NAME
+        bool reload = false;       // --reload
         std::vector<std::uint32_t> bots;
     };
 
@@ -174,9 +190,13 @@ struct RagdollPlayProbe {
 
     static void sites(Game& g, const std::string& source) {
         if (const auto* p = g.actors_.player())
-            std::printf("player %s weapons %d %d selected %d ammunition %d %d %d %d %d\n", source.c_str(), int(p->weapon_slots[0]),
+            std::printf("player %s at %.0f,%.0f,%.0f weapons %d %d selected %d ammunition %d %d %d %d %d\n", source.c_str(), p->position.x,
+                        p->position.y, p->position.z, int(p->weapon_slots[0]),
                         int(p->weapon_slots[1]), int(p->selected_slot), p->ammunition[0], p->ammunition[1], p->ammunition[2],
                         p->ammunition[3], p->ammunition[4]);
+        if (std::getenv("RAGDOLL_PROPS"))
+            for (const auto& e : g.entities_)
+                if (e.alive && e.kind == 0) std::printf("entity %u %s at %.0f,%.0f,%.0f radius %.0f health %.0f\n", e.handle, e.name.c_str(), e.position.x, e.position.y, e.position.z, e.explosion_radius, e.health);
         std::vector<std::uint32_t> bots;
         for (const auto& e : g.entities_) {
             const auto* a = e.alive && e.kind == 1 && e.handle != g.player_ ? g.actors_.find(e.handle) : nullptr;
@@ -235,8 +255,288 @@ struct RagdollPlayProbe {
         return true;
     }
 
+    // --substitute NAME: what is drawn for an enemy whose on_dead script swaps it for NAME_anim_demo.
+    // Ragdolls on: died away from the demo (over 150 units), its own body must be drawn and the
+    // demo not; died on its post, the demo (the authored fall) and not the body. Ragdolls off:
+    // always the demo (the original).
+    static void substitution(Game& g, Options& o) {
+        if (o.substitute.empty()) return;
+        const Game::Entity* body = nullptr;
+        const Game::Entity* demo = nullptr;
+        for (const auto& e : g.entities_) {
+            if (!e.alive || e.kind != 1) continue;
+            if (e.name == o.substitute) body = &e;
+            if (e.name == o.substitute + "_anim_demo") demo = &e;
+        }
+        const auto* dead = body ? g.actors_.find(body->handle) : nullptr;
+        const auto* stand = demo ? g.actors_.find(demo->handle) : nullptr;
+        if (!dead || !stand || (dead->combat_state != 4 && dead->combat_state != 5)) {
+            std::fprintf(stderr, "SUBSTITUTE FAILED: %s did not die\n", o.substitute.c_str());
+            o.failed = true;
+            return;
+        }
+        const auto scene = g.frame();
+        const auto drawn = [&](const Game::Entity& e) {
+            for (const auto& object : scene.objects) {
+                if (object.bones.empty() || !object.visible) continue;
+                if (e.ragdoll.state == State::active && object.bones.data() == e.ragdoll.pose.data()) return true;
+                for (const auto& part : e.model.parts)
+                    if (!part.pose.empty() && object.bones.data() == part.pose.data()) return true;
+            }
+            return false;
+        };
+        const float apart = length(dead->position - stand->position);
+        const bool body_drawn = drawn(*body), demo_drawn = drawn(*demo);
+        const bool off_post = apart > 150 && g.ragdolls_;
+        Vec3 pelvis{};
+        bone(g, body->handle, "Bip01 Pelvis", pelvis);
+        std::fprintf(stderr, "substitute %s died %.0f from its post (%s): body drawn %d at %.0f,%.0f,%.0f (%.0f from where it died), demo drawn %d\n",
+                     o.substitute.c_str(), apart, g.ragdolls_ ? "ragdolls on" : "ragdolls off", int(body_drawn), pelvis.x, pelvis.y, pelvis.z,
+                     length(pelvis - dead->position), int(demo_drawn));
+        const bool ok = off_post ? body_drawn && !demo_drawn && length(pelvis - dead->position) < 200 : demo_drawn && !body_drawn;
+        if (!ok) {
+            std::fprintf(stderr, "SUBSTITUTE FAILED: expected %s\n", off_post ? "the body where it fell and no demo" : "the authored fall only");
+            o.failed = true;
+        }
+    }
+
+    // Everything game logic owns, as checks/interface.cpp compares it with ragdolls on and off:
+    // clock, random stream, every entity, model, animated bone and actor.
+    static void write_state(Game& g, const char* path) {
+        std::string out;
+        const auto put = [&](const auto& value) { out.append(reinterpret_cast<const char*>(&value), sizeof value); };
+        put(g.game_tick_); put(g.actors_.random_state()); put(g.events_.size()); put(g.camera_.view);
+        for (const auto& e : g.entities_) {
+            put(e.alive); put(e.visible); put(e.position); put(e.orientation);
+            const auto model = [&](auto&& self, const Game::Entity::Model& m) -> void {
+                put(m.world); put(m.visible); put(m.frustum_cull); put(m.bounds);
+                for (const auto& part : m.parts) { put(part.visible); put(part.trace_mask); for (const auto& b : part.pose) put(b); }
+                for (const auto& child : m.linked) self(self, child);
+            };
+            model(model, e.model);
+            if (const auto* a = g.actors_.find(e.handle)) { put(a->position); put(a->orientation); put(a->combat_state); put(a->health); }
+        }
+        std::FILE* f = std::fopen(path, "wb");
+        if (!f) throw std::runtime_error("RAGDOLL_STATE_OUT");
+        std::fwrite(out.data(), 1, out.size(), f);
+        std::fclose(f);
+    }
+
+    // RAGDOLL_PLACE=name:x,y,z moves that enemy there first (as the game's AI could have).
+    static void place(Game& g) {
+        const char* text = std::getenv("RAGDOLL_PLACE");
+        if (!text) return;
+        char name[128]{}; Vec3 p{};
+        if (std::sscanf(text, "%127[^:]:%f,%f,%f", name, &p.x, &p.y, &p.z) != 4) throw std::runtime_error("RAGDOLL_PLACE name:x,y,z");
+        for (const auto& e : g.entities_)
+            if (e.alive && e.kind == 1 && e.name == name) { g.actors_.set_position(e.handle, p); return; }
+        throw std::runtime_error("RAGDOLL_PLACE: no such enemy");
+    }
+
+    // --fight: the player stays where the save left it and fights as a player would. It turns
+    // to the nearest living enemy it can see (through the real mouse path), walks towards it
+    // while it is further than `approach`, and fires its own weapon until the enemy dies, then
+    // `after` more rounds into the dying body. Enemies keep their AI and shoot back (the player
+    // is kept alive). Every death is followed to rest; one "death" line per enemy.
+    static void fight(Game& g, Options& o, const std::string& source, float seconds, float approach) {
+        Pace pace{o.rate, 777u + std::uint32_t(o.dir) * 104729u};
+        auto* player = g.actors_.player();
+        if (o.start) {
+            // --at x,y,z: the player walks in from here (stood on the ground below it).
+            const float floor = ground(g, *o.start, 60, 400), offset = player->position.z - ground(g, player->position, 0, 400);
+            g.actors_.set_position(g.player_, {o.start->x, o.start->y, (std::isnan(floor) ? o.start->z : floor) + (std::isnan(offset) ? 40.f : offset)});
+            player = g.actors_.player();
+        }
+        place(g);
+        // RAGDOLL_ENABLE=name: the level script's bot_enable for that enemy (as its trigger would).
+        if (const char* name = std::getenv("RAGDOLL_ENABLE")) g.host_bot_enabled(name, true);
+        const float health = player->health;
+        const bool keep = o.keep_weapon;
+        if (!keep) arm(g, o.weapon);
+        else for (const auto type : player->ammunition_order) player->ammunition[type] = std::max(player->ammunition[type], 200);
+        const WeaponKind weapon = keep ? player->weapon_slots[player->selected_slot] : o.weapon;
+        const bool pistol = weapon == WeaponKind::cz75 || weapon == WeaponKind::magnum;
+        const char* part = o.aim == "head" ? "Bip01 Head" : o.aim == "legs" ? "Bip01 L Calf" : "Bip01 Spine1";
+        struct Dead { std::uint32_t bot, tick; Vec3 pelvis, hull, velocity; float slope, distance; std::string state, clip; int after;
+                      std::vector<Vec3> trail; std::vector<std::uint32_t> ticks; };
+        std::vector<Dead> dead;
+        std::map<std::uint32_t, Vec3> last;
+        Aim aim;
+        std::uint32_t target = 0, begin = g.game_tick_, toggle = 0, hitch_count = 0;
+        std::size_t route_at = 0;
+        float hitch_next = 0;
+        bool held = false;
+        const auto dump = [&] {
+        for (const auto& e : g.entities_) {
+            const auto* a = e.alive && e.kind == 1 && e.handle != g.player_ ? g.actors_.find(e.handle) : nullptr;
+            if (!a) continue;
+            Vec3 chest{};
+            const bool has = bone(g, e.handle, "Bip01 Spine1", chest);
+            Vec3 pelvis{};
+            bone(g, e.handle, "Bip01 Pelvis", pelvis);
+            std::fprintf(stderr, "fight-enemy %u %s alive %d state %d visible %d at %.0f,%.0f,%.0f distance %.0f sight %d ai %d ragdoll %d drawn pelvis %.0f,%.0f,%.0f (%.0f from the hull)\n", e.handle,
+                         e.name.c_str(), int(a->alive), a->combat_state, int(e.visible), a->position.x, a->position.y, a->position.z,
+                         length(a->position - player->position), has && clear(g, at(g.camera_.frame0), chest), int(a->ai.enabled),
+                         int(e.ragdoll.state), pelvis.x, pelvis.y, pelvis.z, length(pelvis - a->position));
+        }
+        };
+        dump();
+        for (int frame = 0; g.game_tick_ - begin < std::uint32_t((seconds + 10) * 1000) && frame != 240 * 600; ++frame) {
+            const float dt = hitch_next ? std::exchange(hitch_next, 0.f) : pace.next();
+            if (const char* w = std::getenv("RAGDOLL_WATCH"); w && frame % 15 == 0)
+                if (const auto* a = g.actors_.find(std::uint32_t(std::atoi(w))))
+                    std::fprintf(stderr, "watch %u tick %u at %.0f,%.0f,%.0f state %d ai %d nav %d moving %d grounded %d anim %s\n", std::uint32_t(std::atoi(w)),
+                                 g.game_tick_, a->position.x, a->position.y, a->position.z, a->combat_state, int(a->ai.enabled),
+                                 a->ai.navigation_state, int(a->moving), int(a->grounded), a->animation.c_str());
+            g.actors_.player()->health = health;
+            const bool fighting = g.game_tick_ - begin < std::uint32_t(seconds * 1000);
+            GameInput input{};
+            const Vec3 eye = at(g.camera_.frame0);
+            // The dying body that still wants rounds, else the nearest living enemy in sight.
+            Dead* dying = nullptr;
+            for (auto& d : dead) if (d.after < o.after && g.game_tick_ - d.tick < 2500) { dying = &d; break; }
+            if (!dying && (!target || !g.actors_.find(target) || g.actors_.find(target)->combat_state == 4 ||
+                           g.actors_.find(target)->combat_state == 5 || !g.actors_.find(target)->alive)) {
+                target = 0;
+                float best = 2500;
+                for (const auto& e : g.entities_) {
+                    const auto* a = e.alive && e.kind == 1 && e.handle != g.player_ ? g.actors_.find(e.handle) : nullptr;
+                    if (!a || !a->alive || a->combat_state == 4 || a->combat_state == 5 || !e.visible) continue;
+                    Vec3 chest{};
+                    if (!bone(g, e.handle, "Bip01 Spine1", chest) || !clear(g, eye, chest)) continue;
+                    if (const float d = length(chest - eye); d < best) { best = d; target = e.handle; }
+                }
+            }
+            bool wants = false;
+            Vec3 aim_at{};
+            // --cease MS: after the first death the player holds fire this long while the others keep shooting.
+            const bool ceasing = o.cease > 0 && !dead.empty() && g.game_tick_ - dead.front().tick < std::uint32_t(o.cease);
+            if (fighting && !ceasing && (dying ? bone(g, dying->bot, "Bip01 Spine1", aim_at) : target && bone(g, target, part, aim_at))) {
+                const float distance = length(aim_at - eye);
+                const float tolerance = std::max(.15f, std::atan(4.f / std::max(distance, 1.f)) * 57.3f);
+                wants = aim.update(g, input, aim_at, dying ? .6f : tolerance, dt);
+                if (!dying && distance > approach && aim.step == 2) input.forward_down = true;
+            } else if (fighting && !dying && route_at < o.route.size()) {
+                // --route: walk the listed points in turn, turning through the mouse.
+                const Vec3 p = g.actors_.player()->position;
+                Vec3 to = o.route[route_at] - p;
+                to.z = 0;
+                if (length(to) < 70) { std::fprintf(stderr, "fight-route %zu reached at tick %u\n", route_at, g.game_tick_); ++route_at; }
+                else {
+                    const Vec3 point{o.route[route_at].x, o.route[route_at].y, eye.z};
+                    aim.update(g, input, point, 8.f, dt);
+                    float ye, pe, yaw, pitch;
+                    Aim::angles(g, point, ye, pe, yaw, pitch);
+                    input.mouse_y = 0;
+                    if (aim.step == 2 && std::fabs(ye) < 25) input.forward_down = true;
+                }
+                if (frame % 240 == 0) std::fprintf(stderr, "fight-at %.0f,%.0f,%.0f tick %u\n", p.x, p.y, p.z, g.game_tick_);
+            } else if (fighting && !dying && o.walk && aim.step != 1) {
+                // Nobody in sight: walk on the way the player faces (--walk), turning along the walls.
+                input.forward_down = true;
+                const auto& f0 = g.camera_.frame0;
+                const Vec3 eye_at = at(f0), forward = normalized(Vec3{-f0[8], -f0[9], 0});
+                const Vec3 left{-forward.y, forward.x, 0};
+                const float ahead = g.collision_->trace(eye_at, eye_at + forward * 120.f, Bounds{}, 0x200).fraction;
+                if (ahead < 1) {
+                    const float l = g.collision_->trace(eye_at, eye_at + left * 300.f, Bounds{}, 0x200).fraction;
+                    const float r = g.collision_->trace(eye_at, eye_at - left * 300.f, Bounds{}, 0x200).fraction;
+                    input.mouse_x = (l > r ? -1.f : 1.f) * 8.f;
+                }
+            }
+            for (const auto& e : g.entities_)
+                if (const auto* a = e.alive && e.kind == 1 && e.handle != g.player_ ? g.actors_.find(e.handle) : nullptr) {
+                    auto [it, fresh] = last.try_emplace(e.handle, a->position);
+                    (void)fresh;
+                    if (a->combat_state != 4 && a->combat_state != 5) {
+                        const bool known = std::any_of(dead.begin(), dead.end(), [&](const Dead& d) { return d.bot == e.handle; });
+                        if (!known) it->second = a->position;
+                    }
+                }
+            if (wants) {
+                if (pistol) { if (g.game_tick_ - toggle >= 40) { held = !held; toggle = g.game_tick_; } }
+                else held = true;
+            } else held = false;
+            input.fire = held;
+            const int magazine = g.actors_.player()->weapons[std::size_t(weapon)].magazine;
+            std::map<std::uint32_t, std::pair<Vec3, int>> before;
+            for (const auto& e : g.entities_)
+                if (const auto* a = e.alive && e.kind == 1 && e.handle != g.player_ ? g.actors_.find(e.handle) : nullptr)
+                    before[e.handle] = {a->position, a->combat_state};
+            advance(g, input, dt);
+            const int now_magazine = g.actors_.player()->weapons[std::size_t(weapon)].magazine;
+            if (dying && now_magazine < magazine) ++dying->after;
+            if (now_magazine < 2) g.actors_.player()->weapons[std::size_t(weapon)].magazine = 6;
+            for (const auto& [bot, was] : before) {
+                const auto* a = g.actors_.find(bot);
+                if (!a || was.second == 4 || was.second == 5 || (a->combat_state != 4 && a->combat_state != 5)) continue;
+                Dead d{bot, g.game_tick_, {}, a->position, (a->position - was.first) * (1.f / std::max(dt, 1e-4f)),
+                       slope_below(g, a->position), length(a->position - g.actors_.player()->position),
+                       std::string(a->moving ? "moving" : a->attacking ? "attacking" : "standing") + (a->crouched ? "+crouched" : "") +
+                           (!a->grounded ? "+airborne" : ""), a->animation, 0, {}, {}};
+                bone(g, bot, "Bip01 Pelvis", d.pelvis);
+                // --hitch MS: the frame after a death stalls this long (a shader compile, a blood decal on the first death).
+                if (o.hitch > 0 && hitch_count++ % 2 == 0) hitch_next = o.hitch * .001f;
+                std::fprintf(stderr, "fight-kill %u tick %u at %.0f,%.0f,%.0f distance %.0f clip %s state %s\n", bot, g.game_tick_,
+                             a->position.x, a->position.y, a->position.z, d.distance, a->animation.c_str(), d.state.c_str());
+                dead.push_back(std::move(d));
+            }
+            for (auto& d : dead) {
+                Vec3 p{};
+                if (!bone(g, d.bot, "Bip01 Pelvis", p)) continue;
+                d.trail.push_back(p); d.ticks.push_back(g.game_tick_);
+            }
+        }
+        substitution(g, o);
+        if (o.reload && !o.substitute.empty()) {
+            // A save made now, loaded again: the same body where it fell, still from the first frame.
+            const auto path = std::filesystem::temp_directory_path() / ("ragdoll-reload-" + std::to_string(::getpid()) + ".psv");
+            const Game::Entity* body = nullptr;
+            for (const auto& e : g.entities_) if (e.alive && e.kind == 1 && e.name == o.substitute) body = &e;
+            Vec3 before{}, first{}, later{};
+            if (body) bone(g, body->handle, "Bip01 Pelvis", before);
+            g.save(path);
+            g.load(path);
+            g.update(0, {});
+            std::filesystem::remove(path);
+            for (const auto& e : g.entities_) if (e.alive && e.kind == 1 && e.name == o.substitute) body = &e;
+            if (body) bone(g, body->handle, "Bip01 Pelvis", first);
+            for (int i = 0; i != 60; ++i) advance(g, {}, 1.f / 60);
+            if (body) bone(g, body->handle, "Bip01 Pelvis", later);
+            std::fprintf(stderr, "reload: pelvis before the save %.0f,%.0f,%.0f, after loading %.0f,%.0f,%.0f, 1 s later moved %.1f\n", before.x,
+                         before.y, before.z, first.x, first.y, first.z, length(later - first));
+            if (length(later - first) > 2) { std::fprintf(stderr, "SUBSTITUTE FAILED: the loaded body moves\n"); o.failed = true; }
+            substitution(g, o);
+        }
+        for (const auto& d : dead) {
+            float rise = 0, climb = 0, path = 0;
+            for (std::size_t i = 1; i < d.trail.size(); ++i) {
+                rise = std::max(rise, d.trail[i].z - d.pelvis.z);
+                const float step = float(d.ticks[i] - d.ticks[i - 1]) * .001f;
+                if (step > 0) climb = std::max(climb, (d.trail[i].z - d.trail[i - 1].z) / step);
+                path += length(d.trail[i] - d.trail[i - 1]);
+            }
+            const Vec3 rest = d.trail.empty() ? d.pelvis : d.trail.back();
+            const Vec3 moved = rest - d.pelvis;
+            const auto& e = g.entities_[d.bot - 1];
+            std::fprintf(stderr, "death %s bot %u %s rate %s weapon %d aim %s from fight dir %d when fight at %.0f,%.0f,%.0f slope %.0f steep150 0 "
+                         "speed %.0f state %s clip %s rounds 0+%d powered %d rise %.1f climb %.0f path %.0f moved %.0f h %.0f v %.0f distance %.0f\n",
+                         source.c_str(), d.bot, e.name.c_str(), o.rate.c_str(), int(weapon), o.aim.c_str(), o.dir, d.hull.x, d.hull.y, d.hull.z,
+                         d.slope, std::hypot(d.velocity.x, d.velocity.y), d.state.c_str(), d.clip.c_str(), d.after,
+                         int(e.ragdoll.state == State::active), rise, climb, path, length(moved), std::hypot(moved.x, moved.y), moved.z, d.distance);
+            if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop || rise > o.max_drop)) {
+                std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f rose %.0f dropped %.0f\n", d.bot, length(moved), rise, -moved.z);
+                o.failed = true;
+            }
+        }
+        if (o.max_travel >= 0 && dead.empty()) { std::fprintf(stderr, "LIMIT EXCEEDED: nobody died\n"); o.failed = true; }
+        if (std::getenv("RAGDOLL_DUMP")) dump();
+        std::fprintf(stderr, "fight-end %zu deaths, %u ms, target %u\n", dead.size(), g.game_tick_ - begin, target);
+    }
+
     static void kill(Game& g, std::uint32_t bot, Options& o, const std::string& source) {
         Pace pace{o.rate, 12345u + bot * 7919u + std::uint32_t(o.dir) * 104729u};
+        place(g);
         GameInput input{};
         auto* player = g.actors_.player();
         const float health = player->health;
@@ -306,7 +606,9 @@ struct RagdollPlayProbe {
                 const bool resting = a->combat_state == 5 && (!g.ragdolls_ || g.ragdolls_->stats().awake == 0);
                 if (!resting) rest_tick = 0;
                 else if (!rest_tick) rest_tick = g.game_tick_;
-                if ((rest_tick && g.game_tick_ - rest_tick > 1000) || g.game_tick_ - kill_tick > 16000) phase = done;
+                // RAGDOLL_FIXED_MS: run this long after the kill whatever the bodies do (same length with ragdolls off).
+                if (const char* fixed = std::getenv("RAGDOLL_FIXED_MS")) { if (g.game_tick_ - kill_tick > std::uint32_t(std::atoi(fixed))) phase = done; }
+                else if ((rest_tick && g.game_tick_ - rest_tick > 1000) || g.game_tick_ - kill_tick > 16000) phase = done;
             }
             if (phase == done) break;
             // Pistols need the trigger let go between rounds; hold it 40 ms, release 40 ms.
@@ -362,6 +664,7 @@ struct RagdollPlayProbe {
                      death_at.x, death_at.y, death_at.z, death_slope, death_steep, death_speed, state_at_death.c_str(), a->animation.c_str(),
                      before, after, g.ragdolls_ ? int(e.ragdoll.state == State::active) : -1, rise, climb, path, length(moved),
                      std::hypot(moved.x, moved.y), moved.z, rest.z - rest_floor, spot.x, spot.y, spot.z, length(hull_last - death_at));
+        substitution(g, o);
         if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop)) {
             std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f (limit %.0f), dropped %.0f (limit %.0f)\n", bot,
                          length(moved), o.max_travel, -moved.z, o.max_drop);
@@ -407,7 +710,9 @@ int main(int argc, char** argv) {
     const std::string label = std::filesystem::path(source).stem().string();
     std::fprintf(stderr, "level %s\n", std::string(game.level_name()).c_str());
     if (std::string_view(argv[3]) == "--sites") { Probe::sites(game, label); return 0; }
-    if (std::string_view(argv[3]) != "--kill") { std::cerr << "unknown mode\n"; return 2; }
+    const bool fighting = std::string_view(argv[3]) == "--fight";
+    if (!fighting && std::string_view(argv[3]) != "--kill") { std::cerr << "unknown mode\n"; return 2; }
+    float fight_seconds = 40, approach = 250;
     Probe::Options o;
     for (int i = 4; i < argc; ++i) {
         const std::string_view a = argv[i];
@@ -419,15 +724,34 @@ int main(int argc, char** argv) {
         else if (a == "--after") o.after = std::stoi(value());
         else if (a == "--dir") o.dir = std::stoi(value());
         else if (a == "--delay") o.delay = std::stoi(value());
+        else if (a == "--seconds") fight_seconds = std::stof(value());
+        else if (a == "--walk") o.walk = true;
+        else if (a == "--substitute") o.substitute = value();
+        else if (a == "--reload") o.reload = true;
+        else if (a == "--hitch") o.hitch = std::stof(value());
+        else if (a == "--cease") o.cease = std::stof(value());
+        else if (a == "--route") {
+            std::stringstream list(value());
+            std::string item;
+            while (std::getline(list, item, ';')) { pusu::Vec3 v{}; std::sscanf(item.c_str(), "%f,%f", &v.x, &v.y); o.route.push_back(v); }
+        }
+        else if (a == "--at") { pusu::Vec3 v{}; if (std::sscanf(value().c_str(), "%f,%f,%f", &v.x, &v.y, &v.z) != 3) throw std::runtime_error("--at x,y,z"); o.start = v; }
+        else if (a == "--approach") approach = std::stof(value());
         else if (a == "--limit") {
             const auto v = value();
             if (std::sscanf(v.c_str(), "%f,%f", &o.max_travel, &o.max_drop) != 2) throw std::runtime_error("--limit TRAVEL,DROP");
         }
         else if (a == "--weapon") {
             const auto w = value();
+            o.keep_weapon = w == "own";
             o.weapon = w == "cz75" ? pusu::WeaponKind::cz75 : w == "uzi" ? pusu::WeaponKind::uzi : w == "ak101" ? pusu::WeaponKind::ak101 :
                        w == "m4" ? pusu::WeaponKind::m4 : w == "baba" ? pusu::WeaponKind::baba : pusu::WeaponKind::magnum;
         } else o.bots.push_back(std::uint32_t(std::stoul(std::string(a))));
+    }
+    if (fighting) {
+        Probe::fight(game, o, label, fight_seconds, approach);
+        if (const char* out = std::getenv("RAGDOLL_STATE_OUT")) Probe::write_state(game, out);
+        return o.failed ? 1 : 0;
     }
     if (o.bots.empty())
         for (const auto& e : game.entities_) {
@@ -441,5 +765,7 @@ int main(int argc, char** argv) {
         game.update(0, {});
         Probe::kill(game, bot, o, label);
     }
+    // RAGDOLL_STATE_OUT=path: the game state at the end (compare ragdolls on and off byte for byte).
+    if (const char* out = std::getenv("RAGDOLL_STATE_OUT")) Probe::write_state(game, out);
     return o.failed ? 1 : 0;
 }

@@ -61,6 +61,47 @@ void Game::drop_ragdoll(std::uint32_t handle, bool decline) {
     if (decline) ragdoll.state = Entity::Ragdoll::State::declined;
 }
 
+// Two enemies stand high up on a post: bot_surlar_1_11 on a wall top in Surlar 1 and
+// bot_surlar_2_3 on a scaffold in Surlar 2. Their on_dead scripts (surlar_1.pcs,
+// surlar_2.pcs) hide the enemy and show `<name>_anim_demo`, which plays an authored fall
+// from the post (anm_chr_dusen_adam, anm_chr_dusen_adam_surlar_2) and stays where it lands.
+// The original's combat movement can walk such an enemy off its post: 0043ca40 moves an
+// attacking bot (0043a4f0..0043a520) gated only by 0043b140 (position z != 0,
+// DAT_00475654 = 0), not by its AI radius of 0, and neither the path step (0043b450,
+// grounding 1000 units down through 0043a2f0) nor the mover (0041e230) stops at a drop.
+// Killed elsewhere, its body vanishes and the demo falls from the empty post.
+// With ragdolls on, the enemy's own body is drawn where it fell instead, and the demo is
+// not drawn. Only drawing changes: the script still hides and shows both entities, the
+// demo still plays its clip (and any sound in it) at the post, and everything saved is the
+// same. It is decided from the state every frame, so a loaded save draws the same. Died
+// on its post (within `substitute_distance` of the demo), the authored fall plays as before.
+namespace {
+constexpr std::string_view demo_suffix = "_anim_demo";
+constexpr float substitute_distance = 150;
+}
+bool Game::ragdoll_visible(const Entity& e,bool visible) const {
+    const auto substituted = [&](const Entity& body, const Entity& demo) {
+        if (body.ragdoll.state != Entity::Ragdoll::State::active || body.visible || !demo.visible) return false;
+        const auto* dead = actors_.find(body.handle);
+        const auto* stand = actors_.find(demo.handle);
+        return dead && stand && (dead->combat_state == 4 || dead->combat_state == 5) &&
+               length(dead->position - stand->position) > substitute_distance;
+    };
+    const auto named = [&](std::string_view name) -> const Entity* {
+        for (const auto& other : entities_)
+            if (other.alive && other.kind == 1 && other.name == name) return &other;
+        return nullptr;
+    };
+    if (e.kind != 1) return visible;
+    if (!visible && e.ragdoll.state == Entity::Ragdoll::State::active) {
+        if (const auto* demo = named(e.name + std::string(demo_suffix)); demo && substituted(e, *demo)) return true;
+    } else if (visible && e.name.ends_with(demo_suffix)) {
+        if (const auto* body = named(std::string_view(e.name).substr(0, e.name.size() - demo_suffix.size()));
+            body && substituted(*body, e)) return false;
+    }
+    return visible;
+}
+
 bool Game::dying_target(std::uint32_t handle, double time_ms, std::span<Matrix> pose, Matrix& world, float& progress) {
     if (!handle || handle > entities_.size()) return false;
     auto& e = entities_[handle - 1];
