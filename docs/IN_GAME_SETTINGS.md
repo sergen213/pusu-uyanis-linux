@@ -111,13 +111,19 @@ AYARLAR left column            right panel (original menu_panel, 619×436 at 330
   GÖRÜNTÜ      (original)        original page, unchanged
   SES          (original)        + "Genel" volume row
   KONTROLLER   (original)        unchanged
-  GRAFİK       (new, y 485)      tab row: Hazır · Ekran · Görüntü · Işık · Güneş · Oyun
-  GÜNCELLEME   (new, y 535)      version, check, download, install
+  GELİŞMİŞ     (new, y 485)      tab row: Hazır · Ekran · Görüntü · Işık · Güneş · Oyun
+  YENİ SÜRÜM   (new, y 535)      version, check, download, install
   ANA MENÜ     (original)
 ```
 
 The original left-column buttons get the two new entries in all AYARLAR pages, so moving between pages is the
 same everywhere. Nothing in the main menu itself changes.
+
+Names: the big title font (`menu_ana_baslik_font`) only contains the letters the original titles use. The first
+mock-up showed "GRAFİK" as "GRAİK", "GÜNCELLEME" as "GÜNELLEME" and "BAŞLAT" as "AŞLAT": F, C and B are missing. Letters are never
+redrawn, so new title words use only original letters: **GELİŞMİŞ** (Advanced) and **YENİ SÜRÜM** (New version),
+buttons **DENETLE**, **İNDİR**, **KUR VE AÇ**, **EVET**, **HAYIR**. The smaller row and section fonts have the full
+Turkish alphabet.
 
 ### 4.2 Look and controls
 
@@ -144,7 +150,7 @@ in the style of the original exit confirmation: "Bu ekran ayarları kalsın mı?
 HAYIR. HAYIR, Escape, or the countdown running out restores the previous values. Only EVET saves them. The original
 Ekran Boyutu row uses the same prompt.
 
-### 4.4 Tabs of GRAFİK
+### 4.4 Tabs of GELİŞMİŞ
 
 | Tab | Rows |
 | --- | --- |
@@ -161,8 +167,8 @@ English names for the docs: Presets, Display, Image, Lighting, Sun, Game.
 
 Drawn by the real 0.2.1 game with its own art and fonts: each mock page temporarily replaced `menu_ana_sayfa.txt`
 in a hard-linked scratch copy of the imported data (the original data is untouched). Local only, not published
-(they contain the game's art): `.work/wt-settings/.work/mock/` — `ekran.png` (GRAFİK › Ekran), `isik.png`
-(GRAFİK › Işık), `guncelleme.png` (GÜNCELLEME while downloading), `onay.png` (keep-settings prompt).
+(they contain the game's art): `.work/wt-settings/.work/mock/` — `ekran.png` (GELİŞMİŞ › Ekran), `isik.png`
+(GELİŞMİŞ › Işık), `guncelleme.png` (YENİ SÜRÜM while downloading), `onay.png` (keep-settings prompt).
 Generator: `.work/mock/make_pages.py`; capture: `.work/mock/capture.sh` (private KWin).
 
 ## 5. Re-create paths (renderer switch, ray-tracing switch)
@@ -194,13 +200,13 @@ Same checks as today (`src/updater.cpp`): GitHub "latest" stable release only, f
 exact size, GitHub's SHA256 digest, extraction of the verified AppImage without running its installer, and the
 importer's `update_runtime` (activity lock, owned-file inventory, retained assets, atomic publish).
 
-Flow on the GÜNCELLEME page:
+Flow on the YENİ SÜRÜM page:
 
 1. **DENETLE** (check): background thread, `latest_release()`. Shows installed and latest version. Manual only,
    as today; nothing is contacted unless the player asks.
 2. **İNDİR** (download): background thread, `download_runtime()`: download with a progress bar, size and SHA256
    check, extract to a private temporary folder. The game stays fully playable meanwhile.
-3. **KUR VE BAŞLAT** (install and restart): only from the menu. If a level is loaded, ask first: "Oyun yeniden
+3. **KUR VE AÇ** (install and restart): only from the menu. If a level is loaded, ask first: "Oyun yeniden
    başlayacak. Son kayıt noktasından sonraki ilerleme kaybolur. Devam edilsin mi?" EVET / HAYIR.
 4. The game saves settings, leaves the main loop normally (renderer, window and audio are closed in order) and
    replaces itself with the **new, verified** version's installer from the temporary folder:
@@ -260,7 +266,7 @@ GTK after the change: only `pusu-installer` links GTK. `pusu-game` never did; `p
 
 | Phase | Work | Hours |
 | --- | --- | --- |
-| A | Menu framework: embedded page files, CP1254 conversion, GRAFİK/GÜNCELLEME nav entries, tab row, mouse/keyboard/gamepad navigation, help lines, write on page exit | 8 |
+| A | Menu framework: embedded page files, CP1254 conversion, GELİŞMİŞ/YENİ SÜRÜM nav entries, tab row, mouse/keyboard/gamepad navigation, help lines, write on page exit | 8 |
 | B | Menu model + mapping + validation for all live-now settings; presets and lighting tiers ported from the launcher; capability probe at boot; guarded `apply_settings` | 7 |
 | C | Display: display move, window-mode list, resolution list, 15-second keep prompt (also for the original Ekran Boyutu) | 5 |
 | D | Renderer switch and ray-tracing device re-create with level re-prepare and rollback | 10 |
