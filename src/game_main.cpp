@@ -372,13 +372,14 @@ struct CameraProbe {
     int settle{90}, controllable{};
     double carry{};
     Clock::time_point origin{Clock::now()}, began{}, cap_next{}, last{};
+    std::array<double, 2> cpu_ms{}; // media.update, game.update of the frame being presented
     struct Row { double yaw{}, pitch{}; pusu::Vec3 camera{}, player{}; bool valid{}; } previous;
     CameraProbe() {
         if (const char* path = std::getenv("PUSU_FRAME_LOG"); path && *path) {
             log = std::fopen(path, "w");
             if (!log) throw std::runtime_error("PUSU_FRAME_LOG: cannot open " + std::string(path));
             std::fputs("t_ms,kind,interval_ms,elapsed_ms,tick_ms,ticks,mouse_in_x,mouse_used_x,yaw_deg,pitch_deg,"
-                       "cam_x,cam_y,cam_z,player_x,player_y,player_z,phase\n", log);
+                       "cam_x,cam_y,cam_z,player_x,player_y,player_z,phase,media_ms,update_ms\n", log);
         }
         if (const char* spec = std::getenv("PUSU_CAMERA_DRIVE"); spec && *spec) {
             std::istringstream in(spec);
@@ -426,10 +427,10 @@ struct CameraProbe {
              double mouse_in, double mouse_used, const Row& r) {
         const double interval = last == Clock::time_point{} ? 0 : ms(at, last);
         last = at;
-        std::fprintf(log, "%.4f,%s,%.4f,%.4f,%u,%u,%.1f,%.1f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d\n",
+        std::fprintf(log, "%.4f,%s,%.4f,%.4f,%u,%u,%.1f,%.1f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.3f,%.3f\n",
                      ms(at, origin), kind, interval, elapsed * 1000, scene.tick_milliseconds, ticks, mouse_in,
                      mouse_used, r.yaw, r.pitch, r.camera.x, r.camera.y, r.camera.z, r.player.x, r.player.y,
-                     r.player.z, driving ? phase : 0);
+                     r.player.z, driving ? phase : 0, cpu_ms[0], cpu_ms[1]);
     }
     // After a successful present; generated_ns is the queue time of an interpolated midpoint, or 0.
     void presented(const pusu::Game& game, const pusu::RenderScene& scene, double elapsed, double mouse_in,
@@ -1136,13 +1137,17 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         input.pause = pause;
         refresh_game_size();
         // Completion callbacks may replace scene/UI storage; finish them before borrowing draw data.
+        const auto media_start = CameraProbe::Clock::now();
         media.update(float(elapsed));
         const bool harabe=test && test->harabe;
         // Match check_gamepad from the first chapter update, including clock initialization.
         const float simulation_step=harabe ? (test->level.empty() ? 0.f : 1.f/30) : float(elapsed);
         if (!camera_probe.feed(game, input, elapsed)) closing = true;
         const double probe_mouse = input.mouse_x;
+        const auto update_start = CameraProbe::Clock::now();
         game.update(simulation_step, input);
+        camera_probe.cpu_ms = {CameraProbe::ms(update_start, media_start),
+                               CameraProbe::ms(CameraProbe::Clock::now(), update_start)};
         if(harabe)test->observe_harabe(game,interface,media);
         window.apply(settings);
         media.apply_settings();

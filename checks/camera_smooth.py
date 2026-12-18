@@ -132,11 +132,30 @@ def run(directory, fifo_rates):
     return result
 
 
-def plot(results, directory):
+def plot(results, directory, stairs):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
     directory.mkdir(parents=True, exist_ok=True)
+    # Drawn yaw against time over 250 ms of the turn, with the constant-rate line the mouse asked for.
+    chosen = [r for name in stairs for r in results if r["run"] == name and r.get("turn")]
+    if chosen:
+        fig, axes = plt.subplots(1, len(chosen), figsize=(3.4 * len(chosen), 3.2), squeeze=False, sharey=True)
+        for ax, r in zip(axes[0], chosen):
+            s = r["turn"]["queued"]["series"]
+            t0, v0 = s["t"][40], s["v"][40]
+            pts = [(t - t0, v - v0) for t, v in zip(s["t"], s["v"]) if 0 <= t - t0 <= 250]
+            rate = r["turn"]["queued"]["line_rate_per_s"] / 1000
+            ax.plot([0, 250], [0, rate * 250], color="0.6", lw=1, label="smooth")
+            ax.step([p[0] for p in pts], [p[1] for p in pts], where="post", lw=1.2, label="drawn")
+            ax.plot([p[0] for p in pts], [p[1] for p in pts], ".", ms=3)
+            ax.set_title(f"{r['run']}\n{len(pts)} images in 250 ms", fontsize=8)
+            ax.set_xlabel("ms")
+        axes[0][0].set_ylabel("yaw change (deg)")
+        axes[0][0].legend(fontsize=7)
+        fig.tight_layout()
+        fig.savefig(directory / "turn-staircase.png", dpi=90)
+        plt.close(fig)
     for phase, unit in (("turn", "deg/s"), ("walk", "units/s")):
         runs = [r for r in results if phase in r and r[phase]["queued"]]
         if not runs:
@@ -175,10 +194,11 @@ if __name__ == "__main__":
     parser.add_argument("runs", type=Path, nargs="+")
     parser.add_argument("--fifo", type=int, nargs="*", default=[])
     parser.add_argument("--plot", type=Path)
+    parser.add_argument("--stairs", nargs="*", default=[], help="runs for the 250 ms drawn-yaw plot")
     args = parser.parse_args()
     results = [run(d, args.fifo) for d in args.runs if (d / "frames.csv").exists()]
     if args.plot:
-        plot(results, args.plot)
+        plot(results, args.plot, args.stairs)
     for r in results:
         for phase in ("turn", "walk"):
             for entry in (r.get(phase) or {}).values():
