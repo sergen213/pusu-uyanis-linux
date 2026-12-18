@@ -238,6 +238,7 @@ void Interface::parse_page(Page& page,std::string_view text) {
         else if(cmd=="control_set_activate_page"){count(2);c.target=t[1];}
         else if(cmd=="control_set_help_text"){count(2);c.help=t[1];}
         else if(cmd=="control_cant_scroll"){count(1);c.scroll=false;}
+        else if(cmd=="control_set_solid"){count(1);c.solid=true;}
         else if(cmd=="control_set_frame"){count(5);c.frame=true;c.frame_shader=t[1];c.frame_rect={number(t[4]),0,number(t[2]),number(t[3])};}
         else if(cmd=="control_set_color_normal"||cmd=="control_set_color_over"||cmd=="control_set_color_disabled"){if(t.size()!=4&&t.size()!=5)throw std::runtime_error("Invalid UI color");auto& color=cmd=="control_set_color_normal"?c.normal:cmd=="control_set_color_over"?c.over:c.disabled;color={number(t[1]),number(t[2]),number(t[3]),t.size()==5?number(t[4]):1};}
         else if(cmd=="list_add_item"){for(std::size_t i=1;i<t.size();++i)c.items.push_back({t[i]});}
@@ -293,6 +294,7 @@ int Interface::item_index(std::string_view page,std::string_view name,std::strin
 void Interface::set_selected_item(std::string_view page,std::string_view name,int index){for(auto& c:pages_.at(std::string(page)).controls)if(c.name==name){if(index<0||index>=static_cast<int>(c.items.size()))throw std::runtime_error("Original list selection outside bounds");c.selected=index;if(c.focus)update_binding(c);if(page=="ayarlar_goruntu")update_graphics_options();return;}throw std::runtime_error("Unknown original list "+std::string(name));}
 void Interface::set_control_enabled(std::string_view name,bool enabled){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name){c.enabled=enabled;c.enabled_explicit=true;}}
 void Interface::set_control_width(std::string_view name,float width){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name)c.rect.width=width;}
+void Interface::set_control_rect_height(std::string_view name,float height){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name)c.rect.height=height;}
 void Interface::set_control_shader(std::string_view name,std::string_view shader) {
     for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name&&c.shader!=shader)c.shader=shader;
 }
@@ -621,6 +623,7 @@ void Interface::rebuild(const HudState& hud) {
             auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);
             const bool highlight=keyboard_focus_?static_cast<int>(i)==focus_:!outside_&&c.z>=0&&inside(mouse_,rect);
             const auto color=!c.enabled?c.disabled:&c==binding_?std::array<float,4>{0,0,0,1}:!binding_&&highlight?c.over:c.normal;
+            if(c.solid&&rect.width>0&&rect.height>0)quads_.push_back({rect,{0,0,1,1},color,{}});
             if(c.frame){auto frame=c.frame_rect;frame.x+=rect.x;frame.y=rect.y+std::trunc((rect.height-frame.height)*.5f+.5f);quads_.push_back({frame,{0,0,1,1},color,c.frame_shader});}
             if(!c.shader.empty()){
                 InterfaceQuad image{rect,{0,0,1,1},color,c.shader,0,{},rect.x==0&&rect.y==0&&rect.width==1024&&rect.height==768};

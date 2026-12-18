@@ -19,7 +19,7 @@ std::string update_failure_text(std::string_view t) {
     if (has(t, "No space left") || has(t, "Disk quota"))
         return "Diskte yeterli boş yer yok. Yer açıp tekrar deneyin.";
     if (has(t, "SHA256") || has(t, "size or regular-file identity"))
-        return "İndirilen dosya doğrulanamadı (bozuk ya da değiştirilmiş). Hiçbir şey kurulmadı.";
+        return "İndirilen dosya bozuk ya da değiştirilmiş; hiçbir şey kurulmadı.";
     if (has(t, "transfer closed") || has(t, "bytes missing") || has(t, "Incomplete") || has(t, "Partial") || has(t, "partial"))
         return "İndirme yarıda kesildi. Tekrar deneyin.";
     if (has(t, "cancelled")) return "İndirme durduruldu.";

@@ -157,7 +157,7 @@ def headless(driver):
         run("success", image, "v99.0.0-linux", "ok",
             [r"checked newer=1 latest=v99.0.0-linux", r"result ready ", r"installer=1"])
         run("up to date", image, "v0.0.1-linux", "ok", [r"checked newer=0", r"result checked Oyununuz güncel"])
-        run("bad checksum", image, "v99.0.0-linux", "badsum", [r"result failed .*doğrulanamadı"])
+        run("bad checksum", image, "v99.0.0-linux", "badsum", [r"result failed .*bozuk ya da değiştirilmiş"])
         run("no network", image, "v99.0.0-linux", "ok", [r"result failed Sunucuya bağlanılamadı"], server=False)
         run("interrupted download", image, "v99.0.0-linux", "cut", [r"result failed İndirme yarıda kesildi"])
         if subprocess.run(["unshare", "-rm", "true"], capture_output=True).returncode == 0:

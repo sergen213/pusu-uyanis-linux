@@ -1,7 +1,8 @@
 # In-game settings and updates
 
-Status: steps 2 and 3 done — every launcher setting is in the game's own menus and applies at once, updates
-install from inside the game, and `pusu-launcher` is gone (§6, §7, §10).
+Status: done (steps 1–4) — every launcher setting is in the game's own menus and applies at once, updates
+install from inside the game, and `pusu-launcher` is gone (§6, §7, §10). What does not apply instantly, and why,
+is listed at the end of §3.
 
 The GTK launcher (`src/launcher_main.cpp`) goes away as a settings screen. The game starts straight into its own
 main menu, every launcher setting lives in the original menus and applies at once, and updates are checked,
@@ -80,6 +81,16 @@ next level or checkpoint load, and the menu says so. Nothing is restart-only.
 | Volumes `master_volume`, `sfx_volume`, `music_volume` | live now | `Media::apply_settings` | Master gets a new "Genel" row on the SES page |
 | Restore opening dialogue `restore_opening_dialogue` | live now | Read when the opening script runs | Applies the next time that scene plays |
 | File-only keys `rt_debug`, `rt_max_height`, `rt_radius`, `sun_angle`, `sky_strength`, `auto_exposure`, `adaptation_speed` | — | Not in the launcher today | Stay file-only and are written back unchanged |
+
+What does not apply in the very next frame, by design:
+
+- **Renderer (Çizici) and ray tracing on/off** rebuild the graphics device: about 3 s of black screen for Vulkan,
+  0.4 s for OpenGL (§10). The level, the player and the game clock stay exactly as they were.
+- **Eksik açılış diyaloğunu onar** applies the next time the opening scene plays (it only changes that scene).
+- **Arayüz** (original or Enhanced UI) switches only while a menu is open, which is the only place it can be changed.
+- **File-only keys** (`rt_debug`, `rt_max_height`, `rt_radius`, `sun_angle`, `sky_strength`, `auto_exposure`,
+  `adaptation_speed`) were never in the launcher and still need a restart.
+- **Installing an update** restarts the game on purpose, after asking when a level is loaded (§6).
 
 `settings.ini` keeps the same file, keys and atomic writer (`settings.cpp`). Like the original menu rows, every
 change is saved at once; display changes are saved only after "EVET" (the countdown or "HAYIR" puts them back).
@@ -309,7 +320,7 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
 | D | Renderer switch and ray-query device rebuild, level re-prepare, rollback | 10 | done |
 | E | Enhanced UI switch, gamepad on/off, start-up fallbacks, live ragdoll switch | 7 | done |
 | F | In-game update page and restart (§6), launcher removal, installer/desktop/AppImage/packaging changes, GTK only for the installer | 11 | done |
-| G | Checks and docs; final screenshots and the update check in step 3 | 8 | step 2 part done |
+| G | Checks and docs; final screenshots and the update check in step 3 | 8 | done |
 | | **Total** | **56** | |
 
 ## 9. Owner decisions (2026-12-18)
@@ -346,7 +357,51 @@ bit-identical in every group. Found and fixed on the way: ray-traced bounce ligh
 its filter on crashed the Vulkan renderer (`needs_receiver`), from a fresh start as well as live.
 
 Known: in one of about 25 test runs the game closed by itself (exit code 0) right after a live OpenGL → Vulkan
-switch; 20 further switches did not repeat it. The live script now logs quit and close events to catch it.
+switch; it did not happen again in the 20 switches right after it nor in the 29 OpenGL → Vulkan switches of the step 4
+runs, which all reached their last scripted frame. The live script logs quit and close events to catch it.
+
+### Step 4 proof (2026-12-18, AMD Radeon RX 7900 XTX, RADV / radeonsi, private KWin)
+
+Scripts: `.work/step4.sh`, `.work/step4c.sh`, `.work/step4d.sh` in the worktree (they use the live script's
+`set`, `press`, `memory` and `shot` commands; every `set` prints "Live switch …" with the time to the first new
+frame, the average/median/slowest frame time of the 60 frames after it, and the process's GPU memory from
+`/proc/self/fdinfo`).
+
+Time to apply a change, 1920×1080, Vulkan with ray tracing, vsync off (two runs, both shown):
+
+| Change | Before: restart the game (launcher) | Now: live, first new frame after |
+| --- | --- | --- |
+| Vulkan → OpenGL | 0.69 s to the first OpenGL frame of the level | 0.38 s |
+| OpenGL → Vulkan | 6.8 s to the first Vulkan frame of the level | 3.07 / 3.11 s |
+| Resolution 1920×1080 ↔ 2560×1440 | same as the renderer's restart | 19–21 ms |
+| Ray tracing off / on (Vulkan device rebuilt) | 6.8 s | 3.03–3.11 s |
+| FSR upscaling + frame generation on / off | 6.8 s | 0.25 s on, 18–48 ms off |
+
+The restart column is process start to the first level frame only (`--chapter 2`), so the launcher's own window and
+the clicks were extra. Frame times before and after a switch are the same (median 8.8–9.1 ms before and after
+renderer, resolution and ray-tracing switches; the averages after include the switch frame itself). With FSR frame
+generation on, a frame takes 65 ms whether it was switched on live or set from the start (fresh start: 65.4 ms,
+upscaling alone 14.2 ms, FSR off 7.3 ms), and video memory is 2.6 GB either way (2614 MiB live, 2594 MiB fresh):
+this is the frame-generation path itself, not the live switch (`.work/step4/fresh-*`).
+
+Vulkan validation across live switches (`VK_LOADER_DEBUG=layer VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`,
+1280×720, ray tracing on): ray tracing off/on, resolution there and back, FSR + frame generation on/off, MSAA 4/0,
+render scale 70/100, water quality, Vulkan → OpenGL → Vulkan, then a settings page. The loader log shows
+`adding layers "VK_LAYER_KHRONOS_validation"` for every Vulkan instance (29 lines); `VUID-`/`Validation Error`
+count: **0**.
+
+Memory over 52 live renderer/resolution switches (13 rounds of Vulkan → OpenGL → bigger window → Vulkan →
+original window, measured back in the start state after each round): video memory 395 MiB after every round
+(370 MiB in 2 rounds), GTT 17 MiB throughout — **no GPU memory growth**. Game state after the 52 switches equals a
+run of the same length without switches (save files identical apart from the content hash and the real-time audio
+playback positions, as in the 48-case check). Resident (CPU) memory grows by about 4 MiB per OpenGL ↔ Vulkan round
+trip; 26 resolution switches alone and 26 Vulkan device rebuilds (ray tracing) alone leave it flat. A bare
+SDL + Mesa program that only creates and destroys OpenGL contexts also grows (about 1 MiB per round, levelling off),
+so at least part of it is the OpenGL driver; it is not fully explained.
+
+Menus at 3840×2160 (Original and Enhanced UI × OpenGL and Vulkan): `.work/step4/menus/ui{0,1}-{opengl,vulkan}/`.
+Main-menu update notes at 1280×720, 1920×1080 and 3840×2160: `.work/step4/notes/` (under the menu picture, clear
+of every menu item). Update flow screenshots: `.work/update-e2e/{update,bad-checksum,in-use,legacy}/`.
 
 Run the GPU check:
 

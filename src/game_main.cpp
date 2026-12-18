@@ -28,6 +28,7 @@
 #include <fstream>
 #include <iterator>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -884,6 +885,36 @@ void open_renderer(std::optional<RendererDispatch>& renderer, Window& window, pu
         throw;
     }
 }
+// Live-script measurements only: this process's GPU memory as the kernel's DRM fdinfo
+// reports it (Linux; one entry per DRM client), and its resident memory.
+std::string process_memory() {
+    std::map<std::string, std::array<long long, 2>> clients; // client id -> vram, gtt KiB
+    std::error_code error;
+    for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fdinfo", error)) {
+        std::ifstream info(entry.path());
+        std::string line, client;
+        std::array<long long, 2> sizes{};
+        while (std::getline(info, line)) {
+            const auto value = [&](std::string_view key) -> std::optional<long long> {
+                if (!line.starts_with(key)) return std::nullopt;
+                return std::atoll(line.c_str() + key.size());
+            };
+            if (line.starts_with("drm-client-id:")) client = line.substr(14);
+            else if (auto v = value("drm-memory-vram:")) sizes[0] = *v;
+            else if (auto v = value("drm-memory-gtt:")) sizes[1] = *v;
+        }
+        if (!client.empty()) clients[client] = sizes;
+    }
+    long long vram{}, gtt{};
+    for (const auto& [id, sizes] : clients) { vram += sizes[0]; gtt += sizes[1]; }
+    long long rss{};
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);)
+        if (line.starts_with("VmRSS:")) rss = std::atoll(line.c_str() + 6);
+    std::ostringstream out;
+    out << "vram " << vram / 1024 << " MiB, gtt " << gtt / 1024 << " MiB, rss " << rss / 1024 << " MiB, drm clients " << clients.size();
+    return out.str();
+}
 // --live-script: drives settings changes, captures and saves at fixed frames for
 // checks/live_settings.py. The simulation then advances a fixed 1/30 s per frame.
 struct LiveScript {
@@ -905,7 +936,8 @@ struct LiveScript {
             if (!(words >> step.frame >> step.command)) continue;
             words >> step.key >> step.value;
             if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit" &&
-                step.command != "menu" && step.command != "reset" && step.command != "press" && step.command != "await")
+                step.command != "menu" && step.command != "reset" && step.command != "press" && step.command != "await" &&
+                step.command != "memory")
                 throw std::runtime_error("Unknown live settings script command " + step.command);
             script.steps.push_back(std::move(step));
         }
@@ -1070,6 +1102,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     std::uint64_t script_frame{};
     std::size_t script_step{};
     std::deque<std::string> script_shots;
+    // Live-script timings: wall time from a settings change to its first presented frame,
+    // and the average frame time over the 60 frames before and after.
+    struct SwitchTiming { std::string label; Uint64 start{}; double before_ms{}; bool presented{}; double first_ms{}; int after{}; double after_ms{}; std::vector<double> frames; };
+    std::optional<SwitchTiming> timing;
+    std::deque<double> recent_ms;
+    Uint64 frame_counter = SDL_GetPerformanceCounter();
     previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
@@ -1160,6 +1198,20 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if (closing || game.wants_quit()) break;
         const auto now = SDL_GetPerformanceCounter();
         const double elapsed = script ? 1.0 / 30 : double(now - previous) / double(frequency);
+        if (script) {
+            const double frame_ms = double(now - frame_counter) * 1000.0 / double(frequency);
+            frame_counter = now;
+            if (timing && timing->presented && ++timing->after <= 60) { timing->after_ms += frame_ms; timing->frames.push_back(frame_ms); }
+            if (timing && timing->after == 60) {
+                auto sorted = timing->frames;
+                std::sort(sorted.begin(), sorted.end());
+                std::cerr << "Live switch " << timing->label << ": first frame after " << timing->first_ms << " ms; frame time before "
+                          << timing->before_ms << " ms, after " << timing->after_ms / 60 << " ms (median " << sorted[30] << ", slowest "
+                          << sorted.back() << "); " << process_memory() << '\n';
+                timing.reset();
+            }
+            if (!timing) { recent_ms.push_back(frame_ms); if (recent_ms.size() > 60) recent_ms.pop_front(); }
+        }
         live->update(float(elapsed));
         previous = now;
         const bool active = focused && !minimized;
@@ -1180,11 +1232,18 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 else if (step.command == "shot") script_shots.push_back(step.key);
                 else if (step.command == "save") game.save(script->directory / (step.key + ".sav"));
                 else if (step.command == "menu") interface.show_menu(step.key);
+                else if (step.command == "memory") std::cerr << "Live memory " << step.key << ": " << process_memory() << '\n';
                 else if (step.command == "press") { if (!live->action({step.key, {}, -1})) game.action({step.key, {}, -1}); }
                 else if (step.command == "await") {}
                 else if (step.command == "reset") { if (auto* vulkan = renderer.vulkan()) vulkan->restart_history(); }
                 else {
                     std::string error;
+                    if (!timing) {
+                        double sum{};
+                        for (double ms : recent_ms) sum += ms;
+                        timing = SwitchTiming{{}, SDL_GetPerformanceCounter(), recent_ms.empty() ? 0 : sum / double(recent_ms.size())};
+                    }
+                    timing->label += (timing->label.empty() ? "" : " ") + step.key + "=" + step.value;
                     if (!live->set(step.key, step.value, &error)) throw std::runtime_error("Live script refused " + step.key + "=" + step.value + ": " + error);
                 }
             }
@@ -1302,6 +1361,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
         if (renderer.present()) {
+            if (timing && !timing->presented) {
+                timing->first_ms = double(SDL_GetPerformanceCounter() - timing->start) * 1000.0 / double(frequency);
+                timing->presented = true;
+            }
             if(test && renderer.vulkan())test->counts=renderer.vulkan()->frame_counts();
             interface.console_presented(scene.tick_milliseconds);
             renderer.after_present(scene, interface.draw_data());

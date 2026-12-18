@@ -95,6 +95,7 @@ public:
     void set_selected_item(std::string_view page,std::string_view name,int index);
     void set_control_enabled(std::string_view name,bool enabled);
     void set_control_width(std::string_view name,float width);
+    void set_control_rect_height(std::string_view name,float height);
     void set_fullscreen_quad(std::string_view shader,bool visible);
     void set_loading(std::string_view shader,float progress,bool visible);
     std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress,
@@ -120,6 +121,7 @@ private:
         std::array<float,4> normal{1,1,1,1},over{1,1,1,1},disabled{1,1,1,1};
         std::vector<Item> items; int selected{};
         bool list{},focus{},frame{},scroll{true},enabled{true},enabled_explicit{};
+        bool solid{}; // Added pages: a plain rectangle in the control's colour (no texture).
     };
     struct Page { std::string name,back; std::vector<Control> controls; };
     struct Edge {float amount{};bool spring{};int anchor{};};

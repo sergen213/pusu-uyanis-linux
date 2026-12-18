@@ -619,7 +619,14 @@ void LiveSettings::build_pages() {
     {
         PageText p;
         p.raw("page_extend ana_sayfa");
-        p.label("label_gs_not", 75, 632, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
+        // Under the menu picture (ÇIKIŞ ends at y 625, "Sürüm 1.0" at 650), on the dark margin;
+        // the dark strip keeps it readable where the picture reaches further down. The 1024x768
+        // layout scales as a whole, so this holds at every resolution.
+        p.add("button", "frame_gs_not"); p.set("xy", "65 664"); p.set("width", "0"); p.set("height", "44");
+        p.raw("    control_set_solid"); p.set("z", "-1");
+        p.colors("0.0 0.0 0.0 0.6", "0.0 0.0 0.0 0.6", "0.0 0.0 0.0 0.6");
+        p.label("label_gs_not", 75, 668, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
+        p.set("height", "18");
         ui_.add_page_text(cp1254(p.text));
     }
     {
@@ -633,19 +640,28 @@ void LiveSettings::build_pages() {
         p.section("label_gs_guncelleme", 203, "Güncelleme");
         p.label("label_gs_kurulu", 370, 233, "menu_secenekler", "Kurulu sürüm: " PUSU_VERSION, "1.0 1.0 1.0 1.0");
         p.label("label_gs_son", 370, 258, "menu_secenekler", "Son sürüm: denetlenmedi", "1.0 1.0 1.0 1.0");
+        // Dark track, filled in the original's blood red.
         p.add("button", "frame_gs_cubuk"); p.set("xy", "370 298"); p.set("width", "540"); p.set("height", "18");
-        p.set("shader", PageText::quote("menu_panel_small")); p.set("z", "-1");
+        p.raw("    control_set_solid"); p.set("z", "-1");
+        p.colors("0.0 0.0 0.0 0.45", "0.0 0.0 0.0 0.45", "0.0 0.0 0.0 0.45");
         p.add("button", "frame_gs_dolu"); p.set("xy", "372 300"); p.set("width", "0"); p.set("height", "14");
-        p.set("shader", PageText::quote("menu_panel")); p.set("z", "-1");
-        p.colors("0.6 0.05 0.05 1.0", "0.6 0.05 0.05 1.0", "0.6 0.05 0.05 1.0"); // The game's blood red.
+        p.raw("    control_set_solid"); p.set("z", "-1");
+        p.colors("0.62 0.04 0.04 1.0", "0.62 0.04 0.04 1.0", "0.62 0.04 0.04 1.0");
         p.label("label_gs_surum_durum", 370, 328, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
-        p.label("label_gs_surum_not", 370, 353, "menu_secenekler",
+        p.label("label_gs_surum_durum2", 370, 353, "menu_secenekler", " ", "1.0 1.0 1.0 1.0");
+        p.label("label_gs_surum_not", 370, 378, "menu_secenekler",
                 "Kayıtlarınız, ayarlarınız ve oyun dosyalarınız korunur.", "1.0 1.0 1.0 1.0");
-        p.big("gs_surum_denetle", 380, 540, "DENETLE", {}, false);
+        // Enabled: black like the selected left-column item, red under the pointer. Disabled:
+        // the grey of the unselected left-column items, so they stay readable.
+        const auto action = [&](std::string_view name, float x, std::string_view text) {
+            p.big(name, x, 540, text, {}, false);
+            p.colors("0.0 0.0 0.0 1.0", "0.62 0.04 0.04 1.0", "0.42 0.42 0.42 1.0");
+        };
+        action("gs_surum_denetle", 380, "DENETLE");
         p.set("help_text", PageText::quote("GitHub'daki son kararlı sürümü denetler."));
-        p.big("gs_surum_indir", 530, 540, "İNDİR", {}, false);
+        action("gs_surum_indir", 530, "İNDİR");
         p.set("help_text", PageText::quote("Yeni sürümü indirir ve doğrular; bu sırada oynamaya devam edebilirsiniz."));
-        p.big("gs_surum_kur", 660, 540, "KUR VE AÇ", {}, false);
+        action("gs_surum_kur", 660, "KUR VE AÇ");
         p.set("help_text", PageText::quote("Yeni sürümü kurar ve oyunu yeni sürümle ana menüde yeniden açar."));
         ui_.add_page_text(cp1254(p.text));
     }
@@ -706,7 +722,12 @@ void LiveSettings::status(std::string_view utf8) {
     ui_.set_text("label_gs_durum", cp1254(status_.empty() ? " " : status_));
 }
 
-void LiveSettings::notice(std::string_view utf8) { ui_.set_text("label_gs_not", cp1254(utf8)); }
+void LiveSettings::notice(std::string_view utf8) {
+    ui_.set_text("label_gs_not", cp1254(utf8));
+    const bool two = utf8.find('\n') != std::string_view::npos;
+    ui_.set_control_width("frame_gs_not", utf8.empty() ? 0.0f : 850.0f);
+    ui_.set_control_rect_height("frame_gs_not", two ? 44.0f : 26.0f);
+}
 
 void LiveSettings::persist() {
     auto out = live_;
@@ -792,7 +813,17 @@ void LiveSettings::refresh_update() {
         latest = "Son sürüm: " + std::string(tag) + " (GitHub)";
     }
     ui_.set_text("label_gs_son", cp1254(latest));
-    ui_.set_text("label_gs_surum_durum", cp1254(view.message.empty() ? " " : view.message));
+    // The panel holds about 70 characters per line: a longer message continues on the next
+    // line, broken after its last sentence or clause that fits.
+    std::string first = view.message.empty() ? " " : view.message, second = " ";
+    if (first.size() > 76) {
+        for (std::string_view mark : {". ", "; ", ": ", ", "}) {
+            const auto at = first.rfind(mark, 76);
+            if (at != std::string::npos && at > 20) { second = first.substr(at + 2); first.resize(at + 1); break; }
+        }
+    }
+    ui_.set_text("label_gs_surum_durum", cp1254(first));
+    ui_.set_text("label_gs_surum_durum2", cp1254(second));
     ui_.set_control_width("frame_gs_dolu", float(std::lround(536 * std::clamp(view.fraction, 0.0, 1.0))));
     const bool busy = view.stage == Stage::checking || view.stage == Stage::downloading;
     ui_.set_control_enabled("gs_surum_denetle", updates_->installed() && !busy);
