@@ -338,6 +338,16 @@ if(BUILD_TESTING)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(check_ragdoll_steep PRIVATE -fno-access-control)
     endif()
+    # Imported-data real death: prompt after the dying clip, Enter reloads the checkpoint.
+    add_executable(check_death_retry checks/death_retry.cpp)
+    target_link_libraries(check_death_retry PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_death_retry PRIVATE -fno-access-control)
+    endif()
+    add_test(NAME death_retry COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_death_retry>")
+    set_tests_properties(death_retry PROPERTIES SKIP_RETURN_CODE 77)
     # Real-play death probe: the AI kills the player, Enter retries (see checks/death_play.cpp).
     add_executable(check_death_play checks/death_play.cpp)
     target_link_libraries(check_death_play PRIVATE pusu_runtime)

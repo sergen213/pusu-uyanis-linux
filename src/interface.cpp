@@ -510,6 +510,16 @@ void Interface::rebuild(const HudState& hud) {
         return;
     }
     rebuild_console(hud.game_tick);
+    if(!menu_visible_&&hud.death_prompt){
+        // 004555c8 draws these Windows-1254 strings (0047965c, 00479638) once the dying clip has
+        // ended, with the HUD hidden: white menu_secenekler, centred, 10 units above and below the middle.
+        constexpr std::string_view lines[]={"Son kay\xfdt noktan\xfdzdan devam etmek i\xe7in ENTER",
+                                            "Men\xfcye d\xf6nmek i\xe7in ESC tu\xfeuna bas\xfdn"};
+        for(int i=0;i<2;++i) {
+            const auto half=static_cast<int>(text_width("menu_secenekler",lines[i],{1,1}))/2;
+            text("menu_secenekler",lines[i],{static_cast<float>(512-half),static_cast<float>(i?394:374)},{1,1,1,1},Vec2{1,1},true);
+        }
+    }
     if(!menu_visible_&&hud_visible_){
         // Project each anchored group at one uniform scale. Keep normalized
         // coordinates so internal render resolution changes don't move the HUD.
