@@ -53,6 +53,7 @@
 !/checks/
 !/checks/*.cpp
 !/checks/camera_smooth.py
+!/checks/camera_strip.py
 !/checks/cutscene_camera.py
 !/checks/game_cli.py
 !/checks/importer_cleanup.py
