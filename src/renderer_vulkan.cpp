@@ -615,6 +615,7 @@ void VulkanRenderer::State::submit_frame() {
 bool VulkanRenderer::State::present() {
     const auto primary=frame_index;
     const auto start=gpu_csv?GpuCsv::Clock::now():GpuCsv::Clock::time_point{};
+    generated_presented={};
     auto finish=[&](bool ok) {
         if(gpu_csv)gpu_csv->presented(*this,primary,ok,start);
         return ok;
@@ -633,6 +634,7 @@ bool VulkanRenderer::State::present() {
         checked(vkWaitForFences(device,1,&frames[frame_index].fence,VK_TRUE,UINT64_MAX),"wait interpolated frame");
     const auto midpoint=std::chrono::steady_clock::now();
     if(!present_one()){fsr_valid=false;return finish(false);}
+    generated_presented=std::chrono::steady_clock::now();
     ++frame_counts.generated;
     if(!begin_frame(true)){fsr_valid=false;frames[primary].timed=false;return finish(false);}
     auto& frame=frames[frame_index];
@@ -978,6 +980,10 @@ void VulkanRenderer::readback_ao(std::span<float> guide) {
                      std::size_t(state_->scene_target.extent.width)*4*sizeof(float),true);
 }
 VulkanRenderer::FrameCounts VulkanRenderer::frame_counts() const noexcept{return state_->frame_counts;}
+std::int64_t VulkanRenderer::generated_present_ns() const noexcept {
+    const auto at=state_->generated_presented;
+    return at==decltype(at){}?0:std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+}
 void VulkanRenderer::readback_generated(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch,false,true);}
 bool VulkanRenderer::present(){return state_->present();}
 bool VulkanRenderer::frame_ready() const noexcept{return state_->acquired&&state_->frame_rendered;}

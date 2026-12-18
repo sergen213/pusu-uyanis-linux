@@ -674,6 +674,7 @@ void GameInput::apply_stick(double seconds) {
 void Game::update(float seconds,const GameInput& supplied) {
     if(!std::isfinite(seconds)||seconds<0) throw std::invalid_argument("Invalid native frame elapsed time");
     ++frame_stamp_;
+    update_probe_={};
     if(!pending_level_.empty()) {
         const auto name=std::exchange(pending_level_,{});
         const bool checkpoint=std::exchange(pending_checkpoint_,false);
@@ -711,6 +712,8 @@ void Game::update(float seconds,const GameInput& supplied) {
                 input.apply_stick(native_interval_ms/1000.0);
                 update_player(.033f,input);
             }
+            ++update_probe_.movement_ticks;
+            update_probe_.mouse.x+=input.mouse_x;update_probe_.mouse.y+=input.mouse_y;
             pending_mouse_={};input.mouse_x=input.mouse_y=0;
             next_tick_+=native_interval_ms;
             // The recurring explosion callback, camera shake and particles

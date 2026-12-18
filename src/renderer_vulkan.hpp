@@ -53,6 +53,8 @@ public:
         std::uint64_t fsr_starts{}, fsr_discontinuities{}, fsr_timeouts{}, fsr_color_resets{};
     };
     FrameCounts frame_counts() const noexcept;
+    // When the last present() queued an interpolated midpoint: steady_clock nanoseconds after its queue call, else 0.
+    std::int64_t generated_present_ns() const noexcept;
     // Read the interpolated presentation with current HUD before present.
     void readback_generated(std::span<std::uint8_t> rgba,std::size_t row_pitch);
     void scene_size(int& width, int& height) const noexcept;

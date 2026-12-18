@@ -253,7 +253,7 @@ struct VulkanRenderer::State {
     bool fsr_reset{},fsr_valid{},generated_pending{},fsr_color_changed{};
     std::uint64_t fsr_index{},fsr_generation{};
     float fsr_frame_ms{},fsr_fov{},fsr_period_ms{};
-    std::chrono::steady_clock::time_point fsr_clock{};
+    std::chrono::steady_clock::time_point fsr_clock{},generated_presented{};
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
     void record_fsr(VkCommandBuffer);
