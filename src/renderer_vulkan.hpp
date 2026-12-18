@@ -58,6 +58,8 @@ public:
     // With frame generation the native image is presented later by a pacing thread. After present():
     // steady_clock nanoseconds when the previous frame's native image was queued, else 0.
     std::int64_t paced_native_present_ns() const noexcept;
+    // ...and when the GPU had finished that pair, i.e. when its midpoint could first be shown.
+    std::int64_t paced_midpoint_ready_ns() const noexcept;
     // Read the interpolated presentation with current HUD before present.
     void readback_generated(std::span<std::uint8_t> rgba,std::size_t row_pitch);
     void scene_size(int& width, int& height) const noexcept;

@@ -266,7 +266,7 @@ struct VulkanRenderer::State {
     // queue submission and presentation, as the graphics and present queues may be one queue.
     struct PacedPresent {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
-        bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point queued{};
+        bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
     };
     std::mutex queue_mutex,pacer_mutex;
     std::condition_variable pacer_signal;
@@ -274,8 +274,8 @@ struct VulkanRenderer::State {
     PacedPresent paced;
     bool pacer_stop{};
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
-    std::chrono::steady_clock::time_point pacer_previous{},paced_native{};
-    void pace_native(VkFence done);void flush_paced();void pacer_loop();
+    std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
+    void flush_paced();void pacer_loop();
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
     void record_fsr(VkCommandBuffer);

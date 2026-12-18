@@ -29,7 +29,8 @@ double yaw(const pusu::RenderCamera& camera) {
     return std::atan2(-double(camera.frame0[9]), -double(camera.frame0[8])) * 180 / M_PI;
 }
 
-struct Run { std::vector<double> drawn; std::vector<pusu::Matrix> logical; std::uint32_t random{}; std::vector<float> state; };
+struct Run { std::vector<double> drawn; std::vector<pusu::Matrix> logical; std::uint32_t random{}; std::vector<float> state;
+             double slowest_update_ms{}; };
 
 Run turn(pusu::Game& game, const std::filesystem::path& snapshot, int hz) {
     Run run;
@@ -40,7 +41,10 @@ Run turn(pusu::Game& game, const std::filesystem::path& snapshot, int hz) {
         pusu::GameInput input;
         input.mouse_x = counts;
         game.media_.update(1.f / hz);
+        const auto start = std::chrono::steady_clock::now();
         game.update(1.f / hz, input);
+        run.slowest_update_ms = std::max(run.slowest_update_ms,
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         if (!game.controlled_player()) throw std::runtime_error("player lost control during the turn");
         run.drawn.push_back(yaw(game.frame().camera));
         run.logical.push_back(game.view().view);
@@ -77,7 +81,8 @@ template<class G> bool same_game(G& game, const std::filesystem::path& snapshot,
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::cerr << "usage: check_camera_smooth ORIGINAL_ASSET_ROOT\n"; return 2; }
+    if (argc < 2) { std::cerr << "usage: check_camera_smooth ORIGINAL_ASSET_ROOT [CHAPTER]\n"; return 2; }
+    const std::string chapter = argc > 2 ? argv[2] : "2";
     const auto temporary = std::filesystem::temp_directory_path() /
         ("pusu-camera-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(temporary);
@@ -94,14 +99,14 @@ int main(int argc, char** argv) {
     ui.set_media(media);
     pusu::Game game(assets, materials, settings, ui, media);
     game.boot();
-    game.start_chapter("2");
+    game.start_chapter(chapter);
     int controlled = 0;
-    for (int i = 0; i < 30 * 120 && controlled < 60; ++i) {
+    for (int i = 0; i < 30 * 300 && controlled < 60; ++i) {
         game.media_.update(1.f / 30);
         game.update(1.f / 30, {});
         controlled = game.controlled_player() ? controlled + 1 : 0;
     }
-    if (controlled < 60) { std::cerr << "chapter 2 never gave control\n"; return 1; }
+    if (controlled < 60) { std::cerr << "chapter " << chapter << " never gave control\n"; return 1; }
     const auto snapshot = temporary / "start.psv";
     game.save(snapshot);
     bool ok = true;
@@ -121,7 +126,8 @@ int main(int argc, char** argv) {
         sd = std::sqrt(sd / double(steps.size()));
         const double cv = sd / std::abs(mean), ratio = peak / std::abs(mean);
         std::cout << hz << " Hz drawn yaw: " << mean * hz << " deg/s, step cv " << cv << ", largest step / mean "
-                  << ratio << " (bounds " << cv_bound << ", " << peak_bound << ")\n";
+                  << ratio << " (bounds " << cv_bound << ", " << peak_bound << "), slowest update "
+                  << run.slowest_update_ms << " ms\n";
         ok &= std::abs(mean) > 0 && cv < cv_bound && ratio < peak_bound;
         ok &= same_game(game, snapshot, run, hz);
     }

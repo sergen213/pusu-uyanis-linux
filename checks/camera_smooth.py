@@ -88,8 +88,15 @@ def analyse(rs, times, key):
     rates = [s / i * 1000 for s, i in zip(steps, intervals) if i > 0]
     mean_step = sum(steps) / len(steps)
     slope, rms, worst = line_residual(ts, vs)
+    # Without frame-time hitches: drop images after an interval over three times the median, and the next one
+    # (input that arrived during the stall shows on it).
+    median = sorted(intervals)[len(intervals) // 2]
+    hitch = [i > 3 * median for i in intervals]
+    steady = [s / i * 1000 for k, (s, i) in enumerate(zip(steps, intervals))
+              if i > 0 and not hitch[k] and not (k and hitch[k - 1])]
     return {"interval_ms": stats(intervals), "rate_per_s": stats(rates),
             "rate_cv": stats(rates).get("cv"),
+            "hitches": sum(hitch), "rate_cv_steady": stats(steady).get("cv"),
             "still": round(sum(1 for s in steps if s < 1e-6) / len(steps), 4),
             "step_max_over_mean": round(max(steps) / mean_step, 3) if mean_step else None,
             "line_rate_per_s": round(slope * 1000, 3),

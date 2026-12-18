@@ -425,7 +425,9 @@ struct CameraProbe {
     }
     struct Line { double elapsed{}, mouse_in{}, mouse_used{}; std::uint32_t tick{}; unsigned ticks{}; int phase{};
                   std::array<double, 2> cpu{}; Row r; };
-    std::optional<Line> held; // a native image the pacing thread presents after present() returns
+    // A frame-generation pair: the pacing thread presents its native image after present() returns.
+    std::optional<Line> held, held_midpoint;
+    std::int64_t held_midpoint_queued{};
     void row(Clock::time_point at, const char* kind, const Line& l) {
         const double interval = last == Clock::time_point{} ? 0 : ms(at, last);
         last = at;
@@ -436,13 +438,16 @@ struct CameraProbe {
     }
     static Clock::time_point at_ns(std::int64_t ns) { return Clock::time_point(std::chrono::nanoseconds(ns)); }
     // After a successful present. generated_ns: queue time of this frame's interpolated midpoint, or 0
-    // (its native image is then presented later); paced_ns: queue time of the previous held native image.
+    // (its native image is then presented later). For the previous pair, ready_ns is when the GPU had
+    // finished it (the midpoint shows from then) and paced_ns when its native image was queued.
     void presented(const pusu::Game& game, const pusu::RenderScene& scene, double elapsed, double mouse_in,
-                   std::int64_t generated_ns, std::int64_t paced_ns) {
+                   std::int64_t generated_ns, std::int64_t ready_ns, std::int64_t paced_ns) {
         if (!log) return;
         const auto now = Clock::now();
+        if (held_midpoint && paced_ns) row(at_ns(std::max(ready_ns, held_midpoint_queued)), "generated", *held_midpoint);
         if (held && paced_ns) row(at_ns(paced_ns), "native", *held);
         held.reset();
+        held_midpoint.reset();
         Row r;
         const auto& f = scene.camera.frame0;
         // The view looks along -column two of the logical camera basis.
@@ -463,9 +468,9 @@ struct CameraProbe {
             mid.pitch = (previous.pitch + r.pitch) / 2;
             mid.camera = (previous.camera + r.camera) * .5f;
             mid.player = (previous.player + r.player) * .5f;
-            auto generated = line;
-            generated.r = mid;
-            row(at_ns(generated_ns), "generated", generated);
+            held_midpoint = line;
+            held_midpoint->r = mid;
+            held_midpoint_queued = generated_ns;
         }
         if (generated_ns) held = line;
         else row(now, "native", line);
@@ -1205,6 +1210,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if (presented)
             camera_probe.presented(game, scene, elapsed, probe_mouse,
                                    renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0,
+                                   renderer.vulkan() ? renderer.vulkan()->paced_midpoint_ready_ns() : 0,
                                    renderer.vulkan() ? renderer.vulkan()->paced_native_present_ns() : 0);
         camera_probe.pace();
         if (presented) {

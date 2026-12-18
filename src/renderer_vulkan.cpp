@@ -623,7 +623,7 @@ void VulkanRenderer::State::submit_frame() {
     frame.submitted=true;frame.serial=++submission_serial;swap_images[image_index].in_flight=frame.fence;frame_rendered=true;
 }
 bool VulkanRenderer::State::present() {
-    paced_native={};
+    paced_native=paced_ready={};
     flush_paced(); // The previous native image goes first.
     const auto primary=frame_index;
     const auto start=gpu_csv?GpuCsv::Clock::now():GpuCsv::Clock::time_point{};
@@ -665,7 +665,10 @@ void VulkanRenderer::State::flush_paced() {
     std::unique_lock lock(pacer_mutex);
     pacer_signal.wait(lock,[&]{return !paced.pending;});
     const auto result=std::exchange(paced.result,VK_SUCCESS);
-    if(paced.queued!=std::chrono::steady_clock::time_point{})paced_native=std::exchange(paced.queued,{});
+    if(paced.queued!=std::chrono::steady_clock::time_point{}) {
+        paced_native=std::exchange(paced.queued,{});
+        paced_ready=std::exchange(paced.ready,{});
+    }
     lock.unlock();
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate_pending=true;ao_history.valid=false;fsr_valid=false;return;}
     if(result==VK_SUBOPTIMAL_KHR)recreate_pending=true;
@@ -680,9 +683,9 @@ void VulkanRenderer::State::pacer_loop() {
         const auto job=paced;
         lock.unlock();
         auto result=vkWaitForFences(device,1,&job.done,VK_TRUE,UINT64_MAX);
+        // The midpoint is ready to show; space the native image by half the interval between pairs.
+        const auto ready=Clock::now();
         if(result==VK_SUCCESS) {
-            // The midpoint is ready to show; space the native image by half the interval between pairs.
-            const auto ready=Clock::now();
             const double since=std::chrono::duration<double,std::milli>(ready-pacer_previous).count();
             if(pacer_previous==Clock::time_point{}||since>250)pacer_period_ms=0; // a stall or a fresh start
             else pacer_period_ms=pacer_period_ms>0?pacer_period_ms*.9+std::min(since,pacer_period_ms*1.5)*.1:since;
@@ -695,7 +698,7 @@ void VulkanRenderer::State::pacer_loop() {
         }
         const auto queued=Clock::now();
         lock.lock();
-        paced.pending=false;paced.result=result;paced.queued=queued;
+        paced.pending=false;paced.result=result;paced.ready=ready;paced.queued=queued;
         pacer_signal.notify_all();
     }
 }
@@ -1051,6 +1054,10 @@ std::int64_t VulkanRenderer::generated_present_ns() const noexcept {
 }
 std::int64_t VulkanRenderer::paced_native_present_ns() const noexcept {
     const auto at=state_->paced_native;
+    return at==decltype(at){}?0:std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+}
+std::int64_t VulkanRenderer::paced_midpoint_ready_ns() const noexcept {
+    const auto at=state_->paced_ready;
     return at==decltype(at){}?0:std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
 }
 void VulkanRenderer::readback_generated(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch,false,true);}
