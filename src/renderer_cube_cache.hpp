@@ -55,8 +55,14 @@ public:
     void commit(int divisor);
 private:
     friend class PrivateCubeCache;
+#ifdef _WIN32 // platform: folder paths instead of directory descriptors (renderer_cube_cache_win32.cpp)
+    CubeCacheOutput(std::filesystem::path parent,cube_cache_detail::Fd lock,
+                    const std::string& leaf_name,std::string_view basename);
+    std::filesystem::path parent_path_,final_path_,stage_path_;
+#else
     CubeCacheOutput(cube_cache_detail::Fd parent,cube_cache_detail::Fd lock,
                     const std::string& leaf_name,std::string_view basename);
+#endif
     cube_cache_detail::Fd parent_,lock_,final_,stage_;
     std::array<cube_cache_detail::Fd,3> files_;
     std::string pending_;
@@ -82,7 +88,12 @@ private:
     std::optional<CubeCache> read(int reflection_divisor);
     std::filesystem::path root_,level_,dir_;
     std::string leaf_name_,basename_;
+#ifdef _WIN32 // platform: folder paths instead of directory descriptors (renderer_cube_cache_win32.cpp)
+    std::filesystem::path open_parent(bool create) const;
+    cube_cache_detail::Fd open_lock(const std::filesystem::path& parent,bool create,bool* created=nullptr) const;
+#else
     cube_cache_detail::Fd open_parent(bool create) const;
     cube_cache_detail::Fd open_lock(int parent,bool create,bool* created=nullptr) const;
+#endif
 };
 } // namespace pusu

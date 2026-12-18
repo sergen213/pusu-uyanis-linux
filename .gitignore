@@ -38,6 +38,7 @@
 !/third_party/fidelityfx/**/*.hlsl
 !/third_party/fidelityfx/**/*.cpp
 !/third_party/fidelityfx/linux.hpp
+!/third_party/fidelityfx/mingw.hpp
 !/third_party/fidelityfx/LICENSE.txt
 !/third_party/fidelityfx/SOURCE.txt
 
@@ -88,6 +89,7 @@
 !/cmake/write_activity_marker.cmake
 !/cmake/Jolt.cmake
 !/cmake/mingw-w64.cmake
+!/cmake/windows.cmake
 
 !/packaging/
 !/packaging/build_appimage.py
@@ -126,6 +128,8 @@
 !/packaging/windows/sysroot.sh
 !/packaging/windows/deps.lock
 !/packaging/windows/dll_closure.py
+!/packaging/windows/app.rc.in
+!/packaging/windows/pusu.manifest
 
 # Never admit private work, caches or compiled Python, even inside source trees.
 **/.work/

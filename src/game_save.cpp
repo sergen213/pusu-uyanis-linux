@@ -19,6 +19,9 @@
 #include <utility>
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef _WIN32 // platform: Win32 file calls
+#include "platform.hpp"
+#endif
 #include <openssl/sha.h>
 #ifdef PUSU_GAME_SAVE_CHECK
 #include <SDL_mixer.h>
@@ -177,6 +180,9 @@ void atomic_output(const std::filesystem::path& destination,std::string_view byt
     if(destination.filename().empty())throw std::runtime_error("Save destination has no filename");
     const auto directory=destination.has_parent_path()?destination.parent_path():std::filesystem::path(".");
     std::filesystem::create_directories(directory);
+#ifdef _WIN32 // platform: Windows rename() cannot replace; temporary + flush + MoveFileExW
+    platform::replace_file(destination,bytes,trailing);
+#else
     auto temporary=(directory/(destination.filename().string()+".tmp.XXXXXX")).string();
     const int fd=::mkstemp(temporary.data());
     if(fd<0)throw std::system_error(errno,std::generic_category(),"Create save temporary");
@@ -196,6 +202,7 @@ void atomic_output(const std::filesystem::path& destination,std::string_view byt
         if(result!=0)throw std::system_error(errno,std::generic_category(),"Close save temporary");
         if(::rename(temporary.c_str(),destination.c_str())!=0)throw std::system_error(errno,std::generic_category(),"Publish save");
     } catch(...) { if(!closed)::close(fd);::unlink(temporary.c_str());throw; }
+#endif
 }
 void write_media(SaveWriter& w,const MediaSnapshot& media) {
     w.integer(media.environment);
