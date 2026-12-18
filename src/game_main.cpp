@@ -1336,6 +1336,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
                     pause = true;
                 if (interface.retry_released(event)) input.retry = true;
+                // Diagnostic (PUSU_LOADING_EXACT=<save.psv>): F9 restores that save exactly, e.g. the
+                // private transition save whose queued level change then runs on the next update.
+                if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_F9)
+                    if (const char* exact = std::getenv("PUSU_LOADING_EXACT"); exact && *exact) game.load(exact);
             }
         }
         if (closing || game.wants_quit()) break;
