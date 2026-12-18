@@ -900,7 +900,7 @@ struct LiveScript {
             if (!(words >> step.frame >> step.command)) continue;
             words >> step.key >> step.value;
             if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit" &&
-                step.command != "menu")
+                step.command != "menu" && step.command != "reset")
                 throw std::runtime_error("Unknown live settings script command " + step.command);
             script.steps.push_back(std::move(step));
         }
@@ -1168,6 +1168,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 else if (step.command == "shot") script_shots.push_back(step.key);
                 else if (step.command == "save") game.save(script->directory / (step.key + ".sav"));
                 else if (step.command == "menu") interface.show_menu(step.key);
+                else if (step.command == "reset") { if (auto* vulkan = renderer.vulkan()) vulkan->restart_history(); }
                 else {
                     std::string error;
                     if (!live->set(step.key, step.value, &error)) throw std::runtime_error("Live script refused " + step.key + "=" + step.value + ": " + error);

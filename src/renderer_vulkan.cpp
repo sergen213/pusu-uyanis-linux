@@ -996,6 +996,7 @@ void VulkanRenderer::scene_size(int& width,int& height) const noexcept {
     height=int(state_->scene_target.extent.height);
 }
 void VulkanRenderer::set_gpu_timing(bool enabled) noexcept{state_->timing=enabled&&state_->timestamp_mask;}
+void VulkanRenderer::restart_history() noexcept{state_->ao_history.valid=state_->fsr_valid=false;state_->fsr_index=0;}
 std::vector<double> VulkanRenderer::take_gpu_times(){return std::move(state_->gpu_times);}
 void VulkanRenderer::after_present(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
     auto& state=*state_;if(!state.presented)return;

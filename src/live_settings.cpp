@@ -375,7 +375,7 @@ void LiveSettings::build_rows() {
     rows_.push_back(numbers("gs_ekran", "aci", "Görüş açısı", 378, "4:3 ekrandaki yatay görüş açısı (derece). Geniş ekranda dikey açı korunur.",
         range(45, 130, 5), [](const S& s) { return double(s.reference_fov); }, [](S& s, double v) { s.reference_fov = float(v); },
         [](double v) { return format(v, "%g"); }, none));
-    rows_.push_back(numbers("gs_ekran", "olcek", "Çizim ölçeği", 433, "3B sahne bu oranda çizilir; menü ve HUD tam çözünürlükte kalır.",
+    rows_.push_back(numbers("gs_ekran", "olcek", "Çizim ölçeği", 438, "3B sahne bu oranda çizilir; menü ve HUD tam çözünürlükte kalır.",
         range(50, 100, 5), [](const S& s) { return double(s.render_scale); }, [](S& s, double v) { s.render_scale = int(std::lround(v)); },
         [](double v) { return "%" + format(v, "%g"); },
         [vk](const S& s) -> std::string {
@@ -383,7 +383,7 @@ void LiveSettings::build_rows() {
             if (s.fsr_upscale && s.fsr_quality != "custom") return "FSR kalitesi Özel değilken ölçeği FSR belirler.";
             return {};
         }));
-    rows_.push_back(onoff("gs_ekran", "zamansal", "Zamansal ölçekleme", 458, "Çizim ölçeği %100'ün altındayken önceki kareleri kullanarak keskinleştirir.", &S::temporal_upscale,
+    rows_.push_back(onoff("gs_ekran", "zamansal", "Zamansal ölçekleme", 463, "Çizim ölçeği %100'ün altındayken önceki kareleri kullanarak keskinleştirir.", &S::temporal_upscale,
         [this, vk](const S& s) -> std::string {
             if (!vk(s)) return std::string(vulkan_only);
             if (s.fsr_upscale) return "FSR açıkken kullanılmaz.";
@@ -392,7 +392,7 @@ void LiveSettings::build_rows() {
             return {};
         }));
     {
-        auto r = onoff("gs_ekran", "fsr", "FSR ölçekleme", 483, "AMD FSR ile daha düşük çözünürlükten keskin büyütme.", &S::fsr_upscale,
+        auto r = onoff("gs_ekran", "fsr", "FSR ölçekleme", 488, "AMD FSR ile daha düşük çözünürlükten keskin büyütme.", &S::fsr_upscale,
             [this, vk](const S& s) -> std::string {
                 if (s.fsr_upscale) return {};
                 if (!vk(s)) return std::string(vulkan_only);
@@ -405,14 +405,14 @@ void LiveSettings::build_rows() {
         rows_.push_back(std::move(r));
     }
     {
-        Row r{"gs_ekran", "fsr_kalite", "FSR kalitesi", "Özel, yukarıdaki çizim ölçeğini kullanır.", 508};
+        Row r{"gs_ekran", "fsr_kalite", "FSR kalitesi", "Özel, yukarıdaki çizim ölçeğini kullanır.", 513};
         r.labels = [](const S&) { return std::vector<std::string>{"Yerel (AA)", "Kalite", "Dengeli", "Performans", "Ultra perf.", "Özel"}; };
         r.index = [](const S& s) { return int(std::find(fsr_modes.begin(), fsr_modes.end(), std::string_view(s.fsr_quality)) - fsr_modes.begin()); };
         r.apply = [](S& s, int i) { s.fsr_quality = fsr_modes.at(std::size_t(i)); };
         r.off = [](const S& s) { return s.fsr_upscale ? std::string() : std::string("FSR ölçekleme kapalı."); };
         rows_.push_back(std::move(r));
     }
-    rows_.push_back(onoff("gs_ekran", "fsr_kare", "FSR kare üretimi", 533, "Ara kareler üretir; oyun hızı değişmez.", &S::fsr_frame_generation,
+    rows_.push_back(onoff("gs_ekran", "fsr_kare", "FSR kare üretimi", 538, "Ara kareler üretir; oyun hızı değişmez.", &S::fsr_frame_generation,
         [this](const S& s) -> std::string {
             if (s.fsr_frame_generation) return {};
             if (!s.fsr_upscale) return "Önce FSR ölçeklemeyi açın.";
@@ -457,13 +457,13 @@ void LiveSettings::build_rows() {
         r.off = vulkan_off;
         rows_.push_back(std::move(r));
     }
-    rows_.push_back(onoff("gs_goruntu", "hdr", "HDR ton eşleme", 383, "Işığı geniş aralıkta hesaplayıp ekrana uygun tonlara çevirir. HDR10 ekran çıkışı değildir.", &S::hdr_tonemapping,
+    rows_.push_back(onoff("gs_goruntu", "hdr", "HDR ton eşleme", 388, "Işığı geniş aralıkta hesaplayıp ekrana uygun tonlara çevirir. HDR10 ekran çıkışı değildir.", &S::hdr_tonemapping,
         [this, vk](const S& s) -> std::string {
             if (!vk(s)) return std::string(vulkan_only);
             if (backend_ && !backend_->hdr_tonemapping && !s.hdr_tonemapping) return "Bu ekran kartında kullanılamıyor.";
             return {};
         }));
-    rows_.push_back(numbers("gs_goruntu", "pozlama", "Pozlama", 408, "HDR görüntünün parlaklığı (EV).",
+    rows_.push_back(numbers("gs_goruntu", "pozlama", "Pozlama", 413, "HDR görüntünün parlaklığı (EV).",
         range(-4, 4, .5), [](const S& s) { return double(s.exposure_ev); }, [](S& s, double v) { s.exposure_ev = float(v); },
         [](double v) { return format(v, "%+g") + " EV"; },
         [vk](const S& s) -> std::string {
@@ -586,8 +586,8 @@ void LiveSettings::build_pages() {
         p.nav();
         p.panel();
         p.tab_row(page);
-        if (page == "gs_ekran") { p.section("label_gs_pencere", 233, "Pencere"); p.section("label_gs_olcekleme", 408, "Ölçekleme"); }
-        if (page == "gs_goruntu") { p.section("label_gs_kalite", 233, "Görüntü kalitesi"); p.section("label_gs_ton", 358, "Ton eşleme"); }
+        if (page == "gs_ekran") { p.section("label_gs_pencere", 233, "Pencere"); p.section("label_gs_olcekleme", 418, "Ölçekleme"); }
+        if (page == "gs_goruntu") { p.section("label_gs_kalite", 233, "Görüntü kalitesi"); p.section("label_gs_ton", 368, "Ton eşleme"); }
         if (page == "gs_isik") p.section("label_gs_isin", 233, "Işın izleme");
         if (page == "gs_gunes") p.section("label_gs_gunes", 233, "Eklenen güneş ışığı");
         if (page == "gs_oyun") p.section("label_gs_oyun", 233, "Oyun");

@@ -7,8 +7,9 @@ at frame 240 saves its state and captures a frame. A second, fresh start with th
 changed settings from the beginning does the same. Game state must be identical
 (save files byte for byte) and the frames must match within the noise of two fresh
 starts with the same settings, or the change from one frame to the next of a fresh start
-(ray-traced and temporal effects resample every frame), whichever is larger. The
-simulation advances a fixed 1/30 s per frame.
+(ray-traced and temporal effects resample every frame), whichever is larger. Both runs
+restart temporal filters at frame 150 (a live change does that itself), so accumulated
+history has the same length. The simulation advances a fixed 1/30 s per frame.
 
 Needs a display (run it inside a private kwin_wayland --virtual) and a GPU.
 usage: live_settings.py PUSU_GAME DATA OUT [--group opengl|vulkan|rays] [--case NAME]
@@ -105,7 +106,9 @@ def gpu_log(state, what, settings):
 def run(game, data, directory, settings, changes):
     directory.mkdir(parents=True)
     (directory / "settings.ini").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
-    script = [f"{CHANGE} set {k} {v}" for k, v in changes.items()]
+    # Both runs restart temporal filters at the change, as the change itself does in the
+    # live run: accumulated history then has the same length in both.
+    script = [f"{CHANGE} set {k} {v}" for k, v in changes.items()] + [f"{CHANGE} reset"]
     script += [f"{CAPTURE} save state", f"{CAPTURE} shot frame", f"{CAPTURE + 1} shot next", f"{CAPTURE + 3} quit"]
     (directory / "script.txt").write_text("\n".join(script) + "\n")
     env = dict(os.environ, TMPDIR=str(directory), SDL_AUDIODRIVER="dummy")
