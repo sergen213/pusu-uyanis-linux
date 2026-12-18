@@ -98,21 +98,25 @@ download (none of the references pin MSYS2 packages).
 All downloads go under `.work/wt-windows/.work/` (never committed), each pinned
 by SHA-256 in `packaging/windows/deps.lock` with its source URL.
 
-From MSYS2 UCRT64 (exact package files, fetched by URL and checked against the
-lock; versions as of the 2026-12 repository snapshot):
+From MSYS2 UCRT64: `packaging/windows/sysroot.sh --resolve` resolves the
+package closure (49 packages) with rootless `pacman` and writes each exact file
+name and SHA-256 into `deps.lock`; normal runs download exactly those files,
+check the hashes and unpack them. Versions pinned on 2026-12-18:
 
 | Need | Package | Version |
 | --- | --- | --- |
-| GLib/GIO (needed by libmsi and GCab only; no GTK) | `glib2` | 2.90.1 |
-| MSI and CAB reading | `msitools` (libmsi), `gcab`, `libgsf` | 0.106, 1.6, 1.14.58 |
-| ISO reading | `libarchive` | 3.8.10 |
-| In-game updates | `curl` (Schannel build, uses the Windows certificate store), `json-c` | 8.23.0, 0.19 |
-| Hashes | `openssl` (libcrypto only) | 3.6.5 |
-| Compression / images | `zlib`, `libjpeg-turbo`, `libpng` | 1.3.2, current, 1.6.59 |
-| Rendering | `glew`, `libsquish`, `vulkan-headers`, `vulkan-loader` (import library only; the driver provides `vulkan-1.dll`) | 2.3.1, 1.15, current |
+| GLib/GIO (needed by libmsi and GCab only; no GTK) | `glib2` | 2.90.2 |
+| MSI and CAB reading | `msitools` (libmsi), `gcab`, `libgsf` | 0.106, 1.6, 1.14.61 |
+| ISO reading | `libarchive` | 3.8.11 |
+| In-game updates | `curl-winssl` (Schannel: Windows certificate store), `json-c` | 8.24.0, 0.19 |
+| Hashes | `openssl` (libcrypto only) | 4.1.1 |
+| Compression / images | `zlib`, `libjpeg-turbo`, `libpng` | 1.4, 3.2.1, 1.6.59 |
+| Rendering | `glew`, `libsquish`, `vulkan-headers`, `vulkan-loader` (import library only; the driver provides `vulkan-1.dll`) | 2.3.1, 1.15, 1.4.363 |
 | SDL | `SDL2` | 2.32.10 |
-| Ogg Vorbis for SDL2_mixer | `libvorbis`, `libogg` | 1.3.7, current |
-| Setup builder | `nsis` (`makensis.exe`, run under Wine) | 3.13 |
+| Ogg Vorbis for SDL2_mixer | `libvorbis`, `libogg` | 1.3.7, 1.3.6 |
+
+The NSIS setup builder (`makensis.exe`, MSYS2 `nsis`) is added to the lock in the
+packaging phase.
 
 Built from source with the same host compiler (same tarballs and hashes as the
 Linux recipes, so behaviour matches):
@@ -127,6 +131,23 @@ Linux recipes, so behaviour matches):
 
 MSYS2's own FFmpeg and SDL2_mixer are not used: they pull in about 150 extra
 DLLs (codecs Pusu never plays) and GPL parts.
+
+### Building
+
+```sh
+ln -s "<worktree>/.work/w64" ~/.cache/pusu-w64      # pkg-config cannot take the ':' in the worktree path
+packaging/windows/sysroot.sh ~/.cache/pusu-w64      # ~2 min with a warm download cache
+cmake -S . -B build-w64 -G Ninja --toolchain cmake/mingw-w64.cmake \
+  -DPUSU_W64_ROOT=$HOME/.cache/pusu-w64 -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+  -DPUSU_FSR3=ON -DPUSU_DXC=<dxc> -DPUSU_JOLT_ARCHIVE=<JoltPhysics-5.3.0.tar.gz>
+ninja -C build-w64 pusu-game
+packaging/windows/dll_closure.py --search ~/.cache/pusu-w64/pusu/bin \
+  --search ~/.cache/pusu-w64/ucrt64/bin build-w64/bin/pusu-game.exe   # DLLs to ship; fails on msvcrt.dll
+```
+
+Windows-only code lives in `src/platform.hpp`, `src/platform_win32.cpp` and
+`src/renderer_cube_cache_win32.cpp`; shared files carry small
+`#ifdef _WIN32 // platform:` blocks with the Linux code unchanged under `#else`.
 
 ## 5. Installer, settings and updates on Windows
 
