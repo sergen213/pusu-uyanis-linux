@@ -332,7 +332,7 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_cutscene_camera>")
     set_tests_properties(cutscene_camera PROPERTIES SKIP_RETURN_CODE 77)
-    # Imported-data camera smoothness: a scripted turn at 60 and 240 Hz, presentation only.
+    # Imported-data camera smoothness: a scripted turn at 60, 144 and 240 Hz, presentation only.
     add_executable(check_camera_smooth checks/camera_smooth.cpp)
     target_link_libraries(check_camera_smooth PRIVATE pusu_runtime)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

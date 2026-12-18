@@ -1,9 +1,10 @@
 // Headless camera smoothness regression on imported data (chapter 2). A constant scripted mouse
-// turn at 60 and 240 frames per second must turn the drawn view (Game::frame().camera) by the same
+// turn at 60, 144 and 240 frames per second must turn the drawn view (Game::frame().camera) by the same
 // angle every frame: the drawn yaw step's coefficient of variation must stay under a bound. The
 // movement polls still run at 30 Hz; drawing between them must not change the game, so the same
 // run with the presentation off must keep identical logical views, random state, actors and camera
 // state. (Save files also hold real-time audio positions, so they are not compared byte for byte.)
+// After a load at rest the drawn view equals the loaded one, and a dead player keeps the original death camera.
 #include <span>
 #include "interface.hpp"
 #include "resources.hpp"
@@ -36,7 +37,7 @@ Run turn(pusu::Game& game, const std::filesystem::path& snapshot, int hz) {
     Run run;
     game.load(snapshot);
     game.update(0, {});
-    const float counts = float(counts_per_second / hz); // 5 or 1.25: exact in binary
+    const float counts = float(counts_per_second / hz);
     for (int i = 0; i < 2 * hz; ++i) {
         pusu::GameInput input;
         input.mouse_x = counts;
@@ -110,7 +111,7 @@ int main(int argc, char** argv) {
     const auto snapshot = temporary / "start.psv";
     game.save(snapshot);
     bool ok = true;
-    for (int hz : {60, 240}) {
+    for (int hz : {60, 144, 240}) {
         const auto run = turn(game, snapshot, hz);
         // Skip the first half second: the original ten-sample mouse filter is still filling.
         std::vector<double> steps;
@@ -131,6 +132,32 @@ int main(int argc, char** argv) {
         ok &= std::abs(mean) > 0 && cv < cv_bound && ratio < peak_bound;
         ok &= same_game(game, snapshot, run, hz);
     }
+    // After a load with the mouse at rest the drawn view is the loaded one.
+    game.load(snapshot);
+    game.update(0, {});
+    double load_error = 0;
+    for (int i = 0; i < 30; ++i) {
+        game.media_.update(1.f / 60);
+        game.update(1.f / 60, {});
+        double d = yaw(game.frame().camera) - yaw(game.view());
+        load_error = std::max(load_error, std::abs(d - 360 * std::round(d / 360)));
+    }
+    std::cout << "after load: largest drawn/logical yaw difference " << load_error << " deg\n";
+    ok &= load_error < 1e-4;
+    // A dead player shows the original death camera, even while the mouse moves.
+    game.load(snapshot);
+    game.update(0, {});
+    game.actors_.hurt(game.player_, 100000);
+    int death_differs = 0;
+    for (int i = 0; i < 120; ++i) {
+        pusu::GameInput input;
+        input.mouse_x = 5;
+        game.media_.update(1.f / 60);
+        game.update(1.f / 60, input);
+        death_differs += game.frame().camera.view != game.view().view;
+    }
+    std::cout << "death: " << death_differs << " of 120 frames drawn differently from the death camera\n";
+    ok &= death_differs == 0;
     std::cout << (ok ? "camera turn smooth" : "camera turn NOT smooth or presentation changed the game") << '\n';
     return ok ? 0 : 1;
 }

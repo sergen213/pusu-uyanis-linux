@@ -133,6 +133,13 @@ def run(directory, fifo_rates):
             continue
         times = [r["t_ms"] for r in sel]
         entry = {"queued": analyse(sel, times, key)}
+        if key == "yaw":
+            # Content: each native image's yaw step against the game time it advanced (its own loop interval).
+            # Zero when every frame shows the turn for exactly the time it covers; independent of present timing.
+            nat = [r for r in sel if r["kind"] == "native"]
+            yaws = unwrap([r["yaw_deg"] for r in nat])
+            rates = [abs(b - a) / r["elapsed_ms"] * 1000 for a, b, r in zip(yaws, yaws[1:], nat[1:]) if r["elapsed_ms"] > 0]
+            entry["content_rate_cv"] = stats(rates).get("cv")
         for hz in fifo_rates:
             entry[f"fifo{hz}"] = analyse(sel, fifo(times, hz), key)
         result[name] = entry
@@ -195,6 +202,47 @@ def plot(results, directory, stairs):
     plt.close(fig)
 
 
+def compare_plots(before, after, directory):
+    """Before/after per run name: yaw rate per presented image and the summary of turn variation."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    directory.mkdir(parents=True, exist_ok=True)
+    pairs = [(b, a) for b in before for a in after if a["run"] == b["run"] and b.get("turn") and a.get("turn")]
+    cols = 3
+    rows = (len(pairs) + cols - 1) // cols
+    fig, axes = plt.subplots(rows, cols, figsize=(15, 2.3 * rows), squeeze=False)
+    for ax, (b, a) in zip(axes.flat, pairs):
+        for r, color, label in ((b, "tab:red", "before"), (a, "tab:blue", "after")):
+            s = r["turn"]["queued"]["series"]
+            t0 = s["t"][20]
+            pts = [(t - t0, v) for t, v in zip(s["t"], s["v"]) if 0 <= t - t0 <= 400]
+            rate = [abs(q[1] - p[1]) / (q[0] - p[0]) * 1000 for p, q in zip(pts, pts[1:]) if q[0] > p[0]]
+            ax.step([q[0] for q in pts[1:len(rate) + 1]], rate, where="pre", lw=.8, color=color,
+                    label=f"{label}: cv {r['turn']['queued']['rate_cv_steady']}")
+        ax.axhline(96.7, color="0.5", lw=.6)
+        ax.set_ylim(0, 400)
+        ax.set_title(b["run"], fontsize=8)
+        ax.legend(fontsize=6, loc="upper right")
+    for ax in list(axes.flat)[len(pairs):]:
+        ax.axis("off")
+    fig.suptitle("Drawn yaw rate per presented image (deg/s) during a constant 97 deg/s mouse turn, 400 ms", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(directory / "before-after-rate.png", dpi=80)
+    plt.close(fig)
+    fig, ax = plt.subplots(figsize=(14, 4.5))
+    names = [b["run"] for b, _ in pairs]
+    x = range(len(names))
+    ax.bar([i - .2 for i in x], [b["turn"]["queued"]["rate_cv_steady"] for b, _ in pairs], .4, color="tab:red", label="before")
+    ax.bar([i + .2 for i in x], [a["turn"]["queued"]["rate_cv_steady"] for _, a in pairs], .4, color="tab:blue", label="after")
+    ax.set_xticks(list(x), names, rotation=60, ha="right", fontsize=7)
+    ax.set_ylabel("yaw-rate variation (CV, 0 = smooth)")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(directory / "before-after-cv.png", dpi=90)
+    plt.close(fig)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("output", type=Path)
@@ -202,21 +250,25 @@ if __name__ == "__main__":
     parser.add_argument("--fifo", type=int, nargs="*", default=[])
     parser.add_argument("--plot", type=Path)
     parser.add_argument("--stairs", nargs="*", default=[], help="runs for the 250 ms drawn-yaw plot")
+    parser.add_argument("--against", type=Path, help="directory holding the same run names before a change")
     args = parser.parse_args()
     results = [run(d, args.fifo) for d in args.runs if (d / "frames.csv").exists()]
     if args.plot:
         plot(results, args.plot, args.stairs)
+        if args.against:
+            before = [run(args.against / d.name, args.fifo) for d in args.runs if (args.against / d.name / "frames.csv").exists()]
+            compare_plots(before, results, args.plot)
     for r in results:
         for phase in ("turn", "walk"):
             for entry in (r.get(phase) or {}).values():
-                if entry:
+                if isinstance(entry, dict):
                     entry.pop("series", None)
     args.output.write_text(json.dumps(results, indent=1) + "\n")
     for r in results:
         line = [r["run"], f"gen={r['generated']}"]
         for phase in ("turn", "walk"):
             for mode, e in (r.get(phase) or {}).items():
-                if e:
+                if isinstance(e, dict):
                     line.append(f"{phase}/{mode}: int {e['interval_ms']['mean']:.2f}ms cv {e['interval_ms']['cv']} "
                                 f"rate_cv {e['rate_cv']} still {e['still']} max/mean {e['step_max_over_mean']} "
                                 f"judder {e['judder_rms']}/{e['judder_max']}")

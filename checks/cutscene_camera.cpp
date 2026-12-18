@@ -94,6 +94,12 @@ int main(int argc, char** argv) {
                 return a.level == game.level_name() && a.camera == camera;
             });
             const auto eye = game.view().position;
+            // The renderer draws Game::frame().camera; smoothing between movement polls never touches a cinematic.
+            const auto drawn = game.frame().camera;
+            if (drawn.view != game.view().view || drawn.frame0 != game.view().frame0) {
+                if (bad++ < 5) std::cerr << survey.name << " t=" << now << "ms drawn camera differs from " << camera << '\n';
+                continue;
+            }
             const auto leaf = game.collision_->leaf_at(eye);
             const int cluster = game.collision_->level().leaves.at(std::size_t(leaf)).cluster;
             const bool unplaced = eye.x == 0 && eye.y == 0 && eye.z == 0;
