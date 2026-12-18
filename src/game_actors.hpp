@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <memory>
+#include <optional>
 #include <iosfwd>
 #include <string_view>
 #include <vector>
@@ -222,6 +223,16 @@ public:
     void capture_home_forward(EntityHandle actor);
     void advance_player_camera(RenderCamera& camera);
     RenderCamera camera(bool movement_camera);
+    // Presentation only; none of these change actor state. The movement poll turns the player
+    // 30 times a second. Between polls the drawn view turns by what the next poll will apply:
+    // `raw` is the device mouse (plus stick) it will consume and `fraction` (0..1) how far into the
+    // poll interval the frame is. At fraction 1 the result equals the poll's own {yaw, pitch}.
+    Vec2 presented_look(Vec2 raw, float fraction) const noexcept;
+    // The player's orientation turned by `look` (player_yaw/player_pitch rules) and placed at `position`.
+    Matrix presented_orientation(Vec2 look, Vec3 position) const noexcept;
+    // The live movement camera for a drawn orientation, placed on a copy of the camera state.
+    std::optional<RenderCamera> presented_camera(const Matrix& orientation);
+    static Matrix model_frame(const Matrix& orientation); // frame(actor, 1) for an orientation
     Matrix frame(EntityHandle actor, int selector) const;
     void set_position(EntityHandle actor, Vec3 position);
     void advance_player_animation();

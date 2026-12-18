@@ -29,6 +29,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <locale>
 #include <vector>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -356,6 +358,135 @@ std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulk
     std::cerr << "Screenshot: " << path << '\n';
     return path;
 }
+// Developer diagnostics for camera smoothness, off unless the variables are set.
+// PUSU_FRAME_LOG=<csv>: one row per presented image (an interpolated midpoint gets its own row).
+// PUSU_CAMERA_DRIVE="yaw=<mouse counts/s> turn=<s> walk=<s> hz=<frame cap, 0 none> settle=<frames>":
+// once the player is controllable for <settle> frames, feed whole mouse counts at a constant rate
+// (a real mouse reports integers) for <turn> seconds, then hold forward for <walk> seconds and quit.
+struct CameraProbe {
+    using Clock = std::chrono::steady_clock;
+    std::FILE* log{};
+    double yaw_rate{}, cap_hz{}, turn{4}, walk{4};
+    bool drive{}, driving{};
+    int phase{};
+    int settle{90}, controllable{};
+    double carry{};
+    Clock::time_point origin{Clock::now()}, began{}, cap_next{}, last{};
+    std::array<double, 2> cpu_ms{}; // media.update, game.update of the frame being presented
+    struct Row { double yaw{}, pitch{}; pusu::Vec3 camera{}, player{}; bool valid{}; } previous;
+    CameraProbe() {
+        if (const char* path = std::getenv("PUSU_FRAME_LOG"); path && *path) {
+            log = std::fopen(path, "w");
+            if (!log) throw std::runtime_error("PUSU_FRAME_LOG: cannot open " + std::string(path));
+            std::fputs("t_ms,kind,interval_ms,elapsed_ms,tick_ms,ticks,mouse_in_x,mouse_used_x,yaw_deg,pitch_deg,"
+                       "cam_x,cam_y,cam_z,player_x,player_y,player_z,phase,media_ms,update_ms\n", log);
+        }
+        if (const char* spec = std::getenv("PUSU_CAMERA_DRIVE"); spec && *spec) {
+            std::istringstream in(spec);
+            in.imbue(std::locale::classic());
+            for (std::string item; in >> item;) {
+                const auto eq = item.find('=');
+                if (eq == std::string::npos) throw std::runtime_error("PUSU_CAMERA_DRIVE: expected key=value: " + item);
+                const auto key = item.substr(0, eq);
+                const double value = std::stod(item.substr(eq + 1));
+                if (key == "yaw") yaw_rate = value;
+                else if (key == "turn") turn = value;
+                else if (key == "walk") walk = value;
+                else if (key == "hz") cap_hz = value;
+                else if (key == "settle") settle = int(value);
+                else throw std::runtime_error("PUSU_CAMERA_DRIVE: unknown key " + key);
+            }
+            drive = true;
+        }
+    }
+    ~CameraProbe() { if (log) std::fclose(log); }
+    CameraProbe(const CameraProbe&) = delete;
+    CameraProbe& operator=(const CameraProbe&) = delete;
+    // Before Game::update: returns false when the drive has finished and the game should close.
+    bool feed(const pusu::Game& game, pusu::GameInput& input, double elapsed) {
+        if (!drive) return true;
+        const bool ready = game.controlled_player() != nullptr;
+        controllable = ready ? controllable + 1 : 0;
+        if (!driving && controllable > settle) { driving = true; began = Clock::now(); }
+        if (!driving) return true;
+        const double t = std::chrono::duration<double>(Clock::now() - began).count();
+        if (!ready || t > turn + walk) return false;
+        phase = t < turn ? 1 : 2;
+        if (phase == 1) {
+            carry += yaw_rate * elapsed;
+            const double whole = std::floor(carry);
+            carry -= whole;
+            input.mouse_x += float(whole);
+        } else input.forward_down = true;
+        return true;
+    }
+    static double ms(Clock::time_point at, Clock::time_point origin) {
+        return std::chrono::duration<double, std::milli>(at - origin).count();
+    }
+    struct Line { double elapsed{}, mouse_in{}, mouse_used{}; std::uint32_t tick{}; unsigned ticks{}; int phase{};
+                  std::array<double, 2> cpu{}; Row r; };
+    // A frame-generation pair: the pacing thread presents its native image after present() returns.
+    std::optional<Line> held, held_midpoint;
+    std::int64_t held_midpoint_queued{};
+    void row(Clock::time_point at, const char* kind, const Line& l) {
+        const double interval = last == Clock::time_point{} ? 0 : ms(at, last);
+        last = at;
+        std::fprintf(log, "%.4f,%s,%.4f,%.4f,%u,%u,%.1f,%.1f,%.6f,%.6f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%d,%.3f,%.3f\n",
+                     ms(at, origin), kind, interval, l.elapsed * 1000, l.tick, l.ticks, l.mouse_in, l.mouse_used,
+                     l.r.yaw, l.r.pitch, l.r.camera.x, l.r.camera.y, l.r.camera.z, l.r.player.x, l.r.player.y,
+                     l.r.player.z, l.phase, l.cpu[0], l.cpu[1]);
+    }
+    static Clock::time_point at_ns(std::int64_t ns) { return Clock::time_point(std::chrono::nanoseconds(ns)); }
+    // After a successful present. generated_ns: queue time of this frame's interpolated midpoint, or 0
+    // (its native image is then presented later). For the previous pair, ready_ns is when the GPU had
+    // finished it (the midpoint shows from then) and paced_ns when its native image was queued.
+    void presented(const pusu::Game& game, const pusu::RenderScene& scene, double elapsed, double mouse_in,
+                   std::int64_t generated_ns, std::int64_t ready_ns, std::int64_t paced_ns) {
+        if (!log) return;
+        const auto now = Clock::now();
+        if (held_midpoint && paced_ns) row(at_ns(std::max(ready_ns, held_midpoint_queued)), "generated", *held_midpoint);
+        if (held && paced_ns) row(at_ns(paced_ns), "native", *held);
+        held.reset();
+        held_midpoint.reset();
+        Row r;
+        const auto& f = scene.camera.frame0;
+        // The view looks along -column two of the logical camera basis.
+        r.yaw = std::atan2(-double(f[9]), -double(f[8])) * 180 / M_PI;
+        r.pitch = std::asin(std::clamp(-double(f[10]), -1.0, 1.0)) * 180 / M_PI;
+        r.camera = scene.camera.position;
+        const auto& probe = game.update_probe();
+        r.player = probe.player;
+        r.valid = true;
+        Line line{elapsed, mouse_in, probe.mouse.x, scene.tick_milliseconds, probe.movement_ticks,
+                  driving ? phase : 0, cpu_ms, r};
+        if (generated_ns && previous.valid) {
+            // FSR presents the halfway image between the previous and this native frame first.
+            Row mid;
+            double d = r.yaw - previous.yaw;
+            d -= 360 * std::round(d / 360);
+            mid.yaw = previous.yaw + d / 2;
+            mid.pitch = (previous.pitch + r.pitch) / 2;
+            mid.camera = (previous.camera + r.camera) * .5f;
+            mid.player = (previous.player + r.player) * .5f;
+            held_midpoint = line;
+            held_midpoint->r = mid;
+            held_midpoint_queued = generated_ns;
+        }
+        if (generated_ns) held = line;
+        else row(now, "native", line);
+        previous = r;
+    }
+    // Emulates a display refresh by holding the loop to <hz> without vsync.
+    void pace() {
+        if (cap_hz <= 0) return;
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1 / cap_hz));
+        const auto now = Clock::now();
+        if (cap_next == Clock::time_point{} || now > cap_next + period) cap_next = now;
+        std::this_thread::sleep_until(cap_next);
+        cap_next += period;
+    }
+};
+
 // Observe live gameplay. A report is complete only after window teardown.
 struct SelfTest {
     using Clock = std::chrono::steady_clock;
@@ -883,6 +1014,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     bool relative{}, closing{}, focused{true}, minimized{};
     std::uint64_t interface_revision{};
     pusu::OriginalGraphicsOptions graphics_options;
+    CameraProbe camera_probe;
     previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
@@ -1019,11 +1151,17 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         input.pause = pause;
         refresh_game_size();
         // Completion callbacks may replace scene/UI storage; finish them before borrowing draw data.
+        const auto media_start = CameraProbe::Clock::now();
         media.update(float(elapsed));
         const bool harabe=test && test->harabe;
         // Match check_gamepad from the first chapter update, including clock initialization.
         const float simulation_step=harabe ? (test->level.empty() ? 0.f : 1.f/30) : float(elapsed);
+        if (!camera_probe.feed(game, input, elapsed)) closing = true;
+        const double probe_mouse = input.mouse_x;
+        const auto update_start = CameraProbe::Clock::now();
         game.update(simulation_step, input);
+        camera_probe.cpu_ms = {CameraProbe::ms(update_start, media_start),
+                               CameraProbe::ms(CameraProbe::Clock::now(), update_start)};
         if(harabe)test->observe_harabe(game,interface,media);
         window.apply(settings);
         media.apply_settings();
@@ -1068,7 +1206,14 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if(auto* vk=renderer.vulkan())vk->scene_size(test->internal_width,test->internal_height);
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
-        if (renderer.present()) {
+        const bool presented = renderer.present();
+        if (presented)
+            camera_probe.presented(game, scene, elapsed, probe_mouse,
+                                   renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0,
+                                   renderer.vulkan() ? renderer.vulkan()->paced_midpoint_ready_ns() : 0,
+                                   renderer.vulkan() ? renderer.vulkan()->paced_native_present_ns() : 0);
+        camera_probe.pace();
+        if (presented) {
             if(test && renderer.vulkan())test->counts=renderer.vulkan()->frame_counts();
             interface.console_presented(scene.tick_milliseconds);
             renderer.after_present(scene, interface.draw_data());

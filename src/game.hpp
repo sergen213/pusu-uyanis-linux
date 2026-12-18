@@ -105,6 +105,10 @@ public:
     }
     bool scene_changed() noexcept;
     float camera_fov() const noexcept { return camera_fov_; }
+    // Diagnostics (PUSU_FRAME_LOG): movement polls run by the last update and the device mouse they consumed.
+    // `player` is the player position as drawn.
+    struct UpdateProbe { unsigned movement_ticks{}; Vec2 mouse{}; Vec3 player{}; };
+    const UpdateProbe& update_probe() const noexcept { return update_probe_; }
 
 private:
     struct Entity {
@@ -293,6 +297,13 @@ private:
     TriggerState triggers_;
     std::uint32_t next_entity_{1};
     Vec2 pending_mouse_{};
+    UpdateProbe update_probe_{};
+    // Presentation only, rebuilt with every frame and never saved: the view and actor
+    // draws between movement polls (see rebuild_frame). Off shows the polled state as the
+    // original draws it.
+    std::optional<RenderCamera> presented_camera_;
+    Vec2 presented_stick_{};
+    bool smooth_presentation_{true};
     bool pending_use_{};
     std::uint64_t scene_generation_{};
     std::uint64_t next_event_serial_{},next_lighting_id_{},effects_resource_revision_{};

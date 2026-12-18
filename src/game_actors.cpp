@@ -226,8 +226,7 @@ Matrix combat_axis_rotation(Vec3 axis, float degrees) {
     out[10] = axis.z * axis.z * t + cosine;
     return out;
 }
-Matrix original_actor_frame(const ActorState& actor, int mode) {
-    Matrix frame = actor.orientation;
+Matrix original_actor_frame(Matrix frame, int mode) {
     if (!mode) return frame;
     // 00417ed0 initializes 004a33c0 with 00436b90(180), then 00436b40(90).
     static const Matrix correction = [] {
@@ -263,6 +262,7 @@ Matrix original_actor_frame(const ActorState& actor, int mode) {
     frame[8] = up.x; frame[9] = up.y; frame[10] = up.z;
     return frame;
 }
+Matrix original_actor_frame(const ActorState& actor, int mode) { return original_actor_frame(actor.orientation, mode); }
 Vec3 combat_position(const ActorState& actor) noexcept {
     // Original mode0 frame getters read RAW T, not canonical physical +22c.
     return {actor.orientation[12], actor.orientation[13], actor.orientation[14]};
@@ -2168,6 +2168,41 @@ void ActorRuntime::advance_player_camera(RenderCamera& camera) {
         dead ? death_camera_base(*actor) : actor->orientation);
     camera = player_view(actor->player_camera);
 }
+Vec2 ActorRuntime::presented_look(Vec2 raw, float fraction) const noexcept {
+    const auto* actor = player();
+    // update_player turns only with input processing on and never a dead player.
+    if (!actor || !player_processing_ || actor->combat_state == 4 || actor->combat_state == 5) return {};
+    auto state = mouse_state_;
+    const Vec2 full = player_mouse_poll(state, raw, mouse_active_weight_);
+    // The filter's older samples are certain; show them across the interval. The newest
+    // sample is the input received so far, already in `raw`.
+    const float hold = 1 - std::clamp(fraction, 0.f, 1.f);
+    const Vec2 turn{full.x - (full.x - raw.x * mouse_active_weight_) * hold,
+                    full.y - (full.y - raw.y * mouse_active_weight_) * hold};
+    return {turn.x, invert_mouse_ ? turn.y : -turn.y};
+}
+Matrix ActorRuntime::presented_orientation(Vec2 look, Vec3 position) const noexcept {
+    Matrix orientation = player()->orientation;
+    if (look.y != 0) {
+        Matrix candidate = orientation;
+        rotate_local(candidate, {look.y, 0, 0});
+        if (candidate[6] > .3f) orientation = candidate;
+    }
+    if (look.x != 0) rotate_world(orientation, {0, -look.x, 0});
+    orientation[12] = position.x;
+    orientation[13] = position.y;
+    orientation[14] = position.z;
+    return orientation;
+}
+std::optional<RenderCamera> ActorRuntime::presented_camera(const Matrix& orientation) {
+    auto* actor = player();
+    if (!actor || actor->combat_state == 4 || actor->combat_state == 5 || combat_.camera_update_blocked())
+        return std::nullopt;
+    auto draw = actor->player_camera;
+    draw.world = place_camera(*actor, draw, orientation);
+    return player_view(draw);
+}
+Matrix ActorRuntime::model_frame(const Matrix& orientation) { return original_actor_frame(orientation, 1); }
 RenderCamera ActorRuntime::camera(bool movement_camera) {
     auto* selected = player();
     if (!selected) throw std::runtime_error("player camera has no player");

@@ -524,7 +524,7 @@ bool Game::scene_changed() noexcept { return std::exchange(scene_changed_,false)
 RenderScene Game::frame() const noexcept {
     RenderScene scene;scene.level=rendering_ && level_?&*level_:nullptr;
     scene.generation=scene_generation_;
-    scene.camera=camera_;scene.objects=rendering_?std::span<const RenderObject>(draws_):std::span<const RenderObject>{};
+    scene.camera=presented_camera_?*presented_camera_:camera_;scene.objects=rendering_?std::span<const RenderObject>(draws_):std::span<const RenderObject>{};
     scene.particles=rendering_?std::span<const RenderParticle>(particles_):std::span<const RenderParticle>{};
     scene.time_seconds=time_;scene.player_effect=player_effect_;
     scene.tick_milliseconds=game_tick_;scene.player_effect_serial=player_effect_serial_;
@@ -674,6 +674,7 @@ void GameInput::apply_stick(double seconds) {
 void Game::update(float seconds,const GameInput& supplied) {
     if(!std::isfinite(seconds)||seconds<0) throw std::invalid_argument("Invalid native frame elapsed time");
     ++frame_stamp_;
+    update_probe_={};
     if(!pending_level_.empty()) {
         const auto name=std::exchange(pending_level_,{});
         const bool checkpoint=std::exchange(pending_checkpoint_,false);
@@ -696,6 +697,7 @@ void Game::update(float seconds,const GameInput& supplied) {
     game_tick_=now;time_=static_cast<double>(now)*.001;
     if(!menu_&&level_) {
         pending_mouse_.x+=supplied.mouse_x;pending_mouse_.y+=supplied.mouse_y;
+        presented_stick_=supplied.stick_rate;
         // A fresh checkpoint or a high draw rate can leave a down sample between polls.
         if(!settings_.buffer_use || !processing_ || !(input_processing_ || use_only_) || !actors_.player())
             pending_use_=false;
@@ -711,6 +713,8 @@ void Game::update(float seconds,const GameInput& supplied) {
                 input.apply_stick(native_interval_ms/1000.0);
                 update_player(.033f,input);
             }
+            ++update_probe_.movement_ticks;
+            update_probe_.mouse.x+=input.mouse_x;update_probe_.mouse.y+=input.mouse_y;
             pending_mouse_={};input.mouse_x=input.mouse_y=0;
             next_tick_+=native_interval_ms;
             // The recurring explosion callback, camera shake and particles

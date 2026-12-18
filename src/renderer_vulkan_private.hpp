@@ -3,6 +3,9 @@
 #include "renderer_vulkan.hpp"
 #include "fsr_vk.hpp"
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 #include "renderer_vulkan_cache.hpp"
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
@@ -252,13 +255,33 @@ struct VulkanRenderer::State {
     std::array<float,2> fsr_offset{};
     bool fsr_reset{},fsr_valid{},generated_pending{},fsr_color_changed{};
     std::uint64_t fsr_index{},fsr_generation{};
-    float fsr_frame_ms{},fsr_fov{},fsr_period_ms{};
-    std::chrono::steady_clock::time_point fsr_clock{};
+    float fsr_frame_ms{},fsr_fov{};
+    std::chrono::steady_clock::time_point fsr_clock{},generated_presented{};
+    // Frame generation pacing. The interpolated midpoint is presented as soon as it is submitted;
+    // the native image that follows is handed to a pacing thread, which waits until the GPU has
+    // finished the pair and presents it half a native interval later. FIFO alone would show the
+    // two images on consecutive refreshes whenever the game renders below half the refresh rate.
+    // Rendering of the next frame continues meanwhile; the main thread waits only before its next
+    // presentation (flush_paced), so presentation order is kept. queue_mutex serialises every
+    // queue submission and presentation, as the graphics and present queues may be one queue.
+    struct PacedPresent {
+        VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
+        bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
+    };
+    std::mutex queue_mutex,pacer_mutex;
+    std::condition_variable pacer_signal;
+    std::thread pacer;
+    PacedPresent paced;
+    bool pacer_stop{};
+    double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
+    std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
+    void flush_paced();void pacer_loop();
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
     void record_fsr(VkCommandBuffer);
     void record_interpolation(VkCommandBuffer,std::span<const InterfaceQuad>);
-    bool present_one();
+    bool present_one(VkFence paced_after=VK_NULL_HANDLE);
+    void wait_paced() noexcept;
     vk_detail::Target* active_target{};
     vk_detail::Target fsr_inputs_target;
     vk_detail::Image fsr_reactive;

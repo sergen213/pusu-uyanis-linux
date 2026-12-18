@@ -81,6 +81,26 @@ The original CPU limit persisted at 720p even though GPU time fell from 11.488 t
 
 The benchmark advances the game by 1/30 second per frame, so it does not measure the mix of simulation ticks seen at higher draw rates. A separate CPU-only chapter 2 movement check at 85 Hz compared forced shadow rebuilds with normal reuse. Median update time fell from 2.444 to 0.291 ms on frames with a movement tick (114 per case), and from 2.359 to 0.209 ms between ticks (202 per case). The same split at 72 Hz saved about 2.15 ms in both groups. Shadow projection runs on each draw, not just on simulation ticks.
 
+`PUSU_FRAME_LOG=<csv>` writes one row per presented image, including each frame-generation midpoint: present time, loop and movement-tick counts, mouse counts received and consumed, drawn yaw, pitch, camera and player positions, and the time spent in the media and game updates. `PUSU_CAMERA_DRIVE="yaw=<mouse counts/s> turn=<s> walk=<s> hz=<cap> settle=<frames>"` waits until the player is controllable, feeds whole mouse counts at a constant rate, then holds forward and quits; `hz` caps the loop without vsync. `checks/camera_smooth.py OUT.json RUN_DIR... [--fifo HZ] [--plot DIR]` turns the logs into per-image yaw-rate and walking-speed variation. Generated rows carry the halfway camera, which is what the interpolated image shows.
+
+### Camera smoothness
+
+The game polls the mouse and moves on fixed 33 ms ticks, as the original does (0043e230 inside the movement loop of 00431c90; 00435ed0 interpolates positions only). Release 0.2.1 drew the view only from those ticks, so a turn advanced in 3.2 degree steps and at 240 Hz seven of eight images repeated. Drawing now turns the view and the player model by what the next poll will apply and places actors at the exact frame time; the game state is untouched (`check_camera_smooth` compares the logical views, random state, actors, camera and mouse filter with the drawing switched off). With frame generation the real image is presented by a pacing thread half a native interval after the generated one.
+
+Measured with a constant scripted turn (300 counts per second, about 97 degrees per second) in a private KWin at 640×360, chapters 1 and 2, OpenGL and Vulkan with and without FSR upscaling and frame generation. The yaw-rate variation is the coefficient of variation of each presented image's yaw step divided by its present interval (0 is perfectly smooth):
+
+|Mode|0.2.1|Now|
+|---|---:|---:|
+|Vulkan, 60 Hz FIFO|0.997|0.080|
+|OpenGL, 144 Hz cap|1.868|0.138|
+|OpenGL, 240 Hz cap|2.462|0.261|
+|Vulkan + FSR, 240 Hz cap|1.522|0.135|
+|Vulkan + FSR + generation, 240 Hz cap|0.249 at 47 images/s|0.174 at 132 images/s|
+
+Images without any turn fell from 50–85% to 0 in every mode. The remaining variation is the scripted mouse's whole counts (1 or 2 per image at 240 Hz) and the virtual display's present timing; with fractional input the headless check measures 0.005–0.013 at 60, 144 and 240 Hz, and a 240 Hz frame-generation capture moves 2.96–2.99 pixels per image against 0 or 12 before. Loop time is unchanged within noise (Vulkan without generation, three runs each: median 6.4–8.4 ms before, 7.9–8.5 ms after; OpenGL 1.61–1.62 against 1.57–1.64 ms; GPU 4.42 against 4.50 ms). Frame generation with VSync off no longer halves the rate (loop 35–37 ms before, 13.8–13.9 ms after).
+
+`checks/camera_strip.py BUILD DATA OUT strip|time --settings-base settings.ini` repeats this on any build, including 0.2.1: `strip` reads back every presented image of a fixed-clock turn and writes a frame strip, 240 and 30 fps videos and the image motion; `time` logs loop time under the same turn.
+
 `PUSU_GPU_CSV` records host wall times separately from GPU timestamps. `cpu_loop_ms` spans the previous present return to renderer entry and is blank without a matching previous frame. `cpu_retire_ms` includes waiting for the frame slot and resetting it. `cpu_acquire_ms` includes image waits; `cpu_submit_ms` and `cpu_present_ms` time submission and presentation on the host. The other `cpu_*_ms` columns cover resource preparation, command recording and time before present. For a CPU control, add `--rt-off` to the replay benchmark below; it retains the preset's internal resolution and post-processing settings.
 
 ## Performance preset: repeatability check

@@ -42,7 +42,7 @@ The [AMD source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree
 
 1. Rasterize the jittered world at the selected scale. [Depth, motion and reactive inputs](FSR_INPUTS.md) use the last submitted world pose. A generated presentation never advances that history.
 2. Reconstruct a full drawable-size FP16 image. Bloom and tone mapping produce an SDR image. With generation enabled, keep the HUD out of optical flow and interpolation, including on the SDR path where the HUD normally participates in gamma and bloom.
-3. Draw the current UI at display resolution on each image. Present the intermediate first and acquire a separate swapchain image for the real frame. FIFO uses compositor pacing. In other modes the renderer waits for GPU readiness and spaces the pair using a smoothed half-interval.
+3. Draw the current UI at display resolution on each image. Present the intermediate first and acquire a separate swapchain image for the real frame. A pacing thread waits until the GPU has finished the pair and presents the real frame half a smoothed native interval later, in every present mode; the main thread renders the next frame meanwhile and waits only before its next presentation. With VSync alone the two images would land on consecutive refreshes whenever the game renders below half the refresh rate.
 4. Only the native loop advances the game. Loading, menus, first frames, camera cuts and invalid history suppress interpolation. The self-test reports `fsr_dispatches`, `vulkan_native_presentations` and `generated_presentations` separately. These count submitted work and successful presentation requests. The compositor can drop frames. GPU timestamps exclude the second swapchain copy.
 
 ## Reproduction

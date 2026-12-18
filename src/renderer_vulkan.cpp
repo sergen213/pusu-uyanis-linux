@@ -293,6 +293,11 @@ VulkanRenderer::State::State(SDL_Window* win,AssetStore& store,MaterialLibrary& 
     }
 }
 VulkanRenderer::State::~State() {
+    if(pacer.joinable()) {
+        {std::lock_guard lock(pacer_mutex);pacer_stop=true;}
+        pacer_signal.notify_all();
+        pacer.join(); // A pending native image is presented first.
+    }
     // Device loss cannot prevent releasing host-side ownership.
     if(device&&vkDeviceWaitIdle(device)==VK_SUCCESS) {
         if(gpu_csv) {
@@ -427,11 +432,13 @@ void VulkanRenderer::State::validate_settings(const Settings& config) const {
 }
 void VulkanRenderer::State::wait_idle() {
     if(!device)return;
+    flush_paced();
     checked(vkDeviceWaitIdle(device),"wait idle");
     for(auto& frame:frames)if(frame.submitted){completed_serial=std::max(completed_serial,frame.serial);frame.submitted=false;}
 }
 void VulkanRenderer::State::destroy_swapchain() noexcept {
     if(!device)return;
+    wait_paced();
     for(auto& image:swap_images) {
         if(image.framebuffer)vkDestroyFramebuffer(device,image.framebuffer,nullptr);
         if(image.view)vkDestroyImageView(device,image.view,nullptr);
@@ -609,12 +616,18 @@ void VulkanRenderer::State::submit_frame() {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&frame.acquired;submit.pWaitDstStageMask=&wait_stage;submit.commandBufferCount=1;submit.pCommandBuffers=&frame.command;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&complete;
     // Never reset on rejected/out-of-date acquisition: only a real submit consumes the fence.
     checked(vkResetFences(device,1,&frame.fence),"reset submitting frame fence");
-    checked(vkQueueSubmit(graphics_queue,1,&submit,frame.fence),"submit frame");
+    {
+        std::lock_guard queue(queue_mutex);
+        checked(vkQueueSubmit(graphics_queue,1,&submit,frame.fence),"submit frame");
+    }
     frame.submitted=true;frame.serial=++submission_serial;swap_images[image_index].in_flight=frame.fence;frame_rendered=true;
 }
 bool VulkanRenderer::State::present() {
+    paced_native=paced_ready={};
+    flush_paced(); // The previous native image goes first.
     const auto primary=frame_index;
     const auto start=gpu_csv?GpuCsv::Clock::now():GpuCsv::Clock::time_point{};
+    generated_presented={};
     auto finish=[&](bool ok) {
         if(gpu_csv)gpu_csv->presented(*this,primary,ok,start);
         return ok;
@@ -628,11 +641,8 @@ bool VulkanRenderer::State::present() {
     generated_pending=false;
     // Each presentation owns its own acquire semaphore and swapchain image.
     // Only the second one advances game history and the native frame counter.
-    // Start the pacing interval only when the midpoint is ready for display.
-    if(present_mode!=VK_PRESENT_MODE_FIFO_KHR)
-        checked(vkWaitForFences(device,1,&frames[frame_index].fence,VK_TRUE,UINT64_MAX),"wait interpolated frame");
-    const auto midpoint=std::chrono::steady_clock::now();
     if(!present_one()){fsr_valid=false;return finish(false);}
+    generated_presented=std::chrono::steady_clock::now();
     ++frame_counts.generated;
     if(!begin_frame(true)){fsr_valid=false;frames[primary].timed=false;return finish(false);}
     auto& frame=frames[frame_index];
@@ -642,19 +652,75 @@ bool VulkanRenderer::State::present() {
     frame.recording=true;
     record_output_to_swapchain(frame.command);
     submit_frame();
-    // FIFO already paces the pair. Other modes can replace the midpoint immediately.
-    if(present_mode!=VK_PRESENT_MODE_FIFO_KHR)
-        std::this_thread::sleep_until(midpoint+std::chrono::duration<float,std::milli>(fsr_period_ms*.5f));
-    const bool ok=present_one();
-    if(ok)++frame_counts.native;
-    else {fsr_valid=false;frames[primary].timed=false;}
-    return finish(ok);
+    // The pacing thread presents it once the pair is finished, half a native interval after the midpoint.
+    present_one(frames[frame_index].fence);
+    ++frame_counts.native;
+    return finish(true);
 }
-bool VulkanRenderer::State::present_one() {
+void VulkanRenderer::State::wait_paced() noexcept {
+    std::unique_lock lock(pacer_mutex);
+    pacer_signal.wait(lock,[&]{return !paced.pending;});
+}
+void VulkanRenderer::State::flush_paced() {
+    std::unique_lock lock(pacer_mutex);
+    pacer_signal.wait(lock,[&]{return !paced.pending;});
+    const auto result=std::exchange(paced.result,VK_SUCCESS);
+    if(paced.queued!=std::chrono::steady_clock::time_point{}) {
+        paced_native=std::exchange(paced.queued,{});
+        paced_ready=std::exchange(paced.ready,{});
+    }
+    lock.unlock();
+    if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate_pending=true;ao_history.valid=false;fsr_valid=false;return;}
+    if(result==VK_SUBOPTIMAL_KHR)recreate_pending=true;
+    else checked(result,"present paced image");
+}
+void VulkanRenderer::State::pacer_loop() {
+    using Clock=std::chrono::steady_clock;
+    std::unique_lock lock(pacer_mutex);
+    for(;;) {
+        pacer_signal.wait(lock,[&]{return pacer_stop||paced.pending;});
+        if(!paced.pending)return;
+        const auto job=paced;
+        lock.unlock();
+        auto result=vkWaitForFences(device,1,&job.done,VK_TRUE,UINT64_MAX);
+        // The midpoint is ready to show; space the native image by half the interval between pairs.
+        const auto ready=Clock::now();
+        if(result==VK_SUCCESS) {
+            const double since=std::chrono::duration<double,std::milli>(ready-pacer_previous).count();
+            if(pacer_previous==Clock::time_point{}||since>250)pacer_period_ms=0; // a stall or a fresh start
+            else pacer_period_ms=pacer_period_ms>0?pacer_period_ms*.9+std::min(since,pacer_period_ms*1.5)*.1:since;
+            pacer_previous=ready;
+            if(pacer_period_ms>0)std::this_thread::sleep_until(ready+std::chrono::duration<double,std::milli>(pacer_period_ms*.5));
+            VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};info.waitSemaphoreCount=1;info.pWaitSemaphores=&job.wait;
+            info.swapchainCount=1;info.pSwapchains=&job.swapchain;info.pImageIndices=&job.image;
+            std::lock_guard queue(queue_mutex);
+            result=vkQueuePresentKHR(present_queue,&info);
+        }
+        const auto queued=Clock::now();
+        lock.lock();
+        paced.pending=false;paced.result=result;paced.ready=ready;paced.queued=queued;
+        pacer_signal.notify_all();
+    }
+}
+bool VulkanRenderer::State::present_one(VkFence paced_after) {
     if(!acquired||!frame_rendered)return false;
     const auto complete=swap_images[image_index].complete;
+    if(paced_after) {
+        {
+            std::lock_guard lock(pacer_mutex);
+            paced=PacedPresent{swapchain,image_index,complete,paced_after,true};
+            if(!pacer.joinable())pacer=std::thread([this]{pacer_loop();});
+        }
+        pacer_signal.notify_all();
+        acquired=false;frame_rendered=false;frame_index=(frame_index+1)%static_cast<std::uint32_t>(frames.size());
+        presented=true;return true;
+    }
     VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};info.waitSemaphoreCount=1;info.pWaitSemaphores=&complete;info.swapchainCount=1;info.pSwapchains=&swapchain;info.pImageIndices=&image_index;
-    const auto result=vkQueuePresentKHR(present_queue,&info);
+    VkResult result;
+    {
+        std::lock_guard queue(queue_mutex);
+        result=vkQueuePresentKHR(present_queue,&info);
+    }
     // The replay records intervals only for frames that reached presentation.
     if(result==VK_ERROR_OUT_OF_DATE_KHR){frames[frame_index].timed=false;ao_history.valid=false;}
     acquired=false;frame_rendered=false;frame_index=(frame_index+1)%static_cast<std::uint32_t>(frames.size());
@@ -677,7 +743,11 @@ void VulkanRenderer::State::finish_commands(VkCommandBuffer command,bool wait) {
     if(!immediate_recording||command!=immediate_command)throw std::runtime_error("Vulkan command batch ownership mismatch");
     checked(vkEndCommandBuffer(command),"end upload command");immediate_recording=false;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command;
-    checked(vkResetFences(device,1,&immediate_fence),"reset upload fence");checked(vkQueueSubmit(graphics_queue,1,&submit,immediate_fence),"submit upload command");
+    checked(vkResetFences(device,1,&immediate_fence),"reset upload fence");
+    {
+        std::lock_guard queue(queue_mutex);
+        checked(vkQueueSubmit(graphics_queue,1,&submit,immediate_fence),"submit upload command");
+    }
     // All non-frame batches are synchronous: callbacks may mutate/free their source immediately.
     (void)wait;checked(vkWaitForFences(device,1,&immediate_fence,VK_TRUE,UINT64_MAX),"finish upload command");
 }
@@ -978,6 +1048,18 @@ void VulkanRenderer::readback_ao(std::span<float> guide) {
                      std::size_t(state_->scene_target.extent.width)*4*sizeof(float),true);
 }
 VulkanRenderer::FrameCounts VulkanRenderer::frame_counts() const noexcept{return state_->frame_counts;}
+std::int64_t VulkanRenderer::generated_present_ns() const noexcept {
+    const auto at=state_->generated_presented;
+    return at==decltype(at){}?0:std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+}
+std::int64_t VulkanRenderer::paced_native_present_ns() const noexcept {
+    const auto at=state_->paced_native;
+    return at==decltype(at){}?0:std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+}
+std::int64_t VulkanRenderer::paced_midpoint_ready_ns() const noexcept {
+    const auto at=state_->paced_ready;
+    return at==decltype(at){}?0:std::chrono::duration_cast<std::chrono::nanoseconds>(at.time_since_epoch()).count();
+}
 void VulkanRenderer::readback_generated(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch,false,true);}
 bool VulkanRenderer::present(){return state_->present();}
 bool VulkanRenderer::frame_ready() const noexcept{return state_->acquired&&state_->frame_rendered;}
