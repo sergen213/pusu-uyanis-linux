@@ -55,6 +55,7 @@
 !/checks/*.cpp
 !/checks/cutscene_camera.py
 !/checks/game_cli.py
+!/checks/live_settings.py
 !/checks/importer_cleanup.py
 !/checks/menu_viewport.py
 !/checks/game_replay.py

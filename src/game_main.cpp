@@ -1263,7 +1263,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         renderer.render(scene, interface.draw_data());
         if (!script_shot.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             const auto shot = screenshot(window, renderer.vulkan());
-            std::filesystem::rename(shot, script->directory / (script_shot + ".png"));
+            std::filesystem::copy_file(shot, script->directory / (script_shot + ".png"), std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::remove(shot);
             script_shot.clear();
         }
         if (capture_screen && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
