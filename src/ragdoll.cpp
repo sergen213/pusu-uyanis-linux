@@ -63,6 +63,8 @@ constexpr float max_lift = 48; // Game units: a little under half a body height.
 // deeper; it may be lifted further while its pelvis stays below this height
 // over the centre of the standing hull, so a body is never put on top of a wall.
 constexpr float max_buried_lift = 96, lift_over_standing = 24;
+// An actor standing on a brush it ignores (a wall top) can have its feet this deep in it.
+constexpr float max_feet_sink = 36;
 constexpr float degrees = JPH_PI / 180.0f;
 
 // Powered dying bodies. The joint motors follow the clip at full strength for
@@ -83,6 +85,25 @@ constexpr unsigned hit_steps = 30;        // A hit part goes weak for 0.5 s.
 // that the part visibly gives way against them.
 constexpr float dying_hit = 1.5f;
 constexpr unsigned stagger_steps = 36;    // A blast weakens the whole body for 0.6 s.
+// Friction of a body on the ground or a prop: clothes on stone and earth. A body lying
+// on a slope up to about 38 degrees stays where it fell; steeper ground lets it slide.
+constexpr float ground_friction = .8f;
+// A planted foot slips more easily, so a round in a leg still swings it.
+constexpr float foot_friction = .4f;
+// A round turns and jerks the part it hits at full strength; it moves the body as a whole
+// (its centre of mass) by at most this much (kg m/s, for a 75 kg body), never upwards.
+// Rounds that follow quickly share the allowance, which comes back at `carry_rate` per second.
+constexpr float shot_carry = 60, carry_rate = 45;
+// All rounds that reach one body within a moment (a shotgun's pellets, a burst) share
+// `shot_jolt` kg m/s for the part they hit, coming back at `jolt_rate` per second.
+constexpr float shot_jolt = 150, jolt_rate = 600;
+// A dying man collapses where he stands; he does not topple off a ledge. While the body
+// touches something and is awake, its centre of mass is kept above ground no deeper than
+// `brace_depth` below it with a capped horizontal push (`brace_force` of its weight).
+// The ground is also looked for where the centre is heading `brace_lookahead` seconds from
+// now (at most `brace_reach` units ahead), so the push starts before the edge is reached.
+constexpr float brace_depth = 110, brace_frequency = 2.0f, brace_force = 1.5f;
+constexpr float brace_lookahead = .35f, brace_reach = 60, brace_margin = 24;
 
 constexpr ObjectLayer layer_level = 0, layer_prop = 1, layer_corpse = 2;
 constexpr BroadPhaseLayer broad_static(0), broad_moving(1);
@@ -475,9 +496,14 @@ struct Corpse {
     // Powered while the dying clip plays (see RagdollWorld::State::drive).
     bool powered{}, has_target{};
     float mass{}, progress{};
+    float carry{shot_carry};        // Push rounds may still give the whole body (kg m/s, 75 kg body).
+    float jolt{shot_jolt};          // Impulse rounds may still give the parts they hit (kg m/s, 75 kg body).
     std::vector<int> joint;         // Per part: index into `joints`, -1 for the pelvis.
     std::vector<Mat44> target;      // Per part: the clip's bone frame in game units.
     V3 previous_target{};           // The clip's pelvis one step earlier.
+    V3 anchor{};                    // Centre of mass when it was last over ground (see State::brace).
+    bool anchored{};
+    float braced{};                 // PUSU_RAGDOLL_LOG=3: ledge brace force in the last step, N.
     std::vector<unsigned> weak;     // Per part: steps of a hit still weakening its joint.
     unsigned hit{}, stagger{};      // Steps of a hit anywhere, and of a blast.
     bool trunk{};                   // The last hit was in the pelvis, spine or chest: the whole body gives way.
@@ -593,17 +619,18 @@ struct RagdollWorld::State {
                         return ValidateResult::RejectAllContactsForThisBodyPair;
             return ValidateResult::AcceptAllContactsForThisBodyPair;
         }
-        void OnContactAdded(const Body& first, const Body& second, const ContactManifold& manifold, ContactSettings&) override {
+        void OnContactAdded(const Body& first, const Body& second, const ContactManifold& manifold, ContactSettings& settings) override {
             if (state->log > 1) state->deepest_contact = std::max(state->deepest_contact, manifold.mPenetrationDepth);
-            touch(first, second, manifold);
+            touch(first, second, manifold, settings);
         }
-        void OnContactPersisted(const Body& first, const Body& second, const ContactManifold& manifold, ContactSettings&) override {
-            touch(first, second, manifold);
+        void OnContactPersisted(const Body& first, const Body& second, const ContactManifold& manifold, ContactSettings& settings) override {
+            touch(first, second, manifold, settings);
         }
         // A dying body that rests on the level or a prop somewhere can push itself.
-        void touch(const Body& first, const Body& second, const ContactManifold& manifold) {
+        void touch(const Body& first, const Body& second, const ContactManifold& manifold, ContactSettings& settings) {
             const bool a = first.GetObjectLayer() == layer_corpse, b = second.GetObjectLayer() == layer_corpse;
             if (a == b) return;
+            settings.mCombinedFriction = (a ? first : second).GetFriction();
             const Body& body = a ? first : second;
             const auto owner = static_cast<std::uint32_t>(body.GetUserData());
             auto& list = state->supported;
@@ -644,17 +671,7 @@ struct RagdollWorld::State {
         physics.SetSimShapeFilter(&open_simulation);
         const char* value = std::getenv("PUSU_RAGDOLL_LOG");
         log = value && *value ? std::atoi(value) : 0;
-        if (const char* text = std::getenv("PUSU_RAGDOLL_EXPERIMENT")) {
-            const std::string_view flags(text);
-            experiment.noroot = flags.find("noroot") != std::string_view::npos;
-            experiment.noshot = flags.find("noshot") != std::string_view::npos;
-            experiment.nomotor = flags.find("nomotor") != std::string_view::npos;
-            if (const auto at = flags.find("friction="); at != std::string_view::npos) experiment.friction = std::strtof(text + at + 9, nullptr);
-        }
     }
-    // Diagnosis only (agent/ragdoll3 step 1): PUSU_RAGDOLL_EXPERIMENT=noroot,noshot,nomotor,friction=F
-    // switches one cause off at a time.
-    struct Experiment { bool noroot{}, noshot{}, nomotor{}; float friction{-1}; } experiment;
 
     BodyInterface& bodies() { return physics.GetBodyInterfaceNoLock(); }
 
@@ -665,11 +682,10 @@ struct RagdollWorld::State {
         stats.level_build_ms = level.milliseconds;
         if (!level.shape) return;
         BodyCreationSettings settings(level.shape, RVec3::sZero(), Quat::sIdentity(), EMotionType::Static, layer_level);
-        // Combined with a body part's .5 this gives about .39: a body slides down
-        // anything steeper than 21 degrees. Stairs are often covered by an invisible
-        // ramp that the player walks on (27 degrees in surlar_2), so a body slides down
-        // the flight as it would tumble over the steps instead of sticking to the ramp.
-        settings.mFriction = experiment.friction >= 0 ? experiment.friction : .3f;
+        // A body touching the level or a prop uses its own part's friction (Contacts::touch,
+        // ground_friction and foot_friction). The old .3 here (.39 with a body part) let a body
+        // lying on the invisible 27 degree ramp over a flight of stairs slide its whole length.
+        settings.mFriction = .3f;
         settings.mRestitution = 0;
         level_body = bodies().CreateAndAddBody(settings, EActivation::DontActivate);
         level_shape = level.shape;
@@ -755,6 +771,56 @@ struct RagdollWorld::State {
         const float t = std::clamp((progress - fade_begin) / (fade_end - fade_begin), 0.0f, 1.0f);
         return 1 - t * t * (3 - 2 * t);
     }
+    struct GroundLayers final : ObjectLayerFilter {
+        bool ShouldCollide(ObjectLayer layer) const override { return layer == layer_level || layer == layer_prop; }
+    };
+    // Keeps a dying body from toppling off a ledge (see brace_depth). True when it pushed.
+    bool brace(Corpse& corpse) {
+        auto& interface = bodies();
+        V3 centre = V3::sZero(), velocity = V3::sZero();
+        for (std::size_t p = 0; p != corpse.bodies.size(); ++p) {
+            const float mass = corpse.model->parts[p].mass;
+            centre += V3(interface.GetCenterOfMassPosition(corpse.bodies[p])) * mass;
+            velocity += interface.GetLinearVelocity(corpse.bodies[p]) * mass;
+        }
+        centre /= corpse.mass;
+        velocity /= corpse.mass;
+        corpse.braced = 0;
+        // Ground under the centre of mass, and under where it is heading in the next third of a second.
+        V3 ahead(velocity.GetX(), velocity.GetY(), 0);
+        ahead *= brace_lookahead;
+        if (ahead.Length() > brace_reach * unit) ahead = ahead.Normalized() * (brace_reach * unit);
+        else if (ahead.Length() > brace_margin * unit * .05f && ahead.Length() < brace_margin * unit)
+            ahead = ahead.Normalized() * (brace_margin * unit);
+        const auto grounded = [&](Vec3Arg from) {
+            AnyHitCollisionCollector<CastRayCollector> ground;
+            physics.GetNarrowPhaseQuery().CastRay(RRayCast(RVec3(from), V3(0, 0, -brace_depth * unit)), RayCastSettings(), ground, {},
+                                                  GroundLayers(), {}, open_queries);
+            return ground.HadHit();
+        };
+        if (grounded(centre) && grounded(centre + ahead)) {
+            // Only a place with ground all round becomes the place to come back to, so a body
+            // creeping towards an edge is not followed over it.
+            const float r = brace_margin * unit;
+            if (grounded(centre + V3(r, 0, 0)) && grounded(centre - V3(r, 0, 0)) && grounded(centre + V3(0, r, 0)) &&
+                grounded(centre - V3(0, r, 0))) {
+                corpse.anchor = centre;
+                corpse.anchored = true;
+            }
+            return false;
+        }
+        if (!corpse.anchored) return false;
+        const float omega = 2 * JPH_PI * brace_frequency;
+        V3 push = ((corpse.anchor - centre) * (omega * omega) - velocity * (2 * omega)) * corpse.mass;
+        push = V3(push.GetX(), push.GetY(), 0);
+        const float most = brace_force * corpse.mass * gravity;
+        if (push.Length() > most) push = push.Normalized() * most;
+        if (push.IsNaN()) return false;
+        for (std::size_t p = 0; p != corpse.bodies.size(); ++p)
+            interface.AddForce(corpse.bodies[p], push * (corpse.model->parts[p].mass / corpse.mass));
+        corpse.braced = push.Length();
+        return true;
+    }
     // Before one step: points the joint motors of a powered corpse at the clip's
     // pose for the end of the step and pushes its pelvis after the clip's pelvis.
     void drive(Corpse& corpse, double time_ms, RagdollDriver* driver) {
@@ -781,8 +847,8 @@ struct RagdollWorld::State {
         }
         for (const BodyID body : corpse.bodies) interface.ActivateBody(body);
         if (!corpse.has_target) return;
-        float power = experiment.nomotor ? 0.0f : strength(corpse.progress);
-        float root = experiment.noroot ? 0.0f : strength(corpse.progress) * strength(corpse.progress);
+        float power = strength(corpse.progress);
+        float root = power * power;
         if (corpse.stagger) { --corpse.stagger; power *= .2f; root = 0; }
         if (corpse.hit) {
             // A round in the trunk staggers the whole body; one in a limb only lets the body sway.
@@ -826,7 +892,8 @@ struct RagdollWorld::State {
             }
         }
         // Without a foothold a body cannot steer itself: in the air it only falls.
-        if (root <= 0 || std::find(was_supported.begin(), was_supported.end(), corpse.owner) == was_supported.end()) return;
+        if (std::find(was_supported.begin(), was_supported.end(), corpse.owner) == was_supported.end()) return;
+        if (brace(corpse) || root <= 0) return;
         // The pelvis: a capped horizontal spring after the clip's pelvis and a
         // capped turn towards its orientation. Nothing holds the body up.
         const BodyID pelvis = corpse.bodies[0];
@@ -877,10 +944,10 @@ struct RagdollWorld::State {
         }
         const V3 at = V3(interface.GetPosition(corpse.bodies[0])) / unit;
         const V3 velocity = interface.GetLinearVelocity(corpse.bodies[0]) / unit;
-        std::fprintf(stderr, "rdstep %u %u %.1f %d %.3f %.1f %.1f %.1f %.1f %.1f %.1f %u %.1f %x %.2f %.0f %.0f %.0f\n",
+        std::fprintf(stderr, "rdstep %u %u %.1f %d %.3f %.1f %.1f %.1f %.1f %.1f %.1f %u %.1f %x %.2f %.0f %.0f %.0f %.0f\n",
                      corpse.owner, corpse.logged, time_ms, corpse.powered ? 1 : 0, corpse.progress, at.GetX(), at.GetY(),
                      at.GetZ(), velocity.GetX(), velocity.GetY(), velocity.GetZ(), fastest_part, fastest / unit,
-                     corpse.touching, corpse.penetration / unit, corpse.root_push, corpse.root_twist, motor / step_seconds);
+                     corpse.touching, corpse.penetration / unit, corpse.root_push, corpse.root_twist, motor / step_seconds, corpse.braced);
     }
 
     void step(unsigned count, std::uint64_t first, RagdollDriver* driver) {
@@ -891,9 +958,14 @@ struct RagdollWorld::State {
             was_supported.swap(supported); // Contacts of the last step.
             supported.clear();
             if (log > 2)
-                for (auto& corpse : corpses) { corpse.touching = 0; corpse.penetration = corpse.root_push = corpse.root_twist = 0; }
-            for (auto& corpse : corpses)
-                if (corpse.simulated && corpse.powered) drive(corpse, time_ms, driver);
+                for (auto& corpse : corpses) { corpse.touching = 0; corpse.penetration = corpse.root_push = corpse.root_twist = corpse.braced = 0; }
+            for (auto& corpse : corpses) {
+                if (!corpse.simulated) continue;
+                if (corpse.powered) drive(corpse, time_ms, driver);
+                // A limp body lying on a ledge is held there too until it rests.
+                else if (corpse.awake && std::find(was_supported.begin(), was_supported.end(), corpse.owner) != was_supported.end())
+                    brace(corpse);
+            }
             deepest_contact = 0;
             physics.Update(step_seconds, 1, &temporary, &jobs);
             ++stats.steps;
@@ -920,6 +992,8 @@ struct RagdollWorld::State {
                 ++corpse.awake_steps;
                 if (corpse.ease_steps) --corpse.ease_steps;
                 if (log > 2) log_step(corpse, time_ms);
+                corpse.carry = std::min(shot_carry, corpse.carry + carry_rate * step_seconds);
+                corpse.jolt = std::min(shot_jolt, corpse.jolt + jolt_rate * step_seconds);
                 if (log > 1 && corpse.awake_steps <= 60) {
                     unsigned fastest_part = 0;
                     float fastest = 0;
@@ -1143,7 +1217,11 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
         }
     }
     float lift = 0;
-    if (!request.powered) { // A powered body starts from the first, standing frame of the clip.
+    {
+        // A powered body starts from the standing frame of the clip. The game can leave an
+        // actor standing with its feet sunk into a brush it ignores (the top of a wall, a
+        // kerb): the solver would squeeze such legs out sideways, over the edge. It starts
+        // on top instead. A foot a little inside a slope is left to the solver.
         const SpecifiedObjectLayerFilter solid(layer_level);
         const CollideShapeSettings settings;
         const auto deepest = [&](float raised) {
@@ -1159,11 +1237,30 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
             }
             return worst;
         };
-        const float tolerance = 1.5f * unit;
+        const float tolerance = (request.powered ? 4.0f : 1.5f) * unit;
         float limit = max_lift;
         if (request.standing)
             limit = std::clamp(request.standing->z + lift_over_standing - now[0].GetTranslation().GetZ(), max_lift, max_buried_lift);
-        if (const float buried = deepest(0); buried > tolerance) {
+        // A powered body is lifted only when the actor's feet themselves stand sunk into the top
+        // of a brush, at most `max_feet_sink` deep. A seated or kneeling actor whose legs reach
+        // into a desk or a crate keeps its place.
+        bool feet_inside = !request.powered;
+        if (request.powered && request.standing && request.hull.maximum.z > request.hull.minimum.z) {
+            const float base = request.standing->z + request.hull.minimum.z;
+            // Well above the hull's base: a hull a unit or two into the floor is not "inside".
+            const V3 feet = V3(request.standing->x, request.standing->y, base + 8) * unit;
+            AllHitCollisionCollector<CollidePointCollector> inside;
+            s.physics.GetNarrowPhaseQuery().CollidePoint(RVec3(feet), inside, {}, solid, {}, s.open_queries);
+            for (const auto& hit : inside.mHits) {
+                SubShapeID remainder;
+                const Shape* brush = s.level_shape->GetLeafShape(hit.mSubShapeID2, remainder);
+                if (!brush) continue;
+                const float top = (brush->GetLocalBounds().mMax.GetZ() + brush->GetCenterOfMass().GetZ()) / unit;
+                if (s.log) std::fprintf(stderr, "ragdoll: %u feet %.0f units into a brush\n", request.owner, top - base);
+                feet_inside |= top - base <= max_feet_sink;
+            }
+        }
+        if (const float buried = feet_inside ? deepest(0) : 0.0f; buried > tolerance) {
             for (lift = 2; lift <= limit; lift += 2)
                 if (deepest(lift) <= tolerance) break;
             if (lift > limit) lift = 0; // Inside a wall rather than a floor: the solver pushes it out sideways.
@@ -1216,7 +1313,8 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
         settings.mMotionQuality = EMotionQuality::LinearCast;   // Thin limbs must not pass through floors.
         settings.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
         settings.mMassPropertiesOverride.mMass = part.mass;
-        settings.mFriction = .5f;
+        // On the ground or a prop each part has its own friction (Contacts::touch).
+        settings.mFriction = part.role == Role::foot ? foot_friction : ground_friction;
         settings.mRestitution = 0;
         settings.mLinearDamping = .15f;
         settings.mAngularDamping = .55f;
@@ -1327,6 +1425,13 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
     corpse.start = now[0].GetTranslation() - V3(0, 0, lift);
     corpse.raised = lift;
     corpse.passable = std::move(passable);
+    {
+        // The place the actor stood is ground the body may always be held back over.
+        V3 centre = V3::sZero();
+        for (std::size_t p = 0; p != parts; ++p) centre += now[p].GetTranslation() * (model->parts[p].mass * unit);
+        corpse.anchor = centre / std::max(corpse.mass, 1e-3f);
+        corpse.anchored = true;
+    }
     corpse.ease_total = lift > 0 ? std::clamp(static_cast<unsigned>(lift / 2), ease_steps, max_ease_steps) : 0;
     corpse.ease_steps = corpse.ease_total;
     corpse.simulated = corpse.awake = true;
@@ -1509,12 +1614,27 @@ bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance,
     Corpse* corpse = s.find(static_cast<std::uint32_t>(interface.GetUserData(hit.mBodyID)));
     if (!corpse || !corpse->simulated) return false;
     s.wake(*corpse);
-    if (s.experiment.noshot) impulse = 0;
-    interface.AddImpulse(hit.mBodyID, along * (impulse * (corpse->powered ? dying_hit : 1.0f)), ray.GetPointOnRay(hit.mFraction));
+    const float given = std::min(impulse * (corpse->powered ? dying_hit : 1.0f), std::max(0.0f, corpse->jolt) * corpse->mass / 75.0f);
+    corpse->jolt -= given * 75.0f / corpse->mass;
+    const V3 push = along * given;
+    interface.AddImpulse(hit.mBodyID, push, ray.GetPointOnRay(hit.mFraction));
+    {
+        // The part takes the whole round; the body keeps only a small, level or downward push.
+        // The rest is taken back evenly from every part (at its centre of mass), which
+        // leaves the turn and the jerk of the hit part as they are.
+        const float scale = corpse->mass / 75.0f;
+        V3 keep(push.GetX(), push.GetY(), std::min(push.GetZ(), 0.0f));
+        const float allowed = std::max(0.0f, corpse->carry) * scale;
+        if (keep.Length() > allowed) keep = keep.NormalizedOr(V3::sZero()) * allowed;
+        corpse->carry -= keep.Length() / scale;
+        const V3 back = keep - push;
+        for (std::size_t p = 0; p != corpse->bodies.size(); ++p)
+            interface.AddImpulse(corpse->bodies[p], back * (corpse->model->parts[p].mass / corpse->mass));
+    }
     if (s.log > 2) {
         const auto part = static_cast<std::size_t>(std::find(corpse->bodies.begin(), corpse->bodies.end(), hit.mBodyID) - corpse->bodies.begin());
         std::fprintf(stderr, "rdimpulse %u shot %zu %.1f %.3f %.3f %.3f %d\n", corpse->owner, part,
-                     impulse * (corpse->powered ? dying_hit : 1.0f), along.GetX(), along.GetY(), along.GetZ(), corpse->powered ? 1 : 0);
+                     given, along.GetX(), along.GetY(), along.GetZ(), corpse->powered ? 1 : 0);
     }
     if (corpse->powered) {
         // The part that is hit and the joint above it give way, then the clip pulls them back.

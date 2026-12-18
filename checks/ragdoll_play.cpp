@@ -46,6 +46,10 @@ struct RagdollPlayProbe {
         std::string rate = "60", aim = "chest", from = "any", when = "now";
         WeaponKind weapon = WeaponKind::magnum;
         int after = 2, dir = 0, delay = 1500;
+        // --limit TRAVEL,DROP: fail when the drawn pelvis ends further than TRAVEL from where
+        // the enemy died, or more than DROP below it (it went over an edge), or no kill happened.
+        float max_travel = -1, max_drop = -1;
+        bool failed = false;
         std::vector<std::uint32_t> bots;
     };
 
@@ -231,7 +235,7 @@ struct RagdollPlayProbe {
         return true;
     }
 
-    static void kill(Game& g, std::uint32_t bot, const Options& o, const std::string& source) {
+    static void kill(Game& g, std::uint32_t bot, Options& o, const std::string& source) {
         Pace pace{o.rate, 12345u + bot * 7919u + std::uint32_t(o.dir) * 104729u};
         GameInput input{};
         auto* player = g.actors_.player();
@@ -339,7 +343,7 @@ struct RagdollPlayProbe {
             }
         }
         (void)last_magazine_tick;
-        if (!kill_tick) { std::fprintf(stderr, "death-end %u\n", bot); return; }
+        if (!kill_tick) { std::fprintf(stderr, "death-end %u\n", bot); o.failed = o.max_travel >= 0; return; }
         // Drawn pelvis: highest rise, fastest climb, travel.
         float rise = 0, climb = 0, path = 0;
         for (std::size_t i = 1; i < trail.size(); ++i) {
@@ -358,6 +362,11 @@ struct RagdollPlayProbe {
                      death_at.x, death_at.y, death_at.z, death_slope, death_steep, death_speed, state_at_death.c_str(), a->animation.c_str(),
                      before, after, g.ragdolls_ ? int(e.ragdoll.state == State::active) : -1, rise, climb, path, length(moved),
                      std::hypot(moved.x, moved.y), moved.z, rest.z - rest_floor, spot.x, spot.y, spot.z, length(hull_last - death_at));
+        if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop)) {
+            std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f (limit %.0f), dropped %.0f (limit %.0f)\n", bot,
+                         length(moved), o.max_travel, -moved.z, o.max_drop);
+            o.failed = true;
+        }
         std::fprintf(stderr, "death-end %u\n", bot);
     }
 };
@@ -410,6 +419,10 @@ int main(int argc, char** argv) {
         else if (a == "--after") o.after = std::stoi(value());
         else if (a == "--dir") o.dir = std::stoi(value());
         else if (a == "--delay") o.delay = std::stoi(value());
+        else if (a == "--limit") {
+            const auto v = value();
+            if (std::sscanf(v.c_str(), "%f,%f", &o.max_travel, &o.max_drop) != 2) throw std::runtime_error("--limit TRAVEL,DROP");
+        }
         else if (a == "--weapon") {
             const auto w = value();
             o.weapon = w == "cz75" ? pusu::WeaponKind::cz75 : w == "uzi" ? pusu::WeaponKind::uzi : w == "ak101" ? pusu::WeaponKind::ak101 :
@@ -428,5 +441,5 @@ int main(int argc, char** argv) {
         game.update(0, {});
         Probe::kill(game, bot, o, label);
     }
-    return 0;
+    return o.failed ? 1 : 0;
 }

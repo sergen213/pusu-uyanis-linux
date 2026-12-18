@@ -2,9 +2,10 @@
 
   ragdoll_play.py sweep BUILD DATA OUT.jsonl SOURCES RATES AIMS FROMS WHENS WEAPONS [probe options...]
       kills every enemy of each source under every combination, headless, with PUSU_RAGDOLL_LOG=3,
-      and stores one row per death; PUSU_RAGDOLL_EXPERIMENT is passed through and recorded
-  ragdoll_play.py report OUT.jsonl...
-      pairs each death with its experiment twins and counts launches per cause
+      and stores one row per death (the same deaths each time: pacing and AI are seeded)
+  ragdoll_play.py report BEFORE.jsonl AFTER.jsonl
+      pairs the same deaths of two builds and counts launches: upward pelvis speed over 100 u/s
+      after the first contact, over 60 units airborne, or over 200 units of travel
 
 SOURCES: comma list of chapters (1-14) or .psv save paths. Run heavy jobs through the
 machine's memory-capped wrapper; no GPU or window is used.
@@ -94,7 +95,6 @@ def sweep(argv):
     build, data, out = argv[0], argv[1], argv[2]
     sources, rates, aims, froms, whens, weapons = (a.split(',') for a in argv[3:9])
     extra = argv[9:]
-    experiment = os.environ.get('PUSU_RAGDOLL_EXPERIMENT', '')
     probe = os.path.join(build, 'bin', 'check_ragdoll_play')
     def one(job):
         src, rate, aim, frm, when, weapon = job
@@ -102,39 +102,26 @@ def sweep(argv):
             env = dict(os.environ, PUSU_RAGDOLL_LOG='3')
             subprocess.run([probe, data, src, '--kill', '--rate', rate, '--aim', aim, '--from', frm, '--when', when,
                             '--weapon', weapon] + extra, stdout=log, stderr=subprocess.STDOUT, env=env, check=False)
-            return parse(log.name, tag='|'.join(job) + '|' + experiment)
+            return parse(log.name, tag='|'.join(job) + '|')
     jobs = list(itertools.product(sources, rates, aims, froms, whens, weapons))
     with open(out, 'a') as f, cf.ThreadPoolExecutor(int(os.environ.get('JOBS', '4'))) as pool:
         for rows in pool.map(one, jobs):
             for r in rows: f.write(json.dumps(r) + '\n')
 
-def report(files):
-    rows = [json.loads(l) for f in files for l in open(f)]
-    by = collections.defaultdict(dict)
-    for r in rows:
-        if 'vz_up' not in r: continue
-        parts = r['tag'].split('|'); exp = parts[-1]; key = ('|'.join(parts[:-1]), r['bot'])
-        by[key][exp] = r
-    exps = sorted({e for v in by.values() for e in v})
-    print('experiments', exps, 'pairs', sum(1 for v in by.values() if len(v) == len(exps)))
-    def bad(r):  # A launch: upward pelvis speed after contact > 100 u/s, airborne travel > 60, or travel > 200.
-        return r['vz_up'] > 100 or r['air'] > 60 or r['travel'] > 200
-    for e in exps:
-        v = [x[e] for x in by.values() if e in x]
-        def q(k, p): s = sorted(r[k] for r in v); return s[int(p * (len(s) - 1))]
-        print(f"[{e or 'base':10}] n {len(v):5} vz_up p50/p99/max {q('vz_up',.5):5.0f} {q('vz_up',.99):5.0f} {q('vz_up',1):5.0f} | air p99/max {q('air',.99):5.0f} {q('air',1):5.0f} | travel p50/p99/max {q('travel',.5):4.0f} {q('travel',.99):4.0f} {q('travel',1):4.0f} | peak part p50/max {q('peak',.5):5.0f} {q('peak',1):5.0f} | launches {sum(bad(r) for r in v)}")
-    base = [x for x in by.values() if '' in x and len(x) > 1]
-    for e in exps:
-        if not e: continue
-        pairs = [(x[''], x[e]) for x in base if e in x]
-        launches = [(a, b) for a, b in pairs if bad(a)]
-        fixed = [(a, b) for a, b in launches if not bad(b)]
-        print(f"  {e}: base launches {len(launches)}, gone with {e}: {len(fixed)}; mean travel {sum(a['travel'] for a,b in launches)/max(1,len(launches)):.0f} -> {sum(b['travel'] for a,b in launches)/max(1,len(launches)):.0f}; mean vz_up {sum(a['vz_up'] for a,b in pairs)/max(1,len(pairs)):.1f} -> {sum(b['vz_up'] for a,b in pairs)/max(1,len(pairs)):.1f}")
-        per = collections.Counter(a['summary'].split()[4] for a, b in launches)
-        gone = collections.Counter(a['summary'].split()[4] for a, b in fixed)
-        for name, n in per.most_common(10): print(f"     {name:22} launches {n:3} gone {gone[name]:3}")
+def report(before, after):
+    def bad(r): return r['vz_up'] > 100 or r['air'] > 60 or r['travel'] > 200
+    def load(path): return {(r['tag'].rsplit('|', 1)[0], r['bot']): r for r in map(json.loads, open(path)) if 'vz_up' in r}
+    B, A = load(before), load(after)
+    keys = [k for k in B if k in A]
+    def q(rows, k, p): s = sorted(r[k] for r in rows); return s[int(p * (len(s) - 1))]
+    for name, rows in (('before', [B[k] for k in keys]), ('after', [A[k] for k in keys])):
+        print(f"{name:6} deaths {len(rows):5} launches {sum(bad(r) for r in rows):4} | upward speed p99/max {q(rows,'vz_up',.99):4.0f} "
+              f"{q(rows,'vz_up',1):4.0f} | airborne p99/max {q(rows,'air',.99):4.0f} {q(rows,'air',1):4.0f} | travel p50/p99/max "
+              f"{q(rows,'travel',.5):4.0f} {q(rows,'travel',.99):4.0f} {q(rows,'travel',1):4.0f}")
+    left = collections.Counter(A[k]['summary'].split()[4] for k in keys if bad(A[k]))
+    print('still launched:', ', '.join(f'{n} {c}' for n, c in left.most_common()) or 'none')
 
 if __name__ == '__main__':
     if len(sys.argv) > 2 and sys.argv[1] == 'sweep': sweep(sys.argv[2:])
-    elif len(sys.argv) > 2 and sys.argv[1] == 'report': report(sys.argv[2:])
+    elif len(sys.argv) == 4 and sys.argv[1] == 'report': report(sys.argv[2], sys.argv[3])
     else: sys.exit(__doc__)
