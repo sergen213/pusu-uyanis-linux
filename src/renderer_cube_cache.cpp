@@ -18,6 +18,9 @@
 #endif
 #include <sys/stat.h>
 #include <system_error>
+#ifdef _WIN32 // platform
+#include <openssl/sha.h>
+#endif
 
 namespace pusu {
 using CubeCacheFd=cube_cache_detail::Fd;
@@ -377,6 +380,16 @@ PrivateCubeCache::PrivateCubeCache(fs::path cache_root,std::string_view normaliz
         for(const auto& part:shape_path)if(part.native().size()>200||!cube_cache_component(part.native()))
 #endif
             throw std::runtime_error("Private cubemap shape key has an invalid component");
+#ifdef _WIN32 // platform: keep cache paths under MAX_PATH; a long probe-shape leaf becomes a fixed-length digest
+        if(shape_path.filename().native().size()>40){
+            const auto leaf=shape_path.filename().string();
+            unsigned char digest[SHA256_DIGEST_LENGTH];
+            SHA256(reinterpret_cast<const unsigned char*>(leaf.data()),leaf.size(),digest);
+            char text[33]{};
+            for(int i=0;i<16;++i)std::snprintf(text+2*i,3,"%02x",digest[i]);
+            shape_path.replace_filename(std::string("h")+text);
+        }
+#endif
         level_/=shape_path;leaf_name_=level_.filename().string();dir_=root_/"textures"/"cubemaps"/level_;
         for(const auto& part:root_)if(part=="..")throw std::runtime_error("Private cubemap cache root contains parent traversal");
     }
