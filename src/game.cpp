@@ -8,7 +8,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -681,21 +680,6 @@ void Game::update(float seconds,const GameInput& supplied) {
         const bool image=std::exchange(pending_image_,false);
         if(checkpoint) load_named_checkpoint(name);
         else load_level(name,image);
-    }
-    // Diagnosis of the death/retry path (PUSU_DEATH_LOG=1): each retry/pause input and every player state change.
-    static const bool death_log=std::getenv("PUSU_DEATH_LOG")!=nullptr;
-    if(death_log) {
-        static int last_state=-2;static std::string last_level;static std::uint32_t last_start=0;
-        const auto* p=actors_.find(player_);const int state=p?p->combat_state:-1;
-        const auto clip=p?animation_controller(player_,0):ActorAnimationController{};
-        const bool dying=state==4||state==5;
-        if(supplied.retry||supplied.pause||state!=last_state||last_level!=level_name_||(dying&&clip.start_tick!=last_start)) {
-            std::fprintf(stderr,"death-log tick %u level %s retry_input %d pause_input %d state %d level_loaded %d menu %d processing %d input %d retry_checkpoint '%s' pending '%s' clip %.*s status %u start %u duration %u health %.2f\n",
-                game_tick_,level_name_.c_str(),int(supplied.retry),int(supplied.pause),state,int(level_!=nullptr),int(menu_),
-                int(processing_),int(input_processing_),retry_checkpoint_.c_str(),pending_level_.c_str(),
-                int(clip.clip.size()),clip.clip.data(),clip.status,clip.start_tick,clip.duration_ms,p?p->health:-1.f);
-            last_state=state;last_level=level_name_;last_start=clip.start_tick;
-        }
     }
     if((supplied.pause||supplied.retry)&&level_&&!menu_&&processing_) {
         const auto* player=actors_.find(player_);

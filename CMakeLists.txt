@@ -348,12 +348,6 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_death_retry>")
     set_tests_properties(death_retry PROPERTIES SKIP_RETURN_CODE 77)
-    # Real-play death probe: the AI kills the player, Enter retries (see checks/death_play.cpp).
-    add_executable(check_death_play checks/death_play.cpp)
-    target_link_libraries(check_death_play PRIVATE pusu_runtime)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(check_death_play PRIVATE -fno-access-control)
-    endif()
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)

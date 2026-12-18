@@ -955,10 +955,6 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             }
             const auto mouse = menu_mouse(window, x, y);
             const bool consumed = interface.input(event, mouse.point, mouse.outside);
-            if (std::getenv("PUSU_DEATH_LOG") && (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP))
-                std::fprintf(stderr, "death-log key %s scancode %d focused %d minimized %d consumed %d\n",
-                             event.type == SDL_KEYUP ? "up" : "down", int(event.key.keysym.scancode), int(focused),
-                             int(minimized), int(consumed));
             if (focused && !minimized && !consumed) {
                 // A short press and release can arrive in the same event pump.
                 if (!test && interface.action_pressed("screenshot", event)) capture_screen = true;
