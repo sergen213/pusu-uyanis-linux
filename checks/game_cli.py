@@ -117,8 +117,10 @@ def check(binary: Path) -> None:
                                  ("vulkan", "msaa=0\nfsr_upscale=1\ntemporal_upscale=1")):
             stale = f"renderer=vulkan\n{options}\n"
             settings.write_text(stale, encoding="utf-8")
+            # A normal start turns stale FSR choices off for this session and carries on
+            # (here it stops later, at the missing game data); the file stays as it was.
             rejected = run("--settings", str(settings), "--renderer", backend)
-            assert rejected.returncode != 0 and "fsr" in rejected.stderr.lower(), rejected.stderr
+            assert rejected.returncode != 0 and "fsr" not in rejected.stderr.lower(), rejected.stderr
             assert settings.read_text(encoding="utf-8") == stale
         missing = root / "missing-settings.ini"
         for backend in backends:

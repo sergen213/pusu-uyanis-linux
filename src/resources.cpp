@@ -323,22 +323,35 @@ bool AssetStore::use_enhanced_ui(const fs::path& directory) {
             if (size == 0 || size > resource_limit) return false;
         }
         const auto panoramas = pack.names("textures/3te_panorama");
+        if (!ui_root_.empty()) use_original_ui();
         ui_root_ = std::move(pack.root_);
         for (const auto name : names) {
             auto item = pack.files_.find(name);
+            const auto previous = files_.find(item->first);
+            replaced_.insert_or_assign(item->first, previous == files_.end() ? std::nullopt : std::optional<Entry>(previous->second));
             files_.insert_or_assign(item->first, Entry{std::move(item->second.relative), true});
         }
         // Optional backdrops may add images in this namespace, never replace game data.
         for (const auto& name : panoramas) {
             const fs::path file(name);
-            if (file.parent_path() == "textures/3te_panorama" && file.extension() == ".jpg")
-                files_.try_emplace(name, Entry{file, true});
+            if (file.parent_path() == "textures/3te_panorama" && file.extension() == ".jpg" &&
+                files_.try_emplace(name, Entry{file, true}).second)
+                replaced_.insert_or_assign(name, std::nullopt);
         }
         return true;
     } catch (const std::runtime_error&) {
         // A missing or unsafe optional pack must not prevent starting the original game.
         return false;
     }
+}
+
+void AssetStore::use_original_ui() {
+    for (auto& [name, previous] : replaced_) {
+        if (previous) files_.insert_or_assign(name, std::move(*previous));
+        else files_.erase(name);
+    }
+    replaced_.clear();
+    ui_root_.clear();
 }
 
 std::string_view AssetStore::panorama(std::string_view shader) const {

@@ -126,7 +126,7 @@ add_library(pusu_runtime STATIC
     src/renderer_vulkan.cpp src/renderer_vulkan_raster.cpp
     src/renderer_vulkan_quality.cpp src/renderer_vulkan_rt.cpp
     src/renderer_vulkan_water.cpp src/water.cpp
-    src/interface.cpp src/media.cpp src/scene_math.cpp)
+    src/interface.cpp src/live_settings.cpp src/media.cpp src/scene_math.cpp)
 add_dependencies(pusu_runtime pusu_vulkan_shaders)
 target_include_directories(pusu_runtime PRIVATE "${PUSU_SHADER_BINARY}")
 target_link_libraries(pusu_runtime PUBLIC pusu_core pusu_settings
@@ -338,6 +338,16 @@ if(BUILD_TESTING)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(check_ragdoll_steep PRIVATE -fno-access-control)
     endif()
+    # In-game settings pages and live apply without a GPU (imported data required).
+    add_executable(check_live_settings checks/live_settings.cpp)
+    target_link_libraries(check_live_settings PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_live_settings PRIVATE -fno-access-control -UNDEBUG)
+    endif()
+    add_test(NAME live_settings COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_live_settings>")
+    set_tests_properties(live_settings PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)

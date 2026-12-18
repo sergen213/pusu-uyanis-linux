@@ -1,6 +1,7 @@
 #include "gamepad.hpp"
 #include "game.hpp"
 #include "interface.hpp"
+#include "live_settings.hpp"
 #include "media.hpp"
 #include "renderer.hpp"
 #include "renderer_shared.hpp"
@@ -22,6 +23,8 @@
 #include <sys/stat.h>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -38,7 +41,7 @@ namespace {
 struct Options {
     std::filesystem::path data{pusu::user_data_directory() / "data"};
     std::filesystem::path settings{pusu::user_settings_file()};
-    std::filesystem::path report;
+    std::filesystem::path report, live_script;
     std::string renderer, chapter;
     bool list{}, capabilities{}, help{};
 };
@@ -63,6 +66,7 @@ Options options(int argc, char** argv) {
             result.report = value();
             if (result.report.empty()) throw std::runtime_error("Missing self-test report path");
         }
+        else if (argument == "--live-script") result.live_script = value();
         else if (argument == "--list-renderers") result.list = true;
         else if (argument == "--capabilities") result.capabilities = true;
         else if (argument == "--help" || argument == "-h") result.help = true;
@@ -73,6 +77,8 @@ Options options(int argc, char** argv) {
         (!result.report.empty() && !result.chapter.empty() && result.chapter!=pusu::Game::chapter_level("2") &&
          result.chapter!=pusu::Game::chapter_level("14")))
         throw std::runtime_error("Only chapters 2 and 14 support --self-test. Other launch modes are exclusive.");
+    if (!result.live_script.empty() && (result.chapter.empty() || !result.report.empty()))
+        throw std::runtime_error("--live-script requires --chapter and no --self-test.");
     return result;
 }
 void isolate_chapter(const std::string& chapter) {
@@ -100,7 +106,7 @@ std::string json_string(std::string_view text) {
 }
 class Window {
 public:
-    Window(const pusu::Settings& settings, bool hidden):vulkan_(settings.renderer=="vulkan") {
+    Window(const pusu::Settings& settings, bool hidden):display_(settings.display_index),vulkan_(settings.renderer=="vulkan") {
         initialize(settings,hidden);
         // GLX on some X servers has no swap control. Retry before creating renderer resources.
         if (!vulkan_ && !SDL_GetHint(SDL_HINT_VIDEO_X11_FORCE_EGL) &&
@@ -166,7 +172,25 @@ public:
         if(vulkan_)SDL_Vulkan_GetDrawableSize(window_,&width,&height);
         else SDL_GL_GetDrawableSize(window_,&width,&height);
     }
+    // In-game settings: a renderer change moves to a new window (live settings hook).
+    void swap(Window& other) noexcept {
+        std::swap(window_,other.window_);std::swap(context_,other.context_);std::swap(initialized_,other.initialized_);
+        std::swap(applied_,other.applied_);std::swap(fullscreen_,other.fullscreen_);std::swap(vsync_,other.vsync_);
+        std::swap(vulkan_,other.vulkan_);std::swap(width_,other.width_);std::swap(height_,other.height_);
+        std::swap(refresh_,other.refresh_);std::swap(display_,other.display_);
+    }
+    void make_current() const { if(context_)SDL_GL_MakeCurrent(window_,context_); }
     void apply(const pusu::Settings& settings) {
+        if (applied_ && display_ != settings.display_index) {
+            // In-game display choice: leave fullscreen, move, then fullscreen again below.
+            if (fullscreen_ && SDL_SetWindowFullscreen(window_, 0) != 0)
+                throw std::runtime_error(std::string("Fullscreen window: ") + SDL_GetError());
+            fullscreen_ = false; refresh_ = 0;
+            const int count = SDL_GetNumVideoDisplays();
+            const int display = settings.display_index >= 0 && settings.display_index < count ? settings.display_index : 0;
+            SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+            display_ = settings.display_index;
+        }
         if (fullscreen_ != settings.fullscreen || (settings.fullscreen && refresh_ != settings.refresh_hz))
             set_fullscreen(settings);
         if (!settings.fullscreen && (!applied_ || width_ != settings.width || height_ != settings.height))
@@ -182,6 +206,7 @@ public:
 private:
     SDL_Window* window_{};
     SDL_GLContext context_{};
+    int display_{-1};
     bool initialized_{}, applied_{}, fullscreen_{}, vsync_{},vulkan_{};
     int width_{}, height_{}, refresh_{};
     void set_fullscreen(const pusu::Settings& settings) {
@@ -288,7 +313,50 @@ public:
     bool present(){if(vulkan_)return vulkan_->present();SDL_GL_SwapWindow(window_.get());return true;}
     void after_present(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->after_present(scene,quads);else gl_->after_present(scene,quads);}
     pusu::VulkanRenderer* vulkan() noexcept{return vulkan_?&*vulkan_:nullptr;}
-    const auto& hardware() const { return vulkan_ ? vulkan_->capabilities() : capabilities_; }
+    const pusu::VulkanCapabilities& hardware() const { return vulkan_ ? vulkan_->capabilities() : capabilities_; }
+    // In-game settings: a new backend for `next` (another renderer in a new window,
+    // or the same renderer rebuilt for the ray-query device or the UI textures).
+    // Returns `next` fitted to the new backend's capabilities. On failure the
+    // previous backend and window stay in use and the error is rethrown.
+    pusu::Settings rebuild(pusu::Settings next,const pusu::Settings& current,pusu::AssetStore& assets,pusu::MaterialLibrary& materials){
+        const bool vulkan=next.renderer=="vulkan";
+        if(vulkan!=window_.vulkan()) {
+            Window fresh(next,false);
+            try {
+                if(vulkan){
+                    pusu::fit_capabilities(next,pusu::query_vulkan_capabilities(fresh.get()));
+                    vulkan_.emplace(fresh.get(),assets,materials,next);
+                } else {
+                    auto capabilities=opengl_capabilities(fresh.get());
+                    pusu::fit_capabilities(next,capabilities);
+                    std::swap(capabilities_,capabilities);
+                    try{validate_gl(next);gl_.emplace(assets,materials,next);}
+                    catch(...){std::swap(capabilities_,capabilities);throw;}
+                }
+            } catch(...) {
+                if(vulkan)vulkan_.reset();else gl_.reset();
+                window_.make_current();
+                throw;
+            }
+            // The old backend goes first, while its window (and GL context) still exist.
+            if(vulkan)gl_.reset();else vulkan_.reset();
+            window_.swap(fresh);
+            SDL_RaiseWindow(window_.get());
+            return next;
+        }
+        const auto create=[&](const pusu::Settings& settings){
+            if(vulkan)vulkan_.emplace(window_.get(),assets,materials,settings);
+            else{validate_gl(settings);gl_.emplace(assets,materials,settings);}
+        };
+        if(vulkan){
+            vulkan_.reset();
+            // The ray-query device is chosen at creation: ask the device itself first.
+            pusu::fit_capabilities(next,pusu::query_vulkan_capabilities(window_.get()));
+        } else {gl_.reset();pusu::fit_capabilities(next,capabilities_);}
+        try{create(next);}
+        catch(...){if(vulkan)vulkan_.reset();else gl_.reset();create(current);throw;}
+        return next;
+    }
 private:
     Window& window_;std::optional<pusu::Renderer> gl_;std::optional<pusu::VulkanRenderer> vulkan_;pusu::VulkanCapabilities capabilities_;
     void validate_gl(const pusu::Settings& settings)const{
@@ -776,16 +844,88 @@ struct SelfTest {
         return error.empty();
     }
 };
+// Open the backend for the saved settings. Interactive starts fall back to settings
+// that work (docs/IN_GAME_SETTINGS.md "Start-up"): first the same renderer limited to
+// what the device supports, then the other renderer. Notes explain it on the menu.
+void open_renderer(std::optional<RendererDispatch>& renderer, Window& window, pusu::AssetStore& assets,
+                   pusu::MaterialLibrary& materials, pusu::Settings& settings, bool fallback, std::vector<std::string>& notes) {
+    std::string failure;
+    try { renderer.emplace(window, assets, materials, settings); return; }
+    catch (const std::exception& error) { if (!fallback) throw; failure = error.what(); }
+    std::cerr << "pusu-game: saved settings failed (" << failure << "), trying working settings\n";
+    try {
+        auto fitted = settings;
+        if (pusu::fit_capabilities(fitted, window.vulkan() ? pusu::query_vulkan_capabilities(window.get()) : opengl_capabilities(window.get()))) {
+            renderer.emplace(window, assets, materials, fitted);
+            settings = fitted;
+            notes.push_back("Kaydedilen bazı görüntü ayarları bu ekran kartında çalışmadığı için kapatıldı.");
+            return;
+        }
+    } catch (const std::exception& error) { std::cerr << "pusu-game: " << error.what() << '\n'; }
+    auto other = settings;
+    other.renderer = window.vulkan() ? "opengl" : "vulkan";
+    if (other.renderer == "opengl") other.fsr_upscale = other.fsr_frame_generation = false;
+    Window fresh(other, false);
+    window.swap(fresh);
+    try {
+        pusu::fit_capabilities(other, window.vulkan() ? pusu::query_vulkan_capabilities(window.get()) : opengl_capabilities(window.get()));
+        renderer.emplace(window, assets, materials, other);
+        notes.push_back(settings.renderer == "vulkan" ? "Vulkan açılamadı, OpenGL ile başlatıldı." : "OpenGL açılamadı, Vulkan ile başlatıldı.");
+        settings = other;
+    } catch (...) {
+        window.swap(fresh);
+        window.make_current();
+        throw;
+    }
+}
+// --live-script: drives settings changes, captures and saves at fixed frames for
+// checks/live_settings.py. The simulation then advances a fixed 1/30 s per frame.
+struct LiveScript {
+    struct Step { std::uint64_t frame{}; std::string command, key, value; };
+    std::vector<Step> steps;
+    std::filesystem::path directory;
+    static LiveScript read(const std::filesystem::path& file) {
+        LiveScript script;
+        script.directory = std::filesystem::absolute(file).parent_path();
+        std::istringstream text([&] {
+            std::ifstream in(file);
+            if (!in) throw std::runtime_error("Cannot read live settings script " + file.string());
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        }());
+        std::string line;
+        while (std::getline(text, line)) {
+            std::istringstream words(line);
+            Step step;
+            if (!(words >> step.frame >> step.command)) continue;
+            words >> step.key >> step.value;
+            if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit")
+                throw std::runtime_error("Unknown live settings script command " + step.command);
+            script.steps.push_back(std::move(step));
+        }
+        return script;
+    }
+};
 int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& materials,
               pusu::Settings& settings, const std::filesystem::path& settings_file, SelfTest* test,
-              std::string_view chapter) {
+              std::string_view chapter, const std::filesystem::path& ui_pack, const LiveScript* script,
+              std::vector<std::string> notes) {
     pusu::Interface interface(assets, settings, materials);
     interface.set_settings_file(settings_file);
     pusu::Media media(assets, settings);
     interface.set_media(media);
     pusu::Game game(assets, materials, settings, interface, media);
-    interface.set_action_handler([&](const pusu::MenuAction& action) { game.action(action); });
-    RendererDispatch renderer(window, assets, materials, settings);
+    std::optional<pusu::LiveSettings> live;
+    interface.set_action_handler([&](const pusu::MenuAction& action) {
+        if (!live || !live->action(action)) game.action(action);
+    });
+    std::optional<RendererDispatch> renderer_storage;
+    open_renderer(renderer_storage, window, assets, materials, settings, !test && !script, notes);
+    auto& renderer = *renderer_storage;
+    // In-game settings pages; they also save the original menu's settings rows.
+    std::error_code pack_error;
+    live.emplace(settings, interface, settings_file, std::filesystem::is_regular_file(ui_pack / "font/fonts.lst", pack_error));
+    live->set_backend(renderer.hardware());
+    for (const auto& note : notes) live->notice(note);
     if (test) {
         test->device=renderer.hardware().renderer;
         test->driver=renderer.hardware().version;
@@ -883,6 +1023,41 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     bool relative{}, closing{}, focused{true}, minimized{};
     std::uint64_t interface_revision{};
     pusu::OriginalGraphicsOptions graphics_options;
+    // Live settings: the last settings the window and renderer accepted, and the
+    // rebuild for a renderer, ray-query device or UI asset change.
+    pusu::Settings applied = settings;
+    const auto rebuild_renderer = [&](pusu::Settings next) {
+        const auto before = settings;
+        const bool ui_changed = next.enhanced_ui != before.enhanced_ui;
+        if (relative) { SDL_SetRelativeMouseMode(SDL_FALSE); relative = false; }
+        try {
+            if (ui_changed) {
+                if (next.enhanced_ui) { if (!assets.use_enhanced_ui(ui_pack)) throw std::runtime_error("Enhanced UI pack unavailable or incomplete"); }
+                else assets.use_original_ui();
+                interface.reload_ui();
+            }
+            const auto accepted = renderer.rebuild(next, before, assets, materials);
+            settings = accepted;
+            applied = accepted;
+            renderer.apply_original_options(interface.graphics_options());
+            display_changed = true;
+            refresh_game_size();
+            if (drawable_width > 0 && drawable_height > 0) renderer.resize(drawable_width, drawable_height);
+            game.reprepare_renderer();
+            prepared = false;
+            live->set_backend(renderer.hardware());
+            live->rebuild_finished(accepted, accepted != next);
+        } catch (const std::exception& error) {
+            if (ui_changed) {
+                if (before.enhanced_ui) assets.use_enhanced_ui(ui_pack); else assets.use_original_ui();
+                interface.reload_ui();
+            }
+            live->rebuild_failed(error.what());
+        }
+    };
+    std::uint64_t script_frame{};
+    std::size_t script_step{};
+    std::string script_shot;
     previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
@@ -893,6 +1068,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         SDL_Event event{};
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) closing = true;
+            // A window replaced by a renderer switch may still report its last events.
+            if (event.type == SDL_WINDOWEVENT && event.window.windowID != SDL_GetWindowID(window.get())) continue;
             if (event.type == SDL_WINDOWEVENT) {
                 if (event.window.event == SDL_WINDOWEVENT_CLOSE) closing = true;
                 if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { focused = false; capture_screen = false; }
@@ -970,7 +1147,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
         if (closing || game.wants_quit()) break;
         const auto now = SDL_GetPerformanceCounter();
-        const double elapsed = double(now - previous) / double(frequency);
+        const double elapsed = script ? 1.0 / 30 : double(now - previous) / double(frequency);
+        live->update(float(elapsed));
         previous = now;
         const bool active = focused && !minimized;
         const bool wants_relative = active && interface.wants_relative_mouse();
@@ -979,6 +1157,25 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 throw std::runtime_error(std::string("Relative mouse input: ") + SDL_GetError());
             relative = wants_relative;
             input.mouse_x = input.mouse_y = 0;
+        }
+        if (script && active) {
+            for (; script_step < script->steps.size() && script->steps[script_step].frame <= script_frame; ++script_step) {
+                const auto& step = script->steps[script_step];
+                std::cerr << "Live script frame " << script_frame << ": " << step.command << ' ' << step.key << ' ' << step.value << '\n';
+                if (step.command == "quit") closing = true;
+                else if (step.command == "shot") script_shot = step.key;
+                else if (step.command == "save") game.save(script->directory / (step.key + ".sav"));
+                else {
+                    std::string error;
+                    if (!live->set(step.key, step.value, &error)) throw std::runtime_error("Live script refused " + step.key + "=" + step.value + ": " + error);
+                }
+            }
+            ++script_frame;
+            if (closing) break;
+        }
+        if (auto next = live->take_rebuild()) rebuild_renderer(std::move(*next));
+        if (!test && settings.gamepad != gamepad.has_value()) {
+            if (settings.gamepad) gamepad.emplace(); else gamepad.reset();
         }
         if (!active) {
             capture_screen = false;
@@ -1025,9 +1222,19 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         const float simulation_step=harabe ? (test->level.empty() ? 0.f : 1.f/30) : float(elapsed);
         game.update(simulation_step, input);
         if(harabe)test->observe_harabe(game,interface,media);
-        window.apply(settings);
         media.apply_settings();
-        renderer.apply_settings(lighting?*lighting:settings);
+        // A change the window or renderer refuses restores the last accepted settings.
+        try {
+            window.apply(settings);
+            renderer.apply_settings(lighting?*lighting:settings);
+            applied = settings;
+        } catch (const std::exception& error) {
+            if (settings == applied) throw;
+            settings = applied;
+            window.apply(settings);
+            renderer.apply_settings(lighting?*lighting:settings);
+            live->rejected(error.what());
+        }
         const auto& original_options = interface.graphics_options();
         const bool graphics_changed = original_options != graphics_options;
         renderer.apply_original_options(original_options);
@@ -1054,6 +1261,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         renderer.render(scene, interface.draw_data());
+        if (!script_shot.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
+            const auto shot = screenshot(window, renderer.vulkan());
+            std::filesystem::rename(shot, script->directory / (script_shot + ".png"));
+            script_shot.clear();
+        }
         if (capture_screen && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             screenshot(window, renderer.vulkan());
             capture_screen = false;
@@ -1217,12 +1429,34 @@ int main(int argc, char** argv) {
                            {"sound/gun/outdoor/gun_pistol_desert/reload.ogg"}};
             } else if(!request.chapter.empty())test.start_finale();
         }
-        auto settings = pusu::read_settings(request.settings);
+        // Without a launcher, interactive starts must open with settings that work.
+        const bool interactive = !test.file && request.chapter.empty();
+        std::vector<std::string> notes;
+        pusu::Settings settings;
+        try { settings = pusu::read_settings(request.settings); }
+        catch (const std::exception& error) {
+            if (!interactive) throw;
+            const auto message = std::string("Ayar dosyası okunamadı:\n") + error.what();
+            const SDL_MessageBoxButtonData buttons[]{
+                {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Varsayılanlarla başlat"},
+                {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Çık"}};
+            const SDL_MessageBoxData box{SDL_MESSAGEBOX_ERROR, nullptr, "Pusu: Uyanış", message.c_str(), 2, buttons, nullptr};
+            int choice = 0;
+            if (SDL_ShowMessageBox(&box, &choice) != 0 || choice != 1) throw;
+            std::error_code ignored;
+            std::filesystem::rename(request.settings, request.settings.string() + ".bad", ignored);
+            notes.push_back("Ayar dosyası bozuktu; varsayılan ayarlarla başlatıldı.");
+        }
         if (!request.renderer.empty()) settings.renderer = request.renderer;
         if (settings.renderer != "opengl" && settings.renderer != "vulkan")
             throw std::runtime_error("Unsupported requested renderer '" + settings.renderer +
                                      "'; implemented backends are opengl and vulkan");
-        pusu::validate_fsr(settings);
+        try { pusu::validate_fsr(settings); }
+        catch (const std::exception&) {
+            if (!interactive) throw;
+            settings.fsr_upscale = settings.fsr_frame_generation = false;
+            notes.push_back("FSR ayarları geçersizdi; FSR kapatıldı.");
+        }
         test.fsr_upscale=settings.fsr_upscale;
         test.fsr_frame_generation=settings.fsr_frame_generation;
         test.renderer=settings.renderer;
@@ -1250,11 +1484,31 @@ int main(int argc, char** argv) {
             }
             if (!test.file && !request.chapter.empty()) isolate_chapter(request.chapter);
             pusu::MaterialLibrary materials(assets);
-            Window window(settings, false);
+            const auto open_window = [&] {
+                try { return std::make_unique<Window>(settings, false); }
+                catch (const std::exception& error) {
+                    if (!interactive) throw;
+                    std::cerr << "pusu-game: " << error.what() << ", opening a plain window\n";
+                }
+                // A missing display or fullscreen mode: a centred window on the first display.
+                settings.display_index = -1; settings.refresh_hz = 0; settings.fullscreen = false;
+                try {
+                    auto window = std::make_unique<Window>(settings, false);
+                    notes.push_back("Kaydedilen ekran bulunamadı; pencere kipinde başlatıldı.");
+                    return window;
+                } catch (const std::exception& error) { std::cerr << "pusu-game: " << error.what() << '\n'; }
+                settings.renderer = settings.renderer == "vulkan" ? "opengl" : "vulkan";
+                settings.fsr_upscale = settings.fsr_frame_generation = false;
+                notes.push_back(settings.renderer == "opengl" ? "Vulkan açılamadı, OpenGL ile başlatıldı." : "OpenGL açılamadı, Vulkan ile başlatıldı.");
+                return std::make_unique<Window>(settings, false);
+            };
+            const auto window = open_window();
             Images images;
             const bool isolated = test.file || !request.chapter.empty();
-            game_loop(window, assets, materials, settings, isolated ? pusu::user_settings_file() : request.settings,
-                      test.file ? &test : nullptr, request.chapter);
+            const auto script = request.live_script.empty() ? std::optional<LiveScript>() : LiveScript::read(request.live_script);
+            game_loop(*window, assets, materials, settings, isolated ? pusu::user_settings_file() : request.settings,
+                      test.file ? &test : nullptr, request.chapter, runtime_root / "share/pusu/enhanced-ui",
+                      script ? &*script : nullptr, std::move(notes));
             if(test.file)test.game_released=SelfTest::Clock::now();
         }
         if(test.file)test.platform_released=SelfTest::Clock::now();

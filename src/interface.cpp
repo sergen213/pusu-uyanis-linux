@@ -182,12 +182,48 @@ void Interface::rebuild_console(std::uint32_t tick) {
     console_pending_count_=console_lines_.size();
 }
 void Interface::load_page(std::string_view name) {
-    Page page;page.name=name;Control* control=nullptr;float previous_y{};
-    std::istringstream file(assets_.text("interface/menu_"+std::string(name)+".txt"));std::string line;
+    Page page;page.name=name;
+    parse_page(page,assets_.text("interface/menu_"+std::string(name)+".txt"));
+    pages_.insert_or_assign(page.name,std::move(page));
+}
+void Interface::add_page_text(std::string_view text) {
+    add_page(text);
+    extensions_.emplace_back(text);
+}
+void Interface::add_page(std::string_view text) {
+    std::istringstream file{std::string(text)};std::string line;std::vector<std::string> t;
+    while(t.empty()&&std::getline(file,line))t=tokens(line);
+    if(t.size()!=2||(t[0]!="page_new"&&t[0]!="page_extend"))throw std::runtime_error("Menu page text must start with page_new or page_extend");
+    if(t[0]=="page_extend"){parse_page(pages_.at(t[1]),text);return;}
+    Page page;page.name=t[1];parse_page(page,text);
+    pages_.insert_or_assign(page.name,std::move(page));
+}
+void Interface::reload_ui() {
+    auto old=std::move(pages_);pages_.clear();fonts_.clear();
+    load_fonts();
+    for(const auto page:{"ana_sayfa","ayarlar_goruntu","ayarlar_kontroller","ayarlar_ses","cikis_onay","emegi_gecenler","oyun_yukle","yeni_oyun_onay"})load_page(page);
+    for(const auto& text:extensions_)add_page(text);
+    for(auto& [name,page]:pages_) {
+        const auto previous=old.find(name);if(previous==old.end())continue;
+        for(auto& c:page.controls)for(const auto& o:previous->second.controls)if(o.name==c.name) {
+            if(!o.items.empty())c.items=o.items;
+            c.selected=o.selected;c.enabled=o.enabled;c.enabled_explicit=o.enabled_explicit;c.help=o.help;c.text=o.text;
+            break;
+        }
+    }
+    menu_panorama_=assets_.panorama("menu_background");
+    binding_=nullptr;focus_=-1;
+    rebuild({});
+}
+void Interface::set_help_text(std::string_view name,std::string_view value){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name)c.help=value;}
+void Interface::save_settings(){if(writer_)writer_();else write_settings(settings_file_,settings_);}
+void Interface::parse_page(Page& page,std::string_view text) {
+    const auto& name=page.name;Control* control=nullptr;float previous_y{};
+    std::istringstream file{std::string(text)};std::string line;
     while(std::getline(file,line)) {
         const auto t=tokens(line);if(t.empty())continue;const auto& cmd=t[0];
         auto count=[&](std::size_t n){if(t.size()!=n)throw std::runtime_error("Original UI arity: "+cmd);};
-        if(cmd=="page_new"||cmd=="page_set_active"){count(2);if(t[1]!=name)throw std::runtime_error("Original UI page identity mismatch");continue;}
+        if(cmd=="page_new"||cmd=="page_set_active"||cmd=="page_extend"){count(2);if(t[1]!=name)throw std::runtime_error("Original UI page identity mismatch");continue;}
         if(cmd=="page_set_back_page"){count(2);page.back=t[1];continue;}
         if(cmd=="page_add_button"||cmd=="page_add_list"||cmd=="page_add_list_can_focus"){count(2);page.controls.emplace_back();control=&page.controls.back();control->name=t[1];control->list=cmd!="page_add_button";control->focus=cmd=="page_add_list_can_focus";continue;}
         if(cmd=="page_set_active_control"){count(2);auto found=std::find_if(page.controls.begin(),page.controls.end(),[&](const Control& c){return c.name==t[1];});if(found==page.controls.end())throw std::runtime_error("Unknown original active control");control=&*found;continue;}
@@ -210,7 +246,6 @@ void Interface::load_page(std::string_view name) {
         else throw std::runtime_error("Unsupported original UI command "+cmd);
     }
     for(const auto& c:page.controls)if(!c.items.empty()&&(c.selected<0||c.selected>=static_cast<int>(c.items.size())))throw std::runtime_error("Original UI selection out of bounds");
-    pages_.emplace(page.name,std::move(page));
 }
 void Interface::load_hud() {
     std::istringstream file(assets_.text("interface/interface.txt"));std::string line,root_name;std::vector<std::size_t> stack;
@@ -249,6 +284,11 @@ void Interface::set_list_items(std::string_view page,std::string_view name,std::
 int Interface::selected_item(std::string_view page,std::string_view name) const {
     for(const auto& c:pages_.at(std::string(page)).controls)if(c.name==name)return c.items.empty()?-1:c.selected;
     throw std::runtime_error("Unknown original list "+std::string(name));
+}
+int Interface::item_index(std::string_view page,std::string_view name,std::string_view text) const {
+    for(const auto& c:pages_.at(std::string(page)).controls)if(c.name==name)
+        for(std::size_t i=0;i<c.items.size();++i)if(c.items[i].text==text)return static_cast<int>(i);
+    return -1;
 }
 void Interface::set_selected_item(std::string_view page,std::string_view name,int index){for(auto& c:pages_.at(std::string(page)).controls)if(c.name==name){if(index<0||index>=static_cast<int>(c.items.size()))throw std::runtime_error("Original list selection outside bounds");c.selected=index;if(c.focus)update_binding(c);if(page=="ayarlar_goruntu")update_graphics_options();return;}throw std::runtime_error("Unknown original list "+std::string(name));}
 void Interface::set_control_enabled(std::string_view name,bool enabled){for(auto& [page,definition]:pages_)for(auto& c:definition.controls)if(c.name==name){c.enabled=enabled;c.enabled_explicit=true;}}
@@ -293,8 +333,8 @@ void Interface::poll_binding() {
 }
 void Interface::update_hover() {
     auto& controls=pages_.at(active_page_).controls;const int old=focus_;focus_=-1;float z=-1;
-    if(!outside_)for(std::size_t i=0;i<controls.size();++i){const auto& c=controls[i];auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);if(c.enabled&&c.z>=0&&c.z>z&&inside(mouse_,rect)){focus_=static_cast<int>(i);z=c.z;}}
-    if(focus_!=old&&focus_>=0&&media_){const auto& c=controls[focus_];if(!c.target.empty()||c.list||c.name=="yeni_oyun"||c.name=="oyuna_devam"||c.name.ends_with("_evet")||c.name=="default"||c.name=="oyun_yukle_yukle")media_->environment_sound("effect","mouse_over","menu",1,{},false,false);}
+    if(!outside_)for(std::size_t i=0;i<controls.size();++i){const auto& c=controls[i];auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);if((c.enabled||c.name.starts_with("list_gs_"))&&c.z>=0&&c.z>z&&inside(mouse_,rect)){focus_=static_cast<int>(i);z=c.z;}}
+    if(focus_!=old&&focus_>=0&&media_){const auto& c=controls[focus_];if(c.enabled&&(!c.target.empty()||c.list||c.name=="yeni_oyun"||c.name=="oyuna_devam"||c.name.ends_with("_evet")||c.name=="default"||c.name=="oyun_yukle_yukle"||c.name.starts_with("gs_")))media_->environment_sound("effect","mouse_over","menu",1,{},false,false);}
 }
 SDL_Scancode Interface::binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.key;return SDL_SCANCODE_UNKNOWN;}
 bool Interface::action_pressed(std::string_view action, const SDL_Event& event) const {
@@ -314,18 +354,20 @@ void Interface::activate(Control& c) {
     if(c.name=="default") {
         const auto source=assets_.text("interface/menu_ayarlar_kontroller.txt");std::istringstream file(source);std::string line,name;
         while(std::getline(file,line)){const auto t=tokens(line);if(t.empty())continue;if(t[0]=="page_set_active_control")name=t[1];if(t[0]=="list_set_active_item")for(auto& control:pages_.at("ayarlar_kontroller").controls)if(control.name==name){control.selected=static_cast<int>(number(t[1]));if(control.focus)update_binding(control);}}
-        invert_mouse_=false;settings_.mouse_sensitivity=0;persist_controls();write_settings(settings_file_,settings_);
+        invert_mouse_=false;settings_.mouse_sensitivity=0;persist_controls();save_settings();
     }
     if(!c.items.empty()) {
         const auto& item=c.items[c.selected];
+        // Added settings rows and the display size belong to the live settings owner,
+        // which applies, confirms and saves them.
+        if(c.name.starts_with("list_gs_")||c.name=="list_ekran_boyutu"){if(handler_)handler_({c.name,item.text,c.selected});return;}
         if(c.name=="list_efekt"){settings_.sfx_volume=item.volume/100.0f;if(media_)media_->apply_settings();}
         else if(c.name=="list_muzik"){settings_.music_volume=item.volume/100.0f;if(media_)media_->apply_settings();}
         else if(c.name=="list_parlaklik")settings_.gamma=1+number(item.text)/100;
         else if(c.name=="list_fare_dikey_hareket"){invert_mouse_=c.selected!=0;persist_controls();}
         else if(c.name=="list_fare_duyarlilik"){settings_.mouse_sensitivity=number(item.text);persist_controls();}
-        else if(c.name=="list_ekran_boyutu"){settings_.refresh_hz=0;const auto split=item.text.find('x');settings_.width=static_cast<int>(number(std::string_view(item.text).substr(0,split)));settings_.height=static_cast<int>(number(std::string_view(item.text).substr(split+1)));}
         if(active_page_=="ayarlar_goruntu"){update_graphics_options();persist_controls();}
-        write_settings(settings_file_,settings_);if(handler_)handler_({c.name,item.text,c.selected});
+        save_settings();if(handler_)handler_({c.name,item.text,c.selected});
     }else if(handler_) {
         int index=-1;if(c.name=="oyun_yukle_yukle")for(const auto& list:pages_.at("oyun_yukle").controls)if(list.name=="list_oyun_yukle_checkpoint")index=list.items.empty()?-1:list.selected;
         handler_({c.name,{},index});
@@ -347,6 +389,11 @@ void Interface::menu_key(SDL_Scancode key) {
     const int step=(key==SDL_SCANCODE_DOWN)-(key==SDL_SCANCODE_UP);
     const int direction=(key==SDL_SCANCODE_RIGHT)-(key==SDL_SCANCODE_LEFT);
     std::string_view shortcut;
+    // Added settings tabs: Q/E, Page Up/Down and the shoulder buttons switch tabs.
+    if(active_page_.starts_with("gs_")&&handler_) {
+        const int tab=(key==SDL_SCANCODE_E||key==SDL_SCANCODE_PAGEDOWN)-(key==SDL_SCANCODE_Q||key==SDL_SCANCODE_PAGEUP);
+        if(tab){if(media_)media_->environment_sound("effect","mouse_click","menu",1,{},false,false);handler_({"gs_sekme",{},tab});return;}
+    }
     if(main && key==SDL_SCANCODE_N)shortcut="yeni_oyun";
     if(main && key==SDL_SCANCODE_C)shortcut="oyuna_devam";
     if(main && key==SDL_SCANCODE_L)shortcut="oyun_yukle";
@@ -354,9 +401,10 @@ void Interface::menu_key(SDL_Scancode key) {
     std::vector<int> order;
     for(int i=0;i<static_cast<int>(controls.size());++i) {
         const auto& c=controls[i];
-        if(c.enabled && c.z>=0 && (!c.target.empty() || (c.list&&!c.items.empty()) ||
+        // Disabled added rows stay reachable so their help line can say why.
+        if((c.enabled || c.name.starts_with("list_gs_")) && c.z>=0 && (!c.target.empty() || (c.list&&!c.items.empty()) ||
            c.name=="oyuna_devam" || c.name=="yeni_oyun" || c.name=="default" ||
-           c.name=="oyun_yukle_yukle" || c.name.ends_with("_evet")))order.push_back(i);
+           c.name=="oyun_yukle_yukle" || c.name.ends_with("_evet") || c.name.starts_with("gs_")))order.push_back(i);
     }
     if(order.empty())return;
     std::stable_sort(order.begin(),order.end(),[&](int a,int b){
@@ -419,13 +467,18 @@ bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside) {
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: released=SDL_SCANCODE_DOWN;break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: released=SDL_SCANCODE_LEFT;break;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: released=SDL_SCANCODE_RIGHT;break;
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: released=SDL_SCANCODE_PAGEUP;break;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: released=SDL_SCANCODE_PAGEDOWN;break;
         default:return true;
         }
     }
     if(released==SDL_SCANCODE_ESCAPE) {
         if(binding_)return true;
         if(!menu_visible_)return false;
-        const auto back=pages_.at(active_page_).back;if(back=="#RESUME"){if(game_active_){hide_menu();if(handler_)handler_({"oyuna_devam",{},-1});}}else show_menu(back);return true;
+        const auto back=pages_.at(active_page_).back;if(back=="#RESUME"){if(game_active_){hide_menu();if(handler_)handler_({"oyuna_devam",{},-1});}}
+        // "#name" sends name to the action handler, e.g. Escape on a confirmation answers No.
+        else if(back.starts_with('#')){if(handler_)handler_({back.substr(1),{},-1});}
+        else show_menu(back);return true;
     }
     if(!menu_visible_)return false;
     auto& controls=pages_.at(active_page_).controls;

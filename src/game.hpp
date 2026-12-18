@@ -69,6 +69,9 @@ public:
         scene_preparer_=scene_preparer;window_servicer_=window_servicer;
     }
     void action(const MenuAction& action);
+    // After a renderer rebuild: prepare the loaded level and reflections again
+    // through the loading callbacks. Game state is not touched.
+    void reprepare_renderer();
     void save(const std::filesystem::path& destination) const;
     void load(const std::filesystem::path& source);
     // Returned spans borrow game-owned cached data until the next update/load.

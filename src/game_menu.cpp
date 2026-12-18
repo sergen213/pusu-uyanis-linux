@@ -170,6 +170,12 @@ void Game::new_game() {
     // 004587b0 copies config+0x110's string (00452120), default surlar_1.
     start_chapter("surlar_1");
 }
+void Game::reprepare_renderer() {
+    if(!level_)return;
+    // No loading picture: its name would draw from the game's random sequence.
+    if(level_preparer_)level_preparer_(loading_context_,*level_,scene_generation_,{});
+    if(scene_preparer_)scene_preparer_(loading_context_,frame(),bsp_path_);
+}
 void Game::action(const MenuAction& action) {
     const auto& name=action.name;
     if(name.ends_with("_on_activate")) {

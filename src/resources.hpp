@@ -42,6 +42,8 @@ public:
     explicit AssetStore(std::filesystem::path root);
     // Before loading assets, activate the bundled UI only if the entire set is present.
     bool use_enhanced_ui(const std::filesystem::path& directory);
+    // Undo use_enhanced_ui: original menus, HUD and fonts again (in-game switch).
+    void use_original_ui();
     bool enhanced_ui() const noexcept { return !ui_root_.empty(); }
     // Stable texture name for an extended background, or empty for the retail layout.
     std::string_view panorama(std::string_view shader) const;
@@ -83,6 +85,8 @@ private:
     std::filesystem::path resolve(const Entry& entry) const;
     std::filesystem::path root_, ui_root_;
     std::unordered_map<std::string, Entry, NameHash, NameEqual> files_;
+    // Original entries the active UI pack replaced; absent ones are erased on undo.
+    std::unordered_map<std::string, std::optional<Entry>, NameHash, NameEqual> replaced_;
 };
 
 // Missing PM retains its logical resource/part, but has no geometry. Present
