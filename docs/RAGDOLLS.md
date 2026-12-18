@@ -54,6 +54,8 @@ Measured in Surlar 2 at 3840×2160 on a Ryzen 9 5950X and Radeon RX 7900 XTX (RA
 
 One simulation step of all bodies took at most 0.83 ms. With the raster renderer the difference is within measurement noise.
 
+The ledge check and the shared hit limits cost little: eight bodies dying at once take 0.35 ms per step in Surlar 2 (0.33 in 0.2.1) and 0.43 in Askeri Üs 1 (0.41), at most 0.93 ms (0.98). Ray-Traced at 3840×2160 (one run each, same scenes as the table): eight bodies at rest 55.7 ms per frame with ragdolls on against 51.6 off (0.2.1: 55.2 against 52.1); four bodies at rest 41.7 against 41.0 (0.2.1: 40.3 against 41.9); worst ragdoll step 0.66 ms in both versions. The differences between versions are within the 2 ms that identical runs differ by.
+
 A dying body costs about 0.04 ms of one CPU core per physics step (60 steps a second), clip sampling included. Measured on imported Surlar 2 and Askeri Üs 1 with `check_ragdoll_steep ... --crowd N`: one dying body 0.05 to 0.07 ms per step for the whole world (0.03 ms with no body awake), eight at once 0.32 to 0.41 ms on average and 0.96 ms at most, about 2.5 % of one core while all eight die. A body at rest costs nothing, as before.
 
 With ray tracing, eight bodies at rest cost about 1.5 to 3 ms per frame at 4K (two alternating runs each, two sessions; identical runs differ by up to 2 ms). This is GPU ray work on the bodies themselves, not work redone every frame:
@@ -186,6 +188,19 @@ python3 checks/ragdoll_view.py build "$D" out/sim4 --chapter 2 --size 3840x2160 
 ```
 
 ### What the runs showed
+
+**Real play, chapters 1 to 4 (version 0.2.1 against now).** Every enemy of Surlar 1 to 4, at the chapter start and in nine saves from play, killed where it stands with its AI running, by the player's magnum (1,726 deaths), Uzi with twelve more rounds into the dying body (1,145) and shotgun (286), at 60 Hz, 240 Hz and with frame-generation pacing, aimed at the chest or the head, from level ground or from below. A launch is an upward pelvis speed over 100 units/s after the body first touched something, more than 60 units through the air, or more than 200 units of travel.
+
+| | 0.2.1 | Now |
+| --- | --- | --- |
+| Launches, magnum / Uzi / shotgun | 132 / 100 / 55 | 5 / 1 / 0 |
+| Longest flight through the air | 462 units | 35 |
+| Longest travel from the place of death | 627 units | 211 |
+| Highest rise of the drawn pelvis | 10 units | 3.7 |
+
+What 0.2.1 got wrong, from 0.2.0 on: a body slipped on anything steeper than 21 degrees (friction 0.39), so on the Surlar 4 courtyard stairs, covered by an invisible 27 degree ramp, it slid the whole flight, 600 units; a body whose feet the game leaves sunk 27 units into the top of the Surlar 1 wall was squeezed out sideways and fell 380 units; and rounds, the shotgun's pellets and Uzi bursts most of all, pushed whole bodies over the Surlar 2 scaffold edge (530 units down). The remaining launches are a limb landing hard (upward speeds of 106 to 127 units/s with no rise) and one Uzi death that tumbles 211 units down the courtyard stairs without leaving them.
+
+Before and after contact sheets of these three places (Vulkan, OpenGL and Ray-Traced, a frame every 200 ms from the kill to rest) come from `checks/ragdoll_view.py` with `--site -4479,4897,-817` (chapter 4), `--site 3030,489,601` (chapter 2) and `--site 6126,-1748,457` (chapter 1). With them the pelvis ends 149, 45 and 25 units from where the enemy died (0.2.1: 601, 541 and 403).
 
 On Surlar 2 (dying clip `dying_oy_01`, magnum, Vulkan, OpenGL and Ray-Traced, the same physics on all three):
 
