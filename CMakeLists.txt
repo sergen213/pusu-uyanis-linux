@@ -372,6 +372,16 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:check_ragdoll_play>")
         set_tests_properties(ragdoll_real_${name} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
+    # Imported-data real death: prompt after the dying clip, Enter reloads the checkpoint.
+    add_executable(check_death_retry checks/death_retry.cpp)
+    target_link_libraries(check_death_retry PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_death_retry PRIVATE -fno-access-control)
+    endif()
+    add_test(NAME death_retry COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_death_retry>")
+    set_tests_properties(death_retry PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)

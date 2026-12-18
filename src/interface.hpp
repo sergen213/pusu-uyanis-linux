@@ -24,6 +24,7 @@ struct HudState {
     std::string weapon_shader, weapon_name, notification;
     int damage_direction{10};float damage_elapsed{},scope_angle_degrees{};
     bool crosshair{},scope_visible{},camera_blocked{};
+    bool death_prompt{}; // The player's dying clip has ended (combat state 5).
     std::uint32_t game_tick{},camera_transition_tick{};
 };
 struct MenuAction { std::string name, value; int index{-1}; };
