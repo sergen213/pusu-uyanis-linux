@@ -99,7 +99,7 @@ All downloads go under `.work/wt-windows/.work/` (never committed), each pinned
 by SHA-256 in `packaging/windows/deps.lock` with its source URL.
 
 From MSYS2 UCRT64: `packaging/windows/sysroot.sh --resolve` resolves the
-package closure (49 packages) with rootless `pacman` and writes each exact file
+package closure (47 packages) with rootless `pacman` and writes each exact file
 name and SHA-256 into `deps.lock`; normal runs download exactly those files,
 check the hashes and unpack them. Versions pinned on 2026-12-18:
 
@@ -112,7 +112,6 @@ check the hashes and unpack them. Versions pinned on 2026-12-18:
 | Hashes | `openssl` (libcrypto only) | 4.1.1 |
 | Compression / images | `zlib`, `libjpeg-turbo`, `libpng` | 1.4, 3.2.1, 1.6.59 |
 | Rendering | `glew`, `libsquish`, `vulkan-headers`, `vulkan-loader` (import library only; the driver provides `vulkan-1.dll`) | 2.3.1, 1.15, 1.4.363 |
-| SDL | `SDL2` | 2.32.10 |
 | Ogg Vorbis for SDL2_mixer | `libvorbis`, `libogg` | 1.3.7, 1.3.6 |
 
 The NSIS setup builder (`makensis.exe`, MSYS2 `nsis`) is added to the lock in the
@@ -123,6 +122,7 @@ Linux recipes, so behaviour matches):
 
 | Library | Version | Source and hash |
 | --- | --- | --- |
+| SDL2 (real SDL2; MSYS2's `SDL2` package is sdl2-compat and needs `SDL3.dll` at run time. The AppImage's Ubuntu 2.30.0 no longer builds against mingw-w64 14 headers) | 2.32.10 | `SDL2-2.32.10.tar.gz`, `5f5993c5…5165`, GitHub release |
 | FFmpeg (minimal: AVI, Ogg; cinepak, mpeg4, pcm, vorbis, mp3) | 6.1.7 | `ffmpeg-6.1.7.tar.xz`, `bda602e6…2e08` (`packaging/build_media.sh`) |
 | SDL2_image (TGA, JPG, PNG) | 2.8.2 | `libsdl2-image_2.8.2+dfsg.orig.tar.gz`, `8f9058ed…d171` (`packaging/build_sdl_extensions.sh`) |
 | SDL2_mixer (WAVE, Vorbis) | 2.8.0 | `libsdl2-mixer_2.8.0+dfsg.orig.tar.gz`, `3832013f…d3ba` |
@@ -324,3 +324,68 @@ No decision is open.
 8. **Dependency on the in-game settings work.** The in-game update screen and
    the removal of the launcher come from the InGameSettings work; P6 waits for
    its menu hooks.
+
+## 11. Status on 2026-12-18 (first Windows game build)
+
+### Works
+
+- `packaging/windows/sysroot.sh ~/.cache/pusu-w64` rebuilds the whole pinned
+  dependency prefix with one command (47 MSYS2 packages + SDL2, SDL2_image,
+  SDL2_mixer and FFmpeg from source, about 4 minutes with a warm download
+  cache).
+- `pusu-game.exe` cross-builds (GUI subsystem, UTF-8 manifest, version
+  resource) and needs 22 DLLs, all in the pinned set, all UCRT.
+- Under Wine 11.23 in a private KWin/Xwayland session, with the imported data
+  from `.work/native-import`:
+  - the intro and main menu show, and clicking "YENİ OYUN" starts chapter 1
+    (OpenGL);
+  - `--chapter 1` plays the chapter 1 opening on OpenGL, Vulkan (ray tracing
+    on, the default) and Vulkan with FSR upscaling and frame generation;
+  - GE-Proton 11-17 plays the same chapter 1 opening on Vulkan;
+  - `--capabilities` reports the same as Linux: OpenGL, and Vulkan with
+    hardware ray tracing (RADV through winevulkan);
+  - the chapter 2 self-test (walk, save, reload) passes on OpenGL, Vulkan and
+    Vulkan + FSR + frame generation (336 FSR dispatches, 335 generated frames).
+    Its GPU-readback screenshots are pixel-identical to the Linux build of the
+    same commit at the same settings (mean difference 0.0 for all three).
+- Linux build and ctest unchanged and passing (18/18).
+- A clean rebuild of the prefix into an empty folder gives the same file list.
+
+Evidence (not committed): `.work/wt-windows/.work/evidence/`:
+`menu-win-vs-linux.jpg`, `chapter1-win-vs-linux.jpg` (window captures; the
+openings are timed cutscenes, so Wine and Linux frames are a few seconds
+apart), `selftest-win-vs-linux.jpg` (GPU readback, identical), the single PNGs
+and self-test JSON reports. The Wine/Proton harness is
+`.work/wt-windows/.work/wine/{gpu.sh,kwin.sh,session.sh,compare.py}` (private
+KWin `pusu-windows`, both GUI locks, private prefix).
+
+### Found and fixed during the Wine runs
+
+- MSYS2's SDL2 is sdl2-compat and shows "Failed loading SDL3 library": now
+  real SDL2 2.32.10 is built from source. `dll_closure.py` cannot see run-time
+  `LoadLibrary` dependencies like this one; the Wine boot is the check.
+- Private cubemap cache paths passed 260 characters (the probe-shape folder
+  name alone is ~140): long leaf names become a 33-character digest on Windows.
+
+### Notes
+
+- Under Wine the first level appears after 9–10 s instead of 0.6–3 s on Linux
+  (first-run shader and pipeline work); not yet measured on a second run.
+- Wine's mount manager gives `D:`, `E:`… to host drives at start-up; the test
+  harness maps the data to `Y:`. A data folder at a drive root fails the asset
+  scan on `$RECYCLE.BIN` (players never point the game at a drive root; the
+  importer will refuse it).
+
+## 12. Remaining work for the full port
+
+| Work | Hours |
+| --- | --- |
+| Game exe polish: attach to the parent console (`--help`, `--capabilities` from a command prompt), hybrid-GPU exports (NVIDIA/AMD), icon | 2–3 |
+| Windows ctests: platform hunks in `checks/*.cpp` (settings, importer, updater use POSIX), `BUILD_TESTING=ON` cross build, run through Wine with `CMAKE_CROSSCOMPILING_EMULATOR` | 6–8 |
+| P4 shared import core: ZIP and installed-game sources + genuine-file hash list (both systems), Windows publish without `renameat2`, installed-game detection, `.lnk` shortcuts, uninstall entry, importer/updater build on Windows | 18–26 |
+| P5 Setup.exe wizard pages + portable `pusu-game.exe --import` | 11–17 |
+| P6 in-game update + automatic restart (Linux AppImage and Windows ZIP); needs the in-game settings menu | 14–20 |
+| P7 packaging: ZIP, NSIS Setup.exe, DLL closure, licences, LGPL source companion, checksums | 6–10 |
+| P8 remaining checks: Proton self-tests, Turkish user-folder run, installer/disc/ZIP/installed-game imports under Wine, update/rollback, second-run load times | 8–12 |
+| P9 docs and release script for both platforms | 4–6 |
+| **Total** | **69–102** |
