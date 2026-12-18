@@ -1,6 +1,7 @@
 # In-game settings and updates
 
-Status: design (step 1). Nothing below is implemented yet.
+Status: step 2 done — every launcher setting is in the game's own menus and applies at once (§10). Step 3 (in-game
+update, removal of `pusu-launcher`, §6–§7) is next.
 
 The GTK launcher (`src/launcher_main.cpp`) goes away as a settings screen. The game starts straight into its own
 main menu, every launcher setting lives in the original menus and applies at once, and updates are checked,
@@ -75,13 +76,13 @@ next level or checkpoint load, and the menu says so. Nothing is restart-only.
 | Mouse sensitivity `mouse_sensitivity` | live now | Original Duyarlılık row | Unchanged |
 | Gamepad `gamepad` | live with work | Controller opened once (`game_main.cpp:876`) | `emplace()`/`reset()` the gamepad when the value flips |
 | Buffer Use taps `buffer_use` | live now | Read every tick (`game.cpp:700`) | |
-| Ragdolls `ragdolls` | next load | Ragdoll world is built at level load (`game_ragdoll.cpp:42`) | Menu help says "Bir sonraki yüklemede etkinleşir". Live on/off only if Ragdoll3 offers a safe hook |
+| Ragdolls `ragdolls` | live with work | The ragdoll world is built at level load (`game_ragdoll.cpp` `begin_ragdolls`) | `Game::switch_ragdolls`: off parks the world, so bodies lie still exactly where they are; on resumes it (or builds it mid-level); a body whose dying clip ended while off keeps its last frame, one still dying falls as a ragdoll |
 | Volumes `master_volume`, `sfx_volume`, `music_volume` | live now | `Media::apply_settings` | Master gets a new "Genel" row on the SES page |
 | Restore opening dialogue `restore_opening_dialogue` | live now | Read when the opening script runs | Applies the next time that scene plays |
 | File-only keys `rt_debug`, `rt_max_height`, `rt_radius`, `sun_angle`, `sky_strength`, `auto_exposure`, `adaptation_speed` | — | Not in the launcher today | Stay file-only and are written back unchanged |
 
-`settings.ini` keeps the same file, keys and atomic writer (`settings.cpp`). The menu writes when a page is left or
-the menu closes (not on every arrow press), and display changes only after "EVET" (or the timeout reverting them).
+`settings.ini` keeps the same file, keys and atomic writer (`settings.cpp`). Like the original menu rows, every
+change is saved at once; display changes are saved only after "EVET" (the countdown or "HAYIR" puts them back).
 
 ### Start-up without a launcher
 
@@ -94,8 +95,13 @@ Today a bad saved value (for example an MSAA count a new GPU lacks, or Vulkan on
    renderer, MSAA off, ray tracing off), and show one plain line on the main menu, e.g. "Vulkan açılamadı, OpenGL
    ile başlatıldı." The file is not rewritten unless the player changes something. **(Owner decision 3.)**
 
-The launcher learned what the other backend supports by running `pusu-game --capabilities`. The game does the same
-once, in a background thread at boot, so the Çizici row can show which renderer works before a switch is tried.
+Implemented in `src/game_main.cpp` (`open_renderer`, `open_window`, start of `main`): a bad file asks as above; a
+saved display that is gone opens a plain window; a renderer that refuses the saved settings is opened again with
+the settings limited to what the device reports (`fit_capabilities`), and if that fails the other renderer is
+used. The note goes to the main menu. Test, self-test and `--chapter` runs keep failing loudly instead.
+
+The Çizici row does not know beforehand whether the other renderer works: a switch is tried, and if the new
+renderer cannot open, the old one stays and the status line says so.
 
 ## 4. Menus
 
@@ -133,12 +139,14 @@ fonts: `menu_panel`, `menu_panel_small` row frames, `menu_alt_baslik_font` for s
 `menu_secenekler` for rows and the help line at (10, 700), `menu_ana_baslik_font` for big buttons, the original
 `< value >` lists, hover colours and click sound. Rows sit on the original 25-pixel grid (labels x 370, values x 760).
 
-- Mouse: as now (click a row or its arrows; wheel on a list).
+- Mouse: as in the original menus (click the left or right half of a value to step it).
 - Keyboard: arrows move focus and change values, Enter activates, Escape goes back. Tabs: Q/E or Page Up/Down.
-- Gamepad: d-pad/left stick as arrows, A activates, B back, LB/RB switch tabs.
+- Gamepad: d-pad as arrows, A activates, B back, LB/RB switch tabs (as the original menus, the left stick is not used).
 
-New pages ship as text files in the repository (UTF-8, converted to the game's CP1254 encoding at build time) and
-are embedded in the binary, so they cannot go missing. The original data files are never edited.
+New pages are built in code (`src/live_settings.cpp`, `PageText`) in the original page format, converted from
+UTF-8 to the fonts' CP1254 and added with `Interface::add_page_text`, so they cannot go missing. The original data
+files are never edited. The original AYARLAR pages get the GELİŞMİŞ button through `page_extend`, the SES page a
+"Genel" (overall volume) row, and the main menu one line for notes.
 
 Rows that do not apply are drawn in the original disabled grey, and their help line says why (for example "Yalnız
 Vulkan ile", "FSR açıkken kapalı"). Rows that rebuild the device say so in their help line.
@@ -154,12 +162,14 @@ Ekran Boyutu row uses the same prompt.
 
 | Tab | Rows |
 | --- | --- |
-| Hazır | Hazır ayar (Orijinal / Gelişmiş / Işın İzlemeli / Özel), Kaydedilene dön, graphics card line |
+| Hazır | Orijinal, Gelişmiş, Işın izlemeli (the launcher's three presets), graphics card line |
 | Ekran | Çizici, Ekran, Pencere kipi, Çözünürlük, Dikey eşitleme, Görüş açısı; Ölçekleme: Çizim ölçeği, Zamansal ölçekleme, FSR ölçekleme, FSR kalitesi, FSR kare üretimi |
 | Görüntü | Kenar yumuşatma, Doku süzme, Parıltı, Gelişmiş su, HDR ton eşleme, Pozlama (EV) |
 | Işık | Işın izleme, Işık kalitesi, Işın gölgeleri, Karakter ve nesne gölgeleri, Işın yansımaları, Ortam örtmesi, Ortam örtmesi süzgeci, Dolaylı ışık, İkinci sekme, Dolaylı ışık süzgeci, Temas gölgeleri, Alan ışıkları, Namlu ve patlama ışığı |
 | Güneş | Eklenen güneş ışığı, Yön, Yükseklik, Kırmızı, Yeşil, Mavi, Güç |
-| Oyun | Arayüz (Orijinal / Gelişmiş), Fizik cesetler, Oyun kolu, Kısa "Kullan" basışlarını tut, Eksik açılış diyaloğunu onar |
+| Oyun | Arayüz (Orijinal / Gelişmiş), Fizikli cesetler, Oyun kolu, Kısa 'Kullan' basışlarını tut, Eksik açılış diyaloğunu onar |
+
+The launcher's "Restore saved" has no counterpart: every change is already saved.
 
 English names for the docs: Presets, Display, Image, Lighting, Sun, Game.
 
@@ -176,7 +186,8 @@ Generator: `.work/mock/make_pages.py`; capture: `.work/mock/capture.sh` (private
 Both run only while the menu is open, between frames, at the top of the loop (before `game.update`). Game state,
 tick, saves and replays are not touched: only GPU objects are rebuilt.
 
-1. Show the original loading screen (`render_loading`).
+1. The screen stays black for the moment it takes (no loading picture: its name is drawn from the game's random
+   sequence, which must not move).
 2. Renderer switch: create a new SDL window of the other type with the same size, mode and display, then the new
    backend in it. Ray-tracing switch: same window; destroy the old Vulkan renderer first, then create the new one
    (two Vulkan devices on one surface are not allowed).
@@ -188,11 +199,13 @@ tick, saves and replays are not touched: only GPU objects are rebuilt.
    them for the level already loaded. Then `apply_original_options`, resize, and continue.
 5. The old window is destroyed last, so the screen never shows an empty desktop.
 
-Code placement: a new `src/live_settings.{hpp,cpp}` holds the menu model, the mapping, validation and the request
-flags ("swap renderer", "rebuild device", "move display", "gamepad on/off", "reload UI pack"). `game_main.cpp`
-executes the requests because it owns `Window` and `RendererDispatch`; that is one marked hook block near the
-existing per-frame apply lines, plus a `RendererDispatch` rebuild method. `renderer.apply_settings` gets wrapped so
-an unexpected exception reverts to the last good settings and shows a message instead of quitting.
+Code placement: `src/live_settings.{hpp,cpp}` holds the pages, the rows, validation and the rebuild request
+(renderer, ray-query device or UI asset set). `game_main.cpp` executes it because it owns `Window` and
+`RendererDispatch` (`RendererDispatch::rebuild`, `Window::swap`, the `rebuild_renderer` step in `game_loop`);
+`Game::reprepare_renderer` (`game_menu.cpp`) prepares the loaded level again. The Enhanced UI switch also swaps the
+asset set (`AssetStore::use_original_ui`) and reloads fonts and pages (`Interface::reload_ui`). The per-frame
+window and renderer apply is wrapped: a change either refuses goes back to the last accepted settings with a
+message instead of ending the game.
 
 ## 6. In-game update and restart
 
@@ -244,44 +257,70 @@ OS-specific steps are kept in one small function each (`platform::start_process`
 
 ## 7. `pusu-launcher` and desktop entries
 
-Recommendation: **keep `pusu-launcher` as a thin shim for now**, no GTK, about 30 lines: it starts
-`pusu-game` next to it with the same `--data`/`--settings` and passes `--version`.
+Owner decision (2026-12-18): **remove `pusu-launcher`** in step 3, with no pass-through program. The game starts
+straight into its own menus. New installs and desktop entries run `bin/pusu-game --data … --settings …`; the
+installer, when a game is already installed, starts `pusu-game`; `update_runtime` no longer needs `pusu-launcher`.
+The AppImage's entry point, the `.desktop` file, the packaging checks and manifests, and the tests that name
+`pusu-launcher` change with it. Only `pusu-installer` keeps GTK.
 
-Why it cannot simply be deleted yet:
+What this means for players of 0.2.1: its built-in updater restarts into `bin/pusu-launcher`, which the new release
+no longer has, so **0.2.1 users must download the new AppImage once by hand**. From then on updates happen inside
+the game.
 
-- Release 0.2.1's updater requires `bin/pusu-launcher` in the new release (`updater.cpp:337`,
-  `importer.cpp:1262`, `:1286`) and restarts into it (`updater.cpp:348-358`). Without the file, every
-  0.2.1 user's update to the next version fails.
-- Existing desktop and menu entries run `bin/pusu-launcher` (`importer.cpp:981-985`).
+Draft release-notes text:
 
-Changes around it: new installs write `Exec=…/bin/pusu-game --data … --settings …` (Comment becomes
-"Pusu: Uyanış"); the installer, when a game is already installed, starts `pusu-game` instead of the launcher
-(`installer_main.cpp:29`); `update_runtime` stops requiring `pusu-launcher` and keeps copying it while it exists.
-The shim can be removed once no supported release needs it (two releases later, owner's call).
-
-GTK after the change: only `pusu-installer` links GTK. `pusu-game` never did; `pusu-launcher` loses it with
-`launcher_art.cpp`. The GTK launcher's checks (`checks/launcher_presets.py`) move to an in-game preset check.
+> **Settings are now inside the game.** Open AYARLAR › GELİŞMİŞ from the main menu or the pause menu; every
+> change applies at once, including switching between OpenGL and Vulkan. The separate settings window is gone.
+>
+> **0.2.1 users: download the new AppImage once.** The 0.2.1 updater cannot install this version. After this one
+> manual update, new versions install from inside the game.
 
 ## 8. Phases and estimates
 
-| Phase | Work | Hours |
-| --- | --- | --- |
-| A | Menu framework: embedded page files, CP1254 conversion, GELİŞMİŞ/YENİ SÜRÜM nav entries, tab row, mouse/keyboard/gamepad navigation, help lines, write on page exit | 8 |
-| B | Menu model + mapping + validation for all live-now settings; presets and lighting tiers ported from the launcher; capability probe at boot; guarded `apply_settings` | 7 |
-| C | Display: display move, window-mode list, resolution list, 15-second keep prompt (also for the original Ekran Boyutu) | 5 |
-| D | Renderer switch and ray-tracing device re-create with level re-prepare and rollback | 10 |
-| E | Enhanced UI live switch, gamepad on/off, FOV refresh hook, safe start-up fallbacks | 5 |
-| F | In-game update page, worker thread and progress, installer `--finish-update` mode, restart + failure return, split of `updater` from the importer library, launcher shim, installer and desktop-entry changes, GTK removal from the launcher | 10 |
-| G | Checks (menu mapping unit check, preset check, private-KWin smoke for each re-create path and for a local fake update), docs, final screenshots | 8 |
-| | **Total** | **53** |
+Re-estimated with the owner's decisions (launcher removed, ragdolls live).
 
-## 9. Decisions for the owner
+| Phase | Work | Hours | State |
+| --- | --- | --- | --- |
+| A | Menu framework: page text in code, CP1254, GELİŞMİŞ nav entry, tab row, mouse/keyboard/gamepad navigation, help lines | 8 | done |
+| B | Rows, validation, presets and lighting tiers, guarded apply | 7 | done |
+| C | Display move, window mode and resolution lists, 15-second keep prompt (also for Ekran Boyutu) | 5 | done |
+| D | Renderer switch and ray-query device rebuild, level re-prepare, rollback | 10 | done |
+| E | Enhanced UI switch, gamepad on/off, start-up fallbacks, live ragdoll switch | 7 | done |
+| F | In-game update page and restart (§6), launcher removal, installer/desktop/AppImage/packaging changes, GTK only for the installer | 11 | step 3 |
+| G | Checks and docs; final screenshots and the update check in step 3 | 8 | step 2 part done |
+| | **Total** | **56** | |
 
-1. `pusu-launcher`: keep as a GTK-free shim (recommended, needed for 0.2.1 users to update) or remove now.
-2. The original Ekran Boyutu help line ends "Değişikliklerin etkin hale gelmesi için, oyundan çıkıp tekrar
-   girmelisiniz." That is no longer true. Keep the original wording, or replace only that sentence with
-   "Değişiklik hemen uygulanır." (recommended).
-3. When the saved settings do not work on this computer: start with a working fallback and show a note
-   (recommended), or stop with an error message as today.
-4. Ragdoll switch applies from the next load (recommended for now), or ask Ragdoll3 for a live on/off.
-5. The Turkish labels in §4.4 are proposals in the game's style; please read them once.
+## 9. Owner decisions (2026-12-18)
+
+1. `pusu-launcher` is removed (§7), with the one-time manual update for 0.2.1 users.
+2. The Ekran Boyutu help keeps its first sentence; the second becomes "Değişiklik hemen uygulanır."
+3. Saved settings that do not work: start with working settings and show a note (§3, "Start-up").
+4. Ragdolls switch on and off mid-level (§3).
+5. The Turkish labels stay as in §4.4.
+
+## 10. Checks
+
+- `check_live_settings` (ctest `live_settings`, no GPU): `settings.ini` round-trips every field, and each key
+  alone through the text path; every launcher setting is changed by some row; the main menu and the pause menu
+  reach GELİŞMİŞ by keyboard; tabs switch with E/Q and the shoulder buttons; every row is reachable by keyboard
+  and changes the live settings with keyboard, gamepad and mouse in turn (or asks for a rebuild, or opens the
+  keep prompt, which Escape answers No); the countdown reverts and EVET keeps and saves; unsupported values are
+  refused; presets ask for the right renderer.
+- `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body
+  that finished dying while off in its last frame and lets a still-dying one fall; game state equals the same fight
+  with ragdolls left on.
+- `checks/live_settings.py` (GPU, private KWin): for 49 cases covering every setting, a run that changes the
+  setting live at frame 150 is compared at frame 240 with a fresh start that had the setting from the beginning:
+  game state (save files, except the real-time audio playback positions) must be identical and the frame within
+  the noise of two fresh starts. `vk_to_opengl`, `gl_to_vulkan`, `vk_rays_on` and `rt_off` are the live renderer
+  and device switches.
+
+Run the GPU check:
+
+```
+/usr/bin/flock -o /mnt/1st4TB/Projects/openunderworld-work/gui-ctest.lock \
+  /usr/bin/flock -o /mnt/1st4TB/Projects/openunderworld-work/ou-gui-ctest.lock \
+  /mnt/1st4TB/Projects/openunderworld-work/heavy.sh -m 8G env HOME="$HOME" PATH="$PATH" \
+  XDG_RUNTIME_DIR="/run/user/$(id -u)" bash .work/gui.sh \
+  python3 checks/live_settings.py build/bin/pusu-game .work/native-import OUT
+```

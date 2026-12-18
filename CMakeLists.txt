@@ -372,6 +372,16 @@ if(BUILD_TESTING)
             "$<TARGET_FILE:check_ragdoll_play>")
         set_tests_properties(ragdoll_real_${name} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()
+    # Ragdolls switched off and on mid-level from the in-game settings.
+    add_executable(check_ragdoll_switch checks/ragdoll_switch.cpp)
+    target_link_libraries(check_ragdoll_switch PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_ragdoll_switch PRIVATE -fno-access-control -UNDEBUG)
+    endif()
+    add_test(NAME ragdoll_switch COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_ragdoll_switch>")
+    set_tests_properties(ragdoll_switch PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(check_renderer src/renderer_shared.cpp)
     target_compile_definitions(check_renderer PRIVATE PUSU_RENDERER_MATH_CHECK)
     target_link_libraries(check_renderer PRIVATE pusu_runtime)

@@ -22,6 +22,7 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -898,7 +899,8 @@ struct LiveScript {
             Step step;
             if (!(words >> step.frame >> step.command)) continue;
             words >> step.key >> step.value;
-            if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit")
+            if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit" &&
+                step.command != "menu")
                 throw std::runtime_error("Unknown live settings script command " + step.command);
             script.steps.push_back(std::move(step));
         }
@@ -1057,7 +1059,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     };
     std::uint64_t script_frame{};
     std::size_t script_step{};
-    std::string script_shot;
+    std::deque<std::string> script_shots;
     previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
@@ -1163,8 +1165,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 const auto& step = script->steps[script_step];
                 std::cerr << "Live script frame " << script_frame << ": " << step.command << ' ' << step.key << ' ' << step.value << '\n';
                 if (step.command == "quit") closing = true;
-                else if (step.command == "shot") script_shot = step.key;
+                else if (step.command == "shot") script_shots.push_back(step.key);
                 else if (step.command == "save") game.save(script->directory / (step.key + ".sav"));
+                else if (step.command == "menu") interface.show_menu(step.key);
                 else {
                     std::string error;
                     if (!live->set(step.key, step.value, &error)) throw std::runtime_error("Live script refused " + step.key + "=" + step.value + ": " + error);
@@ -1174,6 +1177,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (closing) break;
         }
         if (auto next = live->take_rebuild()) rebuild_renderer(std::move(*next));
+        game.switch_ragdolls(settings.ragdolls);
         if (!test && settings.gamepad != gamepad.has_value()) {
             if (settings.gamepad) gamepad.emplace(); else gamepad.reset();
         }
@@ -1261,11 +1265,11 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         renderer.render(scene, interface.draw_data());
-        if (!script_shot.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
+        if (!script_shots.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             const auto shot = screenshot(window, renderer.vulkan());
-            std::filesystem::copy_file(shot, script->directory / (script_shot + ".png"), std::filesystem::copy_options::overwrite_existing);
+            std::filesystem::copy_file(shot, script->directory / (script_shots.front() + ".png"), std::filesystem::copy_options::overwrite_existing);
             std::filesystem::remove(shot);
-            script_shot.clear();
+            script_shots.pop_front();
         }
         if (capture_screen && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             screenshot(window, renderer.vulkan());

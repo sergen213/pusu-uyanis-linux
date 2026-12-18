@@ -6,7 +6,9 @@ settings at frame 150 through the in-game live path (pusu-game --live-script), a
 at frame 240 saves its state and captures a frame. A second, fresh start with the
 changed settings from the beginning does the same. Game state must be identical
 (save files byte for byte) and the frames must match within the noise of two fresh
-starts with the same settings. The simulation advances a fixed 1/30 s per frame.
+starts with the same settings, or the change from one frame to the next of a fresh start
+(ray-traced and temporal effects resample every frame), whichever is larger. The
+simulation advances a fixed 1/30 s per frame.
 
 Needs a display (run it inside a private kwin_wayland --virtual) and a GPU.
 usage: live_settings.py PUSU_GAME DATA OUT [--group opengl|vulkan|rays] [--case NAME]
@@ -104,7 +106,7 @@ def run(game, data, directory, settings, changes):
     directory.mkdir(parents=True)
     (directory / "settings.ini").write_text("".join(f"{k}={v}\n" for k, v in settings.items()))
     script = [f"{CHANGE} set {k} {v}" for k, v in changes.items()]
-    script += [f"{CAPTURE} save state", f"{CAPTURE} shot frame", f"{CAPTURE + 2} quit"]
+    script += [f"{CAPTURE} save state", f"{CAPTURE} shot frame", f"{CAPTURE + 1} shot next", f"{CAPTURE + 3} quit"]
     (directory / "script.txt").write_text("\n".join(script) + "\n")
     env = dict(os.environ, TMPDIR=str(directory), SDL_AUDIODRIVER="dummy")
     command = [str(game), "--data", str(data), "--chapter", "2", "--settings", str(directory / "settings.ini"),
@@ -167,6 +169,8 @@ def main():
         for i in (1, 2):
             run(args.game, args.data, args.out / f"noise-{group}" / f"fresh{i}", GROUPS[group], {})
         noise[group] = difference(args.out / f"noise-{group}/fresh1/frame.png", args.out / f"noise-{group}/fresh2/frame.png")
+        noise[group]["next_frame"] = difference(args.out / f"noise-{group}/fresh1/frame.png",
+                                                args.out / f"noise-{group}/fresh1/next.png")["mean"]
         unexplained, _ = state_difference(args.out / f"noise-{group}/fresh1/state.sav", args.out / f"noise-{group}/fresh2/state.sav")
         noise[group]["state_identical"] = unexplained == 0
         print(f"noise {group}: {noise[group]}", flush=True)
@@ -178,9 +182,10 @@ def main():
         frame = difference(args.out / name / "live/frame.png", args.out / name / "fresh/frame.png")
         unexplained, _ = state_difference(args.out / name / "live/state.sav", args.out / name / "fresh/state.sav")
         state = unexplained == 0
-        # "Within noise": no worse than twice the difference between two fresh starts
-        # (a small floor of 0.05 grey levels on average).
-        limit = max(0.05, 2 * noise[group]["mean"])
+        # "Within noise": no worse than twice the difference between two fresh starts or
+        # between two frames of the fresh start (a floor of 0.05 grey levels on average).
+        next_frame = difference(args.out / name / "fresh/frame.png", args.out / name / "fresh/next.png")["mean"]
+        limit = max(0.05, 2 * noise[group]["mean"], 2 * next_frame)
         ok = state and frame["mean"] <= limit
         # How much the setting changes the picture; below the limit it has no visible effect here.
         effect = (difference(args.out / name / "fresh/frame.png", args.out / f"noise-{group}/fresh1/frame.png")

@@ -288,6 +288,10 @@ struct VulkanRenderer::State {
     void record_scene_history(VkCommandBuffer);
     bool camera_continuous() const;
     bool receiver_history_valid() const { return ao_history.valid&&camera_continuous(); }
+    // The filtered receiver (ao_history) serves filtered AO and, with a physical lighting
+    // quality, the bounce gather even with occlusion off (update_ray_parameters flag 32).
+    // live settings hook: one test for target creation and for live setting changes.
+    bool needs_receiver(const Settings& s) const { return rt_enabled&&s.ray_ao_filter&&(s.ray_ao||(s.rt_quality&&s.ray_gi)); }
     VkRenderPass output_render_pass{};VkSampler post_sampler{},history_sampler{},guide_sampler{};
     struct ExposureHistory {
         vk_detail::Target meter,stops[2];

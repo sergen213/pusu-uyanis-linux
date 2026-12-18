@@ -36,6 +36,7 @@ template <class Target> struct Driver final : RagdollDriver {
 
 void Game::begin_ragdolls() {
     ragdolls_.reset();
+    parked_ragdolls_.reset(); // live settings hook
     ragdoll_props_.clear();
     ragdoll_shots_.clear();
     for (auto& e : entities_) e.ragdoll = {};
@@ -56,6 +57,7 @@ void Game::drop_ragdoll(std::uint32_t handle, bool decline) {
     if (!handle || handle > entities_.size()) return;
     auto& ragdoll = entities_[handle - 1].ragdoll;
     if (ragdoll.state == Entity::Ragdoll::State::active && ragdolls_) ragdolls_->remove(handle);
+    else if (ragdoll.state == Entity::Ragdoll::State::active && parked_ragdolls_) parked_ragdolls_->remove(handle); // live settings hook
     if (ragdoll.state == Entity::Ragdoll::State::none && !decline) return;
     ragdoll = {};
     if (decline) ragdoll.state = Entity::Ragdoll::State::declined;
@@ -242,6 +244,31 @@ void Game::update_ragdolls() {
         // Culling and light-grid lookups follow the body from where they were at the hand-off.
         ragdoll.owner = ragdoll.start_owner;
         ragdoll.owner[12] += travel.x; ragdoll.owner[13] += travel.y; ragdoll.owner[14] += travel.z;
+    }
+}
+
+// Live settings hook (src/live_settings.cpp, docs/IN_GAME_SETTINGS.md): switching off
+// parks the world, so bodies lie still exactly where they are, at their last pose.
+// Switching on resumes it (or builds it, if the level loaded with ragdolls off);
+// bodies still in their dying clip fall as usual, and a body whose clip already
+// ended keeps lying in its last frame instead of dropping from it.
+void Game::switch_ragdolls(bool on) {
+    using State = Entity::Ragdoll::State;
+    if (!on) {
+        if (ragdolls_) parked_ragdolls_ = std::move(ragdolls_);
+        ragdoll_shots_.clear();
+        return;
+    }
+    if (ragdolls_ || !level_ || !collision_) return;
+    if (parked_ragdolls_) ragdolls_ = std::move(parked_ragdolls_);
+    else {
+        begin_ragdolls();
+        if (!ragdolls_) return;
+    }
+    for (auto& e : entities_) {
+        if (e.kind != 1 || (e.ragdoll.state != State::none && e.ragdoll.state != State::waiting)) continue;
+        const auto* actor = e.alive ? actors_.find(e.handle) : nullptr;
+        if (actor && actor->combat_state == 5) e.ragdoll.state = State::declined;
     }
 }
 
