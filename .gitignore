@@ -77,6 +77,7 @@
 !/checks/checkpoint_compare.py
 !/checks/baba_evi.py
 !/checks/ragdoll_view.py
+!/checks/ragdoll_play.py
 !/checks/water_view.py
 !/checks/water_play.py
 !/checks/water_seq.py
