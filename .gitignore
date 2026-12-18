@@ -87,6 +87,7 @@
 !/cmake/embed_spirv.cmake
 !/cmake/write_activity_marker.cmake
 !/cmake/Jolt.cmake
+!/cmake/mingw-w64.cmake
 
 !/packaging/
 !/packaging/build_appimage.py
@@ -121,6 +122,10 @@
 !/packaging/art/pusu.png
 !/packaging/art/NOTICE.txt
 !/packaging/art/provenance.json
+!/packaging/windows/
+!/packaging/windows/sysroot.sh
+!/packaging/windows/deps.lock
+!/packaging/windows/dll_closure.py
 
 # Never admit private work, caches or compiled Python, even inside source trees.
 **/.work/
