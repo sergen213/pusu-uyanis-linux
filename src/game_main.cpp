@@ -437,17 +437,21 @@ std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulk
 }
 // Developer diagnostics for camera smoothness, off unless the variables are set.
 // PUSU_FRAME_LOG=<csv>: one row per presented image (an interpolated midpoint gets its own row).
-// PUSU_CAMERA_DRIVE="yaw=<mouse counts/s> turn=<s> walk=<s> hz=<frame cap, 0 none> settle=<frames>":
-// once the player is controllable for <settle> frames, feed whole mouse counts at a constant rate
-// (a real mouse reports integers) for <turn> seconds, then hold forward for <walk> seconds and quit.
+// PUSU_CAMERA_DRIVE="yaw=<mouse counts/s> pitch=<counts/s> turn=<s> still=<s> walk=<s> hz=<frame cap, 0 none>
+// settle=<frames>": once the player is controllable for <settle> frames, feed whole mouse counts at a constant
+// rate (a real mouse reports integers) for <turn> seconds (swing=<s>: the yaw rate follows a cosine of that
+// period, turning back and forth around the start), then give no input for <still> seconds (phase 3),
+// then hold forward for <walk> seconds and quit.
+// PUSU_FRAME_DUMP=<dir>: while the drive runs, write every presented image (the interpolated midpoint first,
+// as it is shown) as <dir>/<seq>_<g|n>_p<phase>.ppm, box-downsampled by PUSU_FRAME_DUMP_SCALE (default 1).
 struct CameraProbe {
     using Clock = std::chrono::steady_clock;
     std::FILE* log{};
-    double yaw_rate{}, cap_hz{}, turn{4}, walk{4};
+    double yaw_rate{}, pitch_rate{}, cap_hz{}, turn{4}, still{}, walk{4}, swing{};
     bool drive{}, driving{};
     int phase{};
     int settle{90}, controllable{};
-    double carry{};
+    double carry{}, carry_y{};
     Clock::time_point origin{Clock::now()}, began{}, cap_next{}, last{};
     std::array<double, 2> cpu_ms{}; // media.update, game.update of the frame being presented
     struct Row { double yaw{}, pitch{}; pusu::Vec3 camera{}, player{}; bool valid{}; } previous;
@@ -467,6 +471,9 @@ struct CameraProbe {
                 const auto key = item.substr(0, eq);
                 const double value = std::stod(item.substr(eq + 1));
                 if (key == "yaw") yaw_rate = value;
+                else if (key == "pitch") pitch_rate = value;
+                else if (key == "still") still = value;
+                else if (key == "swing") swing = value;
                 else if (key == "turn") turn = value;
                 else if (key == "walk") walk = value;
                 else if (key == "hz") cap_hz = value;
@@ -487,14 +494,17 @@ struct CameraProbe {
         if (!driving && controllable > settle) { driving = true; began = Clock::now(); }
         if (!driving) return true;
         const double t = std::chrono::duration<double>(Clock::now() - began).count();
-        if (!ready || t > turn + walk) return false;
-        phase = t < turn ? 1 : 2;
+        if (!ready || t > turn + still + walk) return false;
+        phase = t < turn ? 1 : t < turn + still ? 3 : 2;
         if (phase == 1) {
-            carry += yaw_rate * elapsed;
-            const double whole = std::floor(carry);
+            carry += yaw_rate * elapsed * (swing > 0 ? std::cos(2 * M_PI * t / swing) : 1.0);
+            carry_y += pitch_rate * elapsed;
+            const double whole = std::floor(carry), whole_y = std::floor(carry_y);
             carry -= whole;
+            carry_y -= whole_y;
             input.mouse_x += float(whole);
-        } else input.forward_down = true;
+            input.mouse_y += float(whole_y);
+        } else if (phase == 2) input.forward_down = true;
         return true;
     }
     static double ms(Clock::time_point at, Clock::time_point origin) {
@@ -561,6 +571,99 @@ struct CameraProbe {
         if (cap_next == Clock::time_point{} || now > cap_next + period) cap_next = now;
         std::this_thread::sleep_until(cap_next);
         cap_next += period;
+    }
+};
+
+struct FrameDump {
+    std::filesystem::path directory;
+    int scale{1};
+    std::uint64_t sequence{};
+    std::vector<std::uint8_t> rgba;
+    std::unique_ptr<std::FILE, int (*)(std::FILE*)> lights{nullptr, std::fclose};
+    FrameDump() {
+        if (const char* path = std::getenv("PUSU_FRAME_DUMP"); path && *path) {
+            directory = path;
+            std::filesystem::create_directories(directory);
+        }
+        if (const char* s = std::getenv("PUSU_FRAME_DUMP_SCALE"); s && *s) scale = std::max(1, std::atoi(s));
+    }
+    explicit operator bool() const { return !directory.empty(); }
+    void write(int width, int height, char kind, int phase) {
+        const int w = width / scale, h = height / scale;
+        std::vector<std::uint8_t> rgb(std::size_t(w) * h * 3);
+        std::vector<unsigned> sums(std::size_t(w) * 3);
+        const unsigned area = unsigned(scale * scale);
+        for (int y = 0; y < h; ++y) {
+            std::fill(sums.begin(), sums.end(), 0u);
+            for (int j = 0; j < scale; ++j) {
+                const auto* row = rgba.data() + std::size_t(y * scale + j) * width * 4;
+                for (int x = 0; x < w * scale; ++x) {
+                    auto* s = sums.data() + std::size_t(x / scale) * 3;
+                    s[0] += row[x * 4]; s[1] += row[x * 4 + 1]; s[2] += row[x * 4 + 2];
+                }
+            }
+            auto* out = rgb.data() + std::size_t(y) * w * 3;
+            for (std::size_t k = 0; k < sums.size(); ++k) out[k] = std::uint8_t(sums[k] / area);
+        }
+        char name[64];
+        std::snprintf(name, sizeof name, "%05llu_%c_p%d.ppm", static_cast<unsigned long long>(sequence++), kind, phase);
+        std::ofstream out(directory / name, std::ios::binary);
+        out << "P6\n" << w << ' ' << h << "\n255\n";
+        out.write(reinterpret_cast<const char*>(rgb.data()), std::streamsize(rgb.size()));
+    }
+    // Before present(): the images this present() shows, in display order.
+    void capture(const Window& window, pusu::VulkanRenderer* vulkan, int phase, const pusu::RenderScene& scene) {
+        int width{}, height{};
+        window.drawable_size(width, height);
+        if (width <= 0 || height <= 0) return;
+        rgba.resize(std::size_t(width) * height * 4);
+        const std::span<std::uint8_t> span(rgba);
+        if (vulkan) {
+            if (!vulkan->frame_ready()) return;
+            if (!lights) lights.reset(std::fopen((directory / "lights.txt").c_str(), "w"));
+            if (lights) {
+                const auto l = vulkan->level_lighting();
+                std::fprintf(lights.get(), "%llu level=%u object=%u listed=%u effects=%u", static_cast<unsigned long long>(sequence),
+                             l.level_lamps, l.object_lamps, l.listed_lamps, l.effect_lights);
+                for (unsigned k = 0; k < l.listed_lamps && k < l.lamps.size(); ++k)
+                    std::fprintf(lights.get(), " [%.0f,%.0f,%.0f r%.0f i%.0f R%.0f c%.0f]", l.lamps[k][0], l.lamps[k][1],
+                                 l.lamps[k][2], l.lamps[k][3], l.lamps[k][4], l.lamps[k][5], l.lamps[k][6]);
+                std::fprintf(lights.get(), " particles=%zu", scene.particles.size());
+                for (const auto& p : scene.particles)
+                    std::fprintf(lights.get(), " {%.*s %.0f,%.0f,%.0f s%.0fx%.0f t%d a%.2f}", int(p.material.size()), p.material.data(),
+                                 p.position.x, p.position.y, p.position.z, p.size.x, p.size.y, int(p.triangle), p.color[3]);
+                std::fputc('\n', lights.get());
+            }
+            try {
+                vulkan->readback_generated(span, std::size_t(width) * 4);
+                write(width, height, 'g', phase);
+            } catch (const std::runtime_error&) {} // no midpoint this frame
+            vulkan->readback(span, std::size_t(width) * 4);
+        } else {
+            GLint alignment{}, row_length{}, read_buffer{}, read_framebuffer{}, pack_buffer{};
+            glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+            glGetIntegerv(GL_PACK_ROW_LENGTH, &row_length);
+            glGetIntegerv(GL_READ_BUFFER, &read_buffer);
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read_framebuffer);
+            glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buffer);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+            glReadBuffer(GL_BACK);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+            glPixelStorei(GL_PACK_ROW_LENGTH, row_length);
+            glBindBuffer(GL_PIXEL_PACK_BUFFER, GLuint(pack_buffer));
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read_framebuffer));
+            glReadBuffer(GLenum(read_buffer));
+            const std::size_t row = std::size_t(width) * 4;
+            for (int y = 0; y < height / 2; ++y) {
+                auto* a = rgba.data() + std::size_t(y) * row;
+                std::swap_ranges(a, a + row, rgba.data() + std::size_t(height - y - 1) * row);
+            }
+        }
+        write(width, height, 'n', phase);
     }
 };
 
@@ -1259,6 +1362,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     std::uint64_t interface_revision{};
     pusu::OriginalGraphicsOptions graphics_options;
     CameraProbe camera_probe;
+    FrameDump frame_dump;
     // Live settings: the last settings the window and renderer accepted, and the
     // rebuild for a renderer, ray-query device or UI asset change.
     pusu::Settings applied = settings;
@@ -1386,7 +1490,13 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
         if (closing || game.wants_quit()) break;
         const auto now = SDL_GetPerformanceCounter();
-        const double elapsed = script ? 1.0 / 30 : double(now - previous) / double(frequency);
+        // PUSU_SCRIPT_STEP=<s>: a live script's fixed frame step (default one 30 Hz tick); 1/120 renders four
+        // frames per game tick, as a fast display does, independent of how fast this machine draws. 0: wall clock.
+        static const double fixed_step = [] {
+            const char* value = std::getenv("PUSU_SCRIPT_STEP");
+            return value && *value ? std::stod(value) : 1.0 / 30;
+        }();
+        const double elapsed = script && fixed_step > 0 ? fixed_step : double(now - previous) / double(frequency);
         if (script) {
             const double frame_ms = double(now - frame_counter) * 1000.0 / double(frequency);
             frame_counter = now;
@@ -1575,6 +1685,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if(auto* vk=renderer.vulkan())vk->scene_size(test->internal_width,test->internal_height);
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
+        if (frame_dump && camera_probe.driving) frame_dump.capture(window, renderer.vulkan(), camera_probe.phase, scene);
         const bool presented = renderer.present();
         // 0042f3f0/0042edf0 restart the frame clock when loading ends. Our first frame after a
         // load can still be long (Vulkan pipelines and acceleration structures for the new scene,
