@@ -8,7 +8,7 @@ namespace pusu {
 // PUSU_LOADING_LOG line with its sequence number and mean luminance. Record: "PDMP", u32 seq,
 // u32 kind, u32 width, u32 height, then width*height RGB bytes, rows top-down.
 enum class PresentKind : std::uint32_t { loading, native, generated };
-inline constexpr std::uint32_t present_dump_width=320, present_dump_height=180;
+inline constexpr std::uint32_t present_dump_width=160, present_dump_height=90;
 bool present_dump_enabled() noexcept;
 std::uint32_t present_dump_next() noexcept;
 void present_dump_write(std::uint32_t seq,PresentKind kind,const std::uint8_t* rgba,std::size_t row_pitch,bool bottom_up);
