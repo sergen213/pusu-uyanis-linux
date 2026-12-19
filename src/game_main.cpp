@@ -47,6 +47,13 @@
 #endif
 #include <unistd.h>
 
+#ifdef _WIN32 // platform: ask hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) for the discrete GPU
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
+
 namespace {
 struct Options {
     std::filesystem::path data{pusu::user_data_directory() / "data"};
@@ -1748,6 +1755,9 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32 // platform: a GUI exe started from a command prompt prints --help/--version there
+    pusu::platform::attach_parent_console();
+#endif
     SelfTest test;
     try {
         const auto request = options(argc, argv);

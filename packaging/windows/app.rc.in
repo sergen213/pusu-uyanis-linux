@@ -1,6 +1,7 @@
 // Windows resources for @PUSU_WIN_NAME@ (cmake/windows.cmake: pusu_windows_app).
 #include <winver.h>
 1 24 "@PUSU_WIN_MANIFEST@"
+1 ICON "@PUSU_WIN_ICON@"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0

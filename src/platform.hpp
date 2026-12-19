@@ -17,6 +17,9 @@ namespace pusu::platform {
 // XDG_CACHE_HOME -> %LOCALAPPDATA%\pusu\cache.
 std::filesystem::path pusu_directory(std::string_view xdg_variable);
 std::filesystem::path executable_path();
+// GUI-subsystem programs have no console. When started from a command prompt and stdout/stderr are not
+// already redirected, attach to that prompt so --help, --version and log lines print there.
+void attach_parent_console();
 void set_environment(const char* name, const std::filesystem::path& value);
 void unset_environment(const char* name);
 // Creates a new private directory "<prefix><random>" and returns it.

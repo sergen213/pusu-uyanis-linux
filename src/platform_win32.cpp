@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
+#include <ios>
 #include <random>
 #include <stdexcept>
 #include <system_error>
@@ -62,6 +64,21 @@ fs::path executable_path() {
         if (buffer.size() >= 32768) throw std::runtime_error("Executable path is too long");
         buffer.resize(buffer.size() * 2);
     }
+}
+
+void attach_parent_console() {
+    const auto redirected = [](DWORD which) {
+        const HANDLE handle = GetStdHandle(which);
+        return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN;
+    };
+    if (redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE) || !AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    FILE* ignored{};
+    freopen_s(&ignored, "CONOUT$", "w", stdout);
+    freopen_s(&ignored, "CONOUT$", "w", stderr);
+    std::ios::sync_with_stdio(true);
+    // The prompt has already printed its next prompt line; start on a fresh line.
+    std::fputs("\n", stdout);
+    std::fflush(stdout);
 }
 
 void set_environment(const char* name, const fs::path& value) {
