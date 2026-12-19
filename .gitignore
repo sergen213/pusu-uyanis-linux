@@ -60,6 +60,9 @@
 !/checks/update_flow.py
 !/checks/importer_cleanup.py
 !/checks/menu_viewport.py
+!/checks/menu_pointer.py
+!/checks/private_kwin.sh
+!/checks/fake_pointer.c
 !/checks/game_replay.py
 !/checks/ray_ao.py
 !/checks/camera_return.py

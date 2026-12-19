@@ -1,6 +1,7 @@
 #include "interface.hpp"
 #include "resources.hpp"
 #include "media.hpp"
+#include "renderer_shared.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -334,9 +335,37 @@ void Interface::poll_binding() {
     for(auto& c:pages_.at("ayarlar_kontroller").controls)if(c.focus&& &c!=&current&&c.selected==current.selected){c.selected=std::min(old,std::max(0,static_cast<int>(c.items.size())-1));update_binding(c);}
     if(changed)persist_controls();
 }
+Interface::MenuCanvas Interface::menu_canvas() const {
+    if(menu_panorama_.empty())return {};
+    // The authored box at the scale and place interface_viewport gives it, so a pointer point
+    // from interface_mouse is the canvas point minus (left, top).
+    const auto box=interface_viewport(static_cast<int>(drawable_width_),static_cast<int>(drawable_height_));
+    const float sx=box.width/1024.f,sy=box.height/768.f;
+    return {drawable_width_/sx,drawable_height_/sy,box.left/sx,box.top/sy,true};
+}
+Vec2 Interface::control_offset(const Control& c,const MenuCanvas& canvas) const {
+    if(!canvas.active)return {};
+    const bool scenery=c.shader=="menu_background"||c.shader=="menu_door_glow";
+    return {scenery?canvas.left:c.rect.x<330?0.0f:2*canvas.left,canvas.top};
+}
+Vec2 Interface::local_mouse(const Control& c) const {
+    const auto canvas=menu_canvas();const auto offset=control_offset(c,canvas);
+    return {mouse_.x+canvas.left-offset.x,mouse_.y+canvas.top-offset.y};
+}
+bool Interface::pointer_outside() const { return menu_canvas().active?off_screen_:outside_; }
+void Interface::place(std::size_t first,Vec2 offset,const MenuCanvas& canvas) {
+    if(!canvas.active)return;
+    const float sx=1024/canvas.width,sy=768/canvas.height;
+    for(auto& q:std::span(quads_).subspan(first)){
+        if(q.full_viewport)continue;
+        q.rect={(q.rect.x+offset.x)*sx,(q.rect.y+offset.y)*sy,q.rect.width*sx,q.rect.height*sy};
+        q.rotation_center={(q.rotation_center.x+offset.x)*sx,(q.rotation_center.y+offset.y)*sy};
+        q.full_viewport=true;
+    }
+}
 void Interface::update_hover() {
     auto& controls=pages_.at(active_page_).controls;const int old=focus_;focus_=-1;float z=-1;
-    if(!outside_)for(std::size_t i=0;i<controls.size();++i){const auto& c=controls[i];auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);if((c.enabled||c.name.starts_with("list_gs_"))&&c.z>=0&&c.z>z&&inside(mouse_,rect)){focus_=static_cast<int>(i);z=c.z;}}
+    if(!pointer_outside())for(std::size_t i=0;i<controls.size();++i){const auto& c=controls[i];auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);if((c.enabled||c.name.starts_with("list_gs_"))&&c.z>=0&&c.z>z&&inside(local_mouse(c),rect)){focus_=static_cast<int>(i);z=c.z;}}
     if(focus_!=old&&focus_>=0&&media_){const auto& c=controls[focus_];if(c.enabled&&(!c.target.empty()||c.list||c.name=="yeni_oyun"||c.name=="oyuna_devam"||c.name.ends_with("_evet")||c.name=="default"||c.name=="oyun_yukle_yukle"||c.name.starts_with("gs_")))media_->environment_sound("effect","mouse_over","menu",1,{},false,false);}
 }
 SDL_Scancode Interface::binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.key;return SDL_SCANCODE_UNKNOWN;}
@@ -440,8 +469,8 @@ void Interface::menu_key(SDL_Scancode key) {
         select_control(control,direction);
 }
 
-bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside) {
-    mouse_=mouse;outside_=outside;
+bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside,bool off_screen) {
+    mouse_=mouse;outside_=outside;off_screen_=off_screen;
     if(event.type==SDL_KEYDOWN||event.type==SDL_KEYUP){const int code=event.key.keysym.scancode;if(code>=0&&code<SDL_NUM_SCANCODES)key_state_[code]=event.type==SDL_KEYDOWN;}
     if(event.type==SDL_MOUSEBUTTONDOWN||event.type==SDL_MOUSEBUTTONUP){const Uint32 bit=event.button.button>=1&&event.button.button<=32?Uint32{1}<<(event.button.button-1):0;if(event.type==SDL_MOUSEBUTTONDOWN)buttons_|=bit;else buttons_&=~bit;}
     if(event.type==SDL_WINDOWEVENT&&event.window.event==SDL_WINDOWEVENT_FOCUS_LOST){key_state_.fill(0);buttons_=0;menu_press_.reset();}
@@ -491,9 +520,9 @@ bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside) {
         return true;
     }
     if(event.type==SDL_MOUSEMOTION||event.type==SDL_MOUSEBUTTONUP){keyboard_focus_=false;update_hover();}
-    if(event.type==SDL_MOUSEBUTTONUP&&!outside&&event.button.button==SDL_BUTTON_LEFT&&focus_>=0) {
+    if(event.type==SDL_MOUSEBUTTONUP&&!pointer_outside()&&event.button.button==SDL_BUTTON_LEFT&&focus_>=0) {
         auto& c=controls[focus_];
-        select_control(c,mouse.x>=c.rect.x+c.rect.width/2?1:-1);return true;
+        select_control(c,local_mouse(c).x>=c.rect.x+c.rect.width/2?1:-1);return true;
     }
     if(active_page_=="emegi_gecenler"){
         if(released==SDL_SCANCODE_SPACE){credits_paused_=!credits_paused_;return true;}
@@ -629,9 +658,11 @@ void Interface::rebuild(const HudState& hud) {
     }
     if(menu_visible_) {
         auto& page=pages_.at(active_page_);const Control* help=nullptr;
+        const auto canvas=menu_canvas();
         for(std::size_t i=0;i<page.controls.size();++i){auto& c=page.controls[i];if(!c.enabled_explicit){if(c.name=="oyuna_devam")c.enabled=game_active_;if(c.name=="oyun_yukle_yukle"){c.enabled=false;for(const auto& slot:page.controls)if(slot.name=="list_oyun_yukle_checkpoint"&&!slot.items.empty())c.enabled=true;}}
-            auto rect=c.rect;if(c.scroll&&active_page_=="emegi_gecenler")rect.y=std::trunc(rect.y+scroll_+.5f);
-            const bool highlight=keyboard_focus_?static_cast<int>(i)==focus_:!outside_&&c.z>=0&&inside(mouse_,rect);
+            const auto first=quads_.size();
+            auto rect=c.rect;const bool scrolled=c.scroll&&active_page_=="emegi_gecenler";if(scrolled)rect.y=std::trunc(rect.y+scroll_+.5f);
+            const bool highlight=keyboard_focus_?static_cast<int>(i)==focus_:!pointer_outside()&&c.z>=0&&inside(local_mouse(c),rect);
             const auto color=!c.enabled?c.disabled:&c==binding_?std::array<float,4>{0,0,0,1}:!binding_&&highlight?c.over:c.normal;
             if(c.solid&&rect.width>0&&rect.height>0)quads_.push_back({rect,{0,0,1,1},color,{}});
             if(c.frame){auto frame=c.frame_rect;frame.x+=rect.x;frame.y=rect.y+std::trunc((rect.height-frame.height)*.5f+.5f);quads_.push_back({frame,{0,0,1,1},color,c.frame_shader});}
@@ -643,24 +674,38 @@ void Interface::rebuild(const HudState& hud) {
                     image.mask_legacy_margins=false;
                     image.rect={64,168,896,432};
                     image.uv={64.f/1024,168.f/768,896.f/1024,432.f/768};
-                }else if(!menu_panorama_.empty()&&c.shader=="menu_background_mukarnas"){
-                    // The rotating ornament intentionally extends left of the authored canvas.
-                    const float scale=std::min(drawable_width_/1024.f,drawable_height_/768.f);
-                    const float sx=scale*1024/drawable_width_,sy=scale*768/drawable_height_;
-                    image.rect={512+(rect.x-512)*sx,384+(rect.y-384)*sy,rect.width*sx,rect.height*sy};
-                    image.full_viewport=true;
                 }
                 quads_.push_back(image);
             }
             if(!c.font.empty()){const float y=rect.y+std::trunc((rect.height-fonts_.at(c.font).height)*.5f+.5f);if(c.list){const std::string_view value=c.items.empty()?std::string_view(" "):std::string_view(c.items[c.selected].text);text(c.font,"<",{rect.x,y},color,Vec2{1,1},true);text(c.font,value,{rect.x+std::trunc((rect.width-text_width(c.font,value))*.5f+.5f),y},color,Vec2{1,1},true);text(c.font,">",{rect.x+rect.width-text_width(c.font,">"),y},color,Vec2{1,1},true);}else text(c.font,c.text,{rect.x,y},color,Vec2{1,1},true);}
             if(!binding_&&static_cast<int>(i)==focus_&&!c.help.empty())help=&c;
+            if(canvas.active&&scrolled)
+                // The credits scroll inside the authored height, as the 4:3 viewport clipped them.
+                for(auto& q:std::span(quads_).subspan(first)){
+                    const float top=std::max(q.rect.y,0.0f),bottom=std::min(q.rect.y+q.rect.height,768.0f);
+                    if(bottom<=top){q.color[3]=0;continue;}
+                    const float v=q.uv.height/q.rect.height;
+                    q.uv.y+=(top-q.rect.y)*v;q.uv.height=(bottom-top)*v;q.rect.y=top;q.rect.height=bottom-top;
+                }
+            place(first,control_offset(c,canvas),canvas);
         }
-        if(!outside_)quads_.push_back({{std::trunc(std::trunc(mouse_.x+.5f)-16),std::trunc(std::trunc(mouse_.y+.5f)-1.5994880199432373f),51,51},{0,0,1,1},{1,1,1,1},"mouse_icon"});
-        if(help)text("menu_secenekler",help->help,{10,700},{1,1,1,1},Vec2{1,1},true);
+        if(!pointer_outside()){
+            // Rounded in canvas units, which are never negative on screen.
+            const auto first=quads_.size();const Vec2 at{mouse_.x+canvas.left,mouse_.y+canvas.top};
+            quads_.push_back({{std::trunc(std::trunc(at.x+.5f)-16),std::trunc(std::trunc(at.y+.5f)-1.5994880199432373f),51,51},{0,0,1,1},{1,1,1,1},"mouse_icon"});
+            place(first,{},canvas);
+        }
+        if(help){const auto first=quads_.size();text("menu_secenekler",help->help,{10,700},{1,1,1,1},Vec2{1,1},true);place(first,{0,canvas.top},canvas);}
     }
     if(fullscreen_visible_&&!fullscreen_shader_.empty())quads_.push_back({{0,0,1024,768},{0,0,1,1},{1,1,1,1},fullscreen_shader_,0,{},false,true});
     const bool credits=menu_visible_&&active_page_=="emegi_gecenler";const float camera_age=static_cast<float>(hud.game_tick-hud.camera_transition_tick)*.001f;const float bar_fraction=credits?1:std::clamp(hud.camera_blocked?camera_age:1-camera_age,0.0f,1.0f);const float bar_height=std::trunc((768-1024*.5404999852180481f)*.5f*bar_fraction);
-    if(bar_fraction>0){quads_.push_back({{0,0,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;quads_.push_back({{0,768-bar_height,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;}
+    if(const auto canvas=menu_canvas();credits&&canvas.active){
+        // The credits' bars reach the canvas edges, from the screen's top and bottom.
+        const auto first=quads_.size();
+        quads_.push_back({{0,0,canvas.width,canvas.top+bar_height},{0,0,1,1},{0,0,0,1},{}});
+        quads_.push_back({{0,canvas.top+768-bar_height,canvas.width,canvas.height-canvas.top-768+bar_height},{0,0,1,1},{0,0,0,1},{}});
+        place(first,{},canvas);
+    }else if(bar_fraction>0){quads_.push_back({{0,0,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;quads_.push_back({{0,768-bar_height,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;}
     // Original 00426ba0 stores its shader, but 0042a220 renders subtitle text only.
     if(subtitle_visible_)for(unsigned row=0;row<4&&row<=subtitle_row_;++row){const std::string_view value=subtitle_lines_[row];text("menu_secenekler",row<subtitle_row_?value:value.substr(0,std::min<std::size_t>(value.size(),subtitle_character_+1)),{10,672+18.0f*row},{1,1,1,1},Vec2{1,1},true);}
     if(fading_&&!menu_visible_){quads_.push_back({{0,0,1024,768},{0,0,1,1},{0,0,0,fade_alpha_},{},0,{},false,true});quads_.back().history_capture_visible=true;}

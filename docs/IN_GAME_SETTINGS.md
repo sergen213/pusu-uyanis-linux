@@ -88,6 +88,7 @@ What does not apply in the very next frame, by design:
   0.4 s for OpenGL (§10). The level, the player and the game clock stay exactly as they were.
 - **Eksik açılış diyaloğunu onar** applies the next time the opening scene plays (it only changes that scene).
 - **Arayüz** (original or Enhanced UI) switches only while a menu is open, which is the only place it can be changed.
+  With Gelişmiş the menus fill the screen (see "Enhanced UI menu canvas").
 - **File-only keys** (`rt_debug`, `rt_max_height`, `rt_radius`, `sun_angle`, `sky_strength`, `auto_exposure`,
   `adaptation_speed`) were never in the launcher and still need a restart.
 - **Installing an update** restarts the game on purpose, after asking when a level is loaded (§6).
@@ -163,6 +164,23 @@ fonts: `menu_panel`, `menu_panel_small` row frames, `menu_alt_baslik_font` for s
   pointing at a row's label shows its help line).
 - Keyboard: arrows move focus and change values, Enter activates, Escape goes back. Tabs: Q/E or Page Up/Down.
 - Gamepad: d-pad as arrows, A activates, B back, LB/RB switch tabs (as the original menus, the left stick is not used).
+
+### Enhanced UI menu canvas
+
+With the Enhanced UI (its menu panorama present), every menu page is laid out on a canvas the size of the
+drawable at the 4:3 menu's scale (`Interface::menu_canvas`, `src/interface.cpp`), instead of a 4:3 box with
+scenery behind it. Controls are never scaled or stretched; they move as whole pieces
+(`Interface::control_offset`):
+
+- left of the panel column (authored x < 330: PUSU logo, ornament, left menu column, main menu, the update
+  note, the help line) keeps its distance to the left edge;
+- the panel column and everything right of it (panels, tabs, rows, prompts, load page, credits, YENİ SÜRÜM,
+  "Sürüm 1.0") keeps its distance to the right edge, as in the 4:3 original (75 units each side);
+- background scenery (`menu_background`, `menu_door_glow`) stays with the centred background picture.
+
+On displays taller than 4:3 the authored height is centred. The cursor is drawn and hit-testing works on the
+whole screen (`Interface::local_mouse`); hit areas follow the drawn positions. The Original UI keeps the
+4:3 box and hides the cursor beside it, as the original game does.
 
 New pages are built in code (`src/live_settings.cpp`, `PageText`) in the original page format, converted from
 UTF-8 to the fonts' CP1254 and added with `Interface::add_page_text`, so they cannot go missing. The original data
@@ -348,9 +366,18 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
   reach GELİŞMİŞ by keyboard; tabs switch with E/Q and the shoulder buttons; every row is reachable by keyboard
   and changes the live settings with keyboard, gamepad and mouse in turn (or asks for a rebuild, or opens the
   keep prompt, which Escape answers No); the countdown reverts and EVET keeps and saves; unsupported values are
-  refused; presets ask for the right renderer. On every page, SDL pointer events in a 2743x1543 window over a
-  3840x2160 drawable (desktop scale 1.4), mapped as the game maps them, hover every tab, button, list and added
-  row label where it is drawn, and a click there opens the page, sends the action or steps the list.
+  refused; presets ask for the right renderer. On every page, SDL pointer events in a window 1/1.4 the size of
+  the drawable (desktop scale 1.4), mapped as the game maps them, hover every tab, button, list and added row
+  label where its text is drawn, and a click there opens the page, sends the action or steps the list: the
+  Original UI on a 16:9 drawable, and the Enhanced UI canvas on 16:9, 21:9, 16:10 and 4:3 drawables, where the
+  cursor is also drawn under the pointer at the left and right window edges and nothing is drawn off screen.
+- `checks/menu_pointer.py` (GPU, real pointer): run through `checks/private_kwin.sh` (a private virtual KWin
+  whose output has a real desktop scale, e.g. 1.4, proven before the run), it moves, clicks and types with
+  KWin's fake-input protocol (`checks/fake_pointer.c`, built on the fly) in the running game and keeps the game's
+  own frames: `--plan walk` hovers and clicks every kind of menu element (original lists and labels, left
+  column, every tab, rows, keep prompt, YENİ SÜRÜM, the screen edges), `keys` walks by keyboard, `pages`
+  captures every menu page with the pointer parked, `hud` two gameplay frames. The pointer mapping is measured
+  from the drawn cursor (`result.json`).
 - `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body
   that finished dying while off in its last frame and lets a still-dying one fall; game state equals the same fight
   with ragdolls left on.
