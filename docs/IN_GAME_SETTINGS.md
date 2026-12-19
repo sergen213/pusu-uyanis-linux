@@ -173,6 +173,12 @@ On displays taller than 4:3 the authored height is centred. The cursor is drawn 
 whole screen (`Interface::local_mouse`); hit areas follow the drawn positions. The Original UI keeps the
 4:3 box and hides the cursor beside it, as the original game does.
 
+In play, subtitles keep the original's left margin (10 units) and distance to the bottom from the screen's
+edges instead of the 4:3 box. The other in-game text already follows the screen: the console lines
+("Oyun kaydedildi...", pick-up notices) are drawn in screen pixels from the top left, the notification and
+the health/inventory groups are anchored to their corners, the death prompt is centred, and the scope,
+cinematic bars and fades cover the whole screen.
+
 New pages are built in code (`src/live_settings.cpp`, `PageText`) in the original page format, converted from
 UTF-8 to the fonts' CP1254 and added with `Interface::add_page_text`, so they cannot go missing. The original data
 files are never edited. The original AYARLAR pages get the GELİŞMİŞ button through `page_extend`, the SES page a
@@ -361,12 +367,15 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
   the drawable (desktop scale 1.4), mapped as the game maps them, hover every tab, button, list and added row
   label where its text is drawn, and a click there opens the page, sends the action or steps the list: the
   Original UI on a 16:9 drawable, and the Enhanced UI canvas on 16:9, 21:9, 16:10 and 4:3 drawables, where the
-  cursor is also drawn under the pointer at the left and right window edges and nothing is drawn off screen.
+  cursor is also drawn under the pointer at the left and right window edges and nothing is drawn off screen;
+  subtitles start 10 units from the 4:3 box's left side (Original UI) or the screen's (Enhanced UI).
 - `checks/menu_pointer.py` (GPU, real pointer): run through `checks/private_kwin.sh` (a private virtual KWin
   whose output has a real desktop scale, e.g. 1.4, proven before the run), it moves, clicks and types with
   KWin's fake-input protocol (`checks/fake_pointer.c`, built on the fly) in the running game and keeps the game's
   own frames: `--plan walk` hovers and clicks every kind of menu element (original lists and labels, left
-  column, every tab, rows, keep prompt, YENİ SÜRÜM, the screen edges), `keys` walks by keyboard, `pages`
+  column, every tab, rows, keep prompt, YENİ SÜRÜM, the screen edges), `keys` walks by keyboard, `pad` walks by
+  gamepad (an SDL virtual gamepad pressed by the live-script command `pad BUTTON down|up`, which reaches the
+  game through the same event queue and `Gamepad` as a real pad), `pages`
   captures every menu page with the pointer parked, `hud` two gameplay frames. The pointer mapping is measured
   from the drawn cursor (`result.json`).
 - `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body

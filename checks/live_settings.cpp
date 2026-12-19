@@ -476,6 +476,27 @@ int main(int argc, char** argv) {
         assert(tabs == 36);
         std::cout << where << ", window 1/1.4 of the drawable: " << clicked << " controls clicked where drawn\n";
     }
+    // Subtitles: 10 units from the left of the 4:3 box in the Original UI, from the screen's left edge
+    // (and as far from its bottom) on the Enhanced UI canvas.
+    ui.hide_menu();
+    ui.set_subtitle_text(0, "Altyaz\xfd");
+    ui.set_subtitle_quad("subtitle", true);
+    for (const bool canvas : {false, true}) {
+        drive.screen(2560, 1080);
+        ui.menu_panorama_ = canvas ? "textures/3te_panorama/menu_background.jpg" : "";
+        ui.update(0, {});
+        const pusu::InterfaceQuad* glyph = nullptr;
+        for (const auto& q : ui.draw_data()) if (q.font_atlas) { glyph = &q; break; }
+        assert(glyph);
+        const auto box = pusu::interface_viewport(drive.drawable_width, drive.drawable_height);
+        const float s = box.width / 1024.f, x = drive.quad_pixels(*glyph).x;
+        const float left = canvas ? 10 * s : box.left + 10 * s;
+        if (std::abs(x - left) > 1) {
+            std::cerr << (canvas ? "Enhanced" : "Original") << " subtitle starts at x " << x << ", not " << left << '\n';
+            return 1;
+        }
+    }
+    ui.set_subtitle_quad({}, false);
     ui.menu_panorama_ = {};
     drive.canvas = false;
 
