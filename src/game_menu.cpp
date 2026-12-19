@@ -32,6 +32,7 @@ bool starts_name(std::string_view name,std::string_view prefix) {
     return name.size()>=prefix.size()&&equal_name(name.substr(0,prefix.size()),prefix);
 }
 std::vector<SavedFile> saved_files() {
+    wait_for_save_writes(); // checkpoint-save: list only files whose writes are complete.
     const auto directory=user_data_directory()/"save";
     std::vector<SavedFile> result;
     if(!std::filesystem::exists(directory))return result;

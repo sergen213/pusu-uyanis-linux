@@ -84,6 +84,8 @@ public:
     bool menu_visible() const noexcept { return menu_; }
     std::string_view level_name() const noexcept { return level_name_; }
     std::string_view retry_checkpoint() const noexcept { return retry_checkpoint_; }
+    // Wait for every queued checkpoint write, then report a failed one (quit, loads).
+    void finish_save_writes();
     const ActorState* controlled_player() const noexcept {
         return processing_ && input_processing_ && !cinematic_ && !menu_ ? actors_.player() : nullptr;
     }
@@ -449,6 +451,10 @@ private:
     void update_hud(float seconds);
     void queue_level(std::string name, bool image, bool checkpoint = false);
     void save_checkpoint(std::string_view name);
+    // Header and payload of a save file (the bytes save() writes).
+    std::pair<std::string,std::string> save_bytes(SnapshotPurpose purpose) const;
+    // Rethrow a failed background checkpoint write (once per failure).
+    void report_save_failure();
     void save_player_stats();
     void load_player_stats();
     std::uint32_t host_create_entity(std::string name, int kind, std::string definition = {});
@@ -510,6 +516,8 @@ private:
     void host_subtitle_text(int line, std::string_view string_id);
     std::uint32_t host_random();
 };
+// Block until every queued checkpoint write is on disk (save list, loads).
+void wait_for_save_writes();
 #ifdef PUSU_GAME_SAVE_CHECK
 void game_save_check(Game&);
 #endif
