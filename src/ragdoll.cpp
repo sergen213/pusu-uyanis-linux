@@ -105,6 +105,21 @@ constexpr float shot_jolt = 150, jolt_rate = 600;
 constexpr float brace_depth = 110, brace_frequency = 2.0f, brace_force = 1.5f;
 constexpr float brace_lookahead = .35f, brace_reach = 60, brace_margin = 24;
 
+// PUSU_RAGDOLL_TRY=nobrace,friction=G/F (diagnosis only, never set in play): turns the ledge
+// brace off and/or sets the ground and foot friction, to measure what they hold back.
+struct Trying { bool brace = true; float ground = ground_friction, foot = foot_friction; };
+const Trying& trying() {
+    static const Trying value = [] {
+        Trying t;
+        if (const char* text = std::getenv("PUSU_RAGDOLL_TRY")) {
+            if (std::strstr(text, "nobrace")) t.brace = false;
+            if (const char* f = std::strstr(text, "friction=")) std::sscanf(f + 9, "%f/%f", &t.ground, &t.foot);
+        }
+        return t;
+    }();
+    return value;
+}
+
 constexpr ObjectLayer layer_level = 0, layer_prop = 1, layer_corpse = 2;
 constexpr BroadPhaseLayer broad_static(0), broad_moving(1);
 
@@ -786,6 +801,7 @@ struct RagdollWorld::State {
         centre /= corpse.mass;
         velocity /= corpse.mass;
         corpse.braced = 0;
+        if (!trying().brace) return false;
         // Ground under the centre of mass, and under where it is heading in the next third of a second.
         V3 ahead(velocity.GetX(), velocity.GetY(), 0);
         ahead *= brace_lookahead;
@@ -1314,7 +1330,7 @@ bool RagdollWorld::spawn(const RagdollSpawn& request) {
         settings.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
         settings.mMassPropertiesOverride.mMass = part.mass;
         // On the ground or a prop each part has its own friction (Contacts::touch).
-        settings.mFriction = part.role == Role::foot ? foot_friction : ground_friction;
+        settings.mFriction = part.role == Role::foot ? trying().foot : trying().ground;
         settings.mRestitution = 0;
         settings.mLinearDamping = .15f;
         settings.mAngularDamping = .55f;
