@@ -908,7 +908,11 @@ struct VrrKeeper {
         const int hz = forced_hz > 0 ? forced_hz : display_hz;
         // On below 64 fps, off again above 75 fps: no copies while the frame rate is far from the floor.
         on = !disabled && hz >= 120 && interval_ms > (on ? 1000.0 / 75 : 1000.0 / 64);
-        return on ? std::chrono::nanoseconds(1'000'000'000 / 56) : std::chrono::nanoseconds{0};
+        if (!on) return std::chrono::nanoseconds{0};
+        // One repeat halfway between frames (evenly spaced), never more often than the display refreshes
+        // and never a gap longer than 1/56 s.
+        const double gap_ms = std::clamp(interval_ms / 2, 1000.0 / hz, 1000.0 / 56);
+        return std::chrono::nanoseconds(std::int64_t(gap_ms * 1e6));
     }
 };
 // PUSU_STALL_LOG=<ms>: print where the time went in every main-loop pass longer than <ms>.
