@@ -788,6 +788,76 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "level %s\n", std::string(game.level_name()).c_str());
     if (std::string_view(argv[3]) == "--sites") { Probe::sites(game, label); return 0; }
     if (std::string_view(argv[3]) == "--edges") { Probe::edges(game, label); return 0; }
+    if (std::string_view(argv[3]) == "--stairs" && argc >= 6) {
+        // --stairs x,y,z R: brushes and drawn world surfaces inside a box of half size R around
+        // the point (shader, contents, trace mask, vertical extent), then along +x/-x/+y/-y the
+        // height of the highest drawn triangle every 4 units (the steps as the eye sees them).
+        pusu::Vec3 c{}; std::sscanf(argv[4], "%f,%f,%f", &c.x, &c.y, &c.z);
+        const float r = std::stof(argv[5]);
+        const auto& L = *game.level_;
+        std::map<std::string, int> brushes;
+        for (std::uint32_t b = 0; b != L.brushes.size(); ++b) {
+            // Brush bounds from its axial sides (the first six in this format are the box).
+            float lo[3] = {-1e9f, -1e9f, -1e9f}, hi[3] = {1e9f, 1e9f, 1e9f};
+            for (std::uint32_t s = 0; s != L.brushes[b].side_count; ++s) {
+                const auto& p = L.planes[L.brush_sides[L.brushes[b].first_side + s].plane];
+                for (int a = 0; a != 3; ++a) {
+                    const float n = a == 0 ? p.normal.x : a == 1 ? p.normal.y : p.normal.z;
+                    if (n > .999f) hi[a] = std::min(hi[a], p.distance);
+                    if (n < -.999f) lo[a] = std::max(lo[a], -p.distance);
+                }
+            }
+            const float cc[3] = {c.x, c.y, c.z};
+            bool inside = true;
+            for (int a = 0; a != 3; ++a) inside = inside && lo[a] < cc[a] + r && hi[a] > cc[a] - r;
+            if (!inside) continue;
+            const auto& sh = L.shaders[L.brushes[b].shader];
+            char key[256];
+            std::snprintf(key, sizeof key, "%s contents %x mask %x", sh.name.c_str(), sh.contents, game.collision_->brush_trace_mask(b));
+            ++brushes[key];
+        }
+        for (const auto& [k, n] : brushes) std::printf("brushes %d %s\n", n, k.c_str());
+        std::map<std::string, int> surfaces;
+        struct Tri { pusu::Vec3 a, b, c; };
+        std::vector<Tri> tris;
+        for (const auto& s : L.surfaces) {
+            bool near = false;
+            for (std::uint32_t v = 0; v != s.vertex_count && !near; ++v) {
+                const auto p = L.vertices[s.first_vertex + v].position;
+                near = std::fabs(p.x - c.x) < r && std::fabs(p.y - c.y) < r && std::fabs(p.z - c.z) < r;
+            }
+            if (!near) continue;
+            const auto& sh = L.shaders[s.shader];
+            char key[256];
+            std::snprintf(key, sizeof key, "%s type %u contents %x flags %x", sh.name.c_str(), unsigned(s.type), sh.contents, sh.surface_flags);
+            ++surfaces[key];
+            if (s.type == pusu::SurfaceType::patch) continue;
+            for (std::uint32_t i = 0; i + 2 < s.index_count; i += 3) {
+                const auto at = [&](std::uint32_t k) { return L.vertices[s.first_vertex + L.indices[s.first_index + i + k]].position; };
+                tris.push_back({at(0), at(1), at(2)});
+            }
+        }
+        for (const auto& [k, n] : surfaces) std::printf("surfaces %d %s\n", n, k.c_str());
+        const auto top = [&](float x, float y) {
+            float best = NAN;
+            for (const auto& t : tris) {
+                const float d = (t.b.y - t.c.y) * (t.a.x - t.c.x) + (t.c.x - t.b.x) * (t.a.y - t.c.y);
+                if (std::fabs(d) < 1e-6f) continue;
+                const float u = ((t.b.y - t.c.y) * (x - t.c.x) + (t.c.x - t.b.x) * (y - t.c.y)) / d;
+                const float v = ((t.c.y - t.a.y) * (x - t.c.x) + (t.a.x - t.c.x) * (y - t.c.y)) / d;
+                if (u < 0 || v < 0 || u + v > 1) continue;
+                const float z = u * t.a.z + v * t.b.z + (1 - u - v) * t.c.z;
+                if (z < c.z + r && (std::isnan(best) || z > best)) best = z;
+            }
+            return best;
+        };
+        for (const auto [dx, dy] : {std::pair{1.f, 0.f}, {-1.f, 0.f}, {0.f, 1.f}, {0.f, -1.f}}) {
+            std::printf("drawn %+.0f,%+.0f:", dx, dy);
+            for (float s = 0; s <= r; s += 4) std::printf(" %.0f", top(c.x + dx * s, c.y + dy * s));
+            std::printf("\n");
+        }
+        return 0;
+    }
     if (std::string_view(argv[3]) == "--profile" && argc >= 7) {
         // --profile x,y,z dx,dy LENGTH: ground every 8 units along the line, as the mover and the
         // ragdolls see it (mask 0x200) and as rounds see it (mask 0x400: what is drawn solid).
