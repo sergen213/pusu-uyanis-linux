@@ -99,6 +99,9 @@ public:
     void set_control_rect_height(std::string_view name,float height);
     void set_fullscreen_quad(std::string_view shader,bool visible);
     void set_loading(std::string_view shader,float progress,bool visible);
+    // The original times fades by wall clock from the frame before a load (0042fa6a/0042f19e
+    // start them inside the loaders): the load's own duration runs the fade on, unseen.
+    void advance_fade(float seconds);
     std::array<InterfaceQuad,3> loading_quads(std::string_view shader,float progress,
                                              unsigned width,unsigned height) const;
     void set_subtitle_quad(std::string_view shader,bool visible);
@@ -153,6 +156,7 @@ private:
     Uint32 buttons_{};bool binding_wait_{};
     std::string fullscreen_shader_,subtitle_shader_;
     std::string loading_shader_;float loading_progress_{};bool loading_visible_{};
+    void step_fade(float seconds);
     std::array<std::string,4> subtitle_lines_;
     std::uint64_t resource_revision_{1};
     struct ResourceNameHash {

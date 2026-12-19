@@ -1130,6 +1130,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         pusu::Game::LoadingPresenter present{};
         Uint32 last_service_tick{};
         bool finished{}; // A load completed; its first game frame has not been presented yet.
+        std::optional<Uint64> started; // Wall clock at the load's first (0) loading present.
         void service_window() {
             const Uint32 now=SDL_GetTicks();
             if(now-last_service_tick>=50) {
@@ -1170,9 +1171,16 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
         // First-render callbacks start after loading. Don't charge them the
         // preceding synchronous load on the next simulation update.
+        if (progress==0.f && !state.started) state.started=SDL_GetPerformanceCounter();
         if (progress==1.f) {
             state.previous=SDL_GetPerformanceCounter();
             state.finished=true;
+            // 0042fa6a/0042f19e start the loader's 0.5 s fade from black against the frame clock
+            // before the load; the first frame after it measures the whole load. A load longer
+            // than the fade shows no black frame, a shorter one only the remaining part.
+            if (state.started)
+                state.interface.advance_fade(float(double(state.previous-*state.started)/double(SDL_GetPerformanceFrequency())));
+            state.started.reset();
             // The original reads mouse buttons as immediate DirectInput state: a click made
             // and released during the load never reaches the game. Its keyboard is buffered
             // (DIPROP_BUFFERSIZE 10), so queued key events stay.
