@@ -63,6 +63,8 @@
 !/checks/menu_pointer.py
 !/checks/private_kwin.sh
 !/checks/fake_pointer.c
+!/checks/vram_trace.c
+!/checks/fsr_vram.py
 !/checks/game_replay.py
 !/checks/ray_ao.py
 !/checks/camera_return.py

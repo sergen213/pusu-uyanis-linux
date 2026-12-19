@@ -1721,14 +1721,22 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         vkEnumerateDeviceExtensionProperties(backendContext->physicalDevice, nullptr, &backendContext->numDeviceExtensions, backendContext->extensionProperties);
 
         // create a global descriptor pool to hold all descriptors we'll need
+        // pusu: descriptor pool sized for the effects we build
+        // Every pipeline takes FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME sets when it is created; nothing else
+        // allocates from this pool. AMD's 512 resources x 200 passes per context made RADV reserve 2000 MiB of video
+        // memory for 4 contexts. Measured with checks/vram_trace.c: the upscaler creates 11 pipelines, optical flow plus
+        // interpolation 18, at most 4.2 descriptors of one type per set on average. Budget 16 pipelines and 8 descriptors
+        // per type per set for every context, the shared one included: 2.2x the sets and 5x the descriptors needed.
+        // Running out fails pipeline creation, and with it FSR context creation, with FFX_ERROR_BACKEND_API_ERROR.
+        const uint32_t pusuSetsPerContext = 16 * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME;
+        const uint32_t pusuDescriptorsPerType = backendContext->maxEffectContexts * pusuSetsPerContext * 8;
         VkDescriptorPoolCreateInfo descriptorPoolCreateInfo = {};
         VkDescriptorPoolSize poolSizes[] = {
-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_SAMPLER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, backendContext->maxEffectContexts * FFX_MAX_RESOURCE_COUNT * FFX_MAX_PASS_COUNT * FFX_MAX_QUEUED_FRAMES * MAX_PIPELINE_USAGE_PER_FRAME },
+            { VK_DESCRIPTOR_TYPE_SAMPLER, pusuDescriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, pusuDescriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pusuDescriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, pusuDescriptorsPerType },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, pusuDescriptorsPerType },
         };
 
         descriptorPoolCreateInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -1736,7 +1744,8 @@ FfxErrorCode CreateBackendContextVK(FfxInterface* backendInterface, FfxEffect ef
         descriptorPoolCreateInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
         descriptorPoolCreateInfo.poolSizeCount = static_cast<uint32_t>(_countof(poolSizes));
         descriptorPoolCreateInfo.pPoolSizes = poolSizes;
-        descriptorPoolCreateInfo.maxSets = backendContext->maxEffectContexts * FFX_MAX_PASS_COUNT * MAX_PIPELINE_USAGE_PER_FRAME * FFX_MAX_QUEUED_FRAMES;
+        descriptorPoolCreateInfo.maxSets = backendContext->maxEffectContexts * pusuSetsPerContext;
+        // pusu: end
 
         if (backendContext->vkFunctionTable.vkCreateDescriptorPool(backendContext->device, &descriptorPoolCreateInfo, nullptr, &backendContext->descriptorPool) != VK_SUCCESS) {
             return FFX_ERROR_BACKEND_API_ERROR;
