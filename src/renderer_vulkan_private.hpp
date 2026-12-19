@@ -508,6 +508,8 @@ struct VulkanRenderer::State {
     void prepare_resources(const RenderScene&,std::span<const InterfaceQuad>);
     void prepare_interface_resources(std::span<const InterfaceQuad>);
     void preload(std::span<const Material* const>,std::span<const InterfaceQuad>);
+    struct Predecoded { SurfacePtr surface{nullptr,SDL_FreeSurface}; DecodedLayout layout; };
+    std::unordered_map<std::string,Predecoded> predecoded; // preload's worker-decoded images, consumed by admit_texture
     void prepare_level_resources(const Level&,std::uint64_t,LevelProgress,void*);
     void mark_world_visibility();
     void prepare_frame_geometry(const RenderScene&);

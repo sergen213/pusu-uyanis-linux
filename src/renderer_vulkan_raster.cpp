@@ -9,7 +9,9 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <atomic>
 #include <future>
+#include <unordered_set>
 #include <thread>
 #include <stdexcept>
 #include <utility>
@@ -379,7 +381,7 @@ std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool pi
     ImageResource r;r.name=std::string(name);r.kind=MaterialTextureKind::image;r.picmip=picmip;r.compression=compression;r.font=font;r.mipmaps=!white&&!font;std::vector<std::uint8_t> data;VkExtent2D size{};
     DecodedLayout layout;
     if(white||yellow){size=yellow?VkExtent2D{4,4}:VkExtent2D{1,1};data.resize(std::size_t(size.width)*size.height*4);for(std::size_t k=0;k<data.size();k+=4){data[k]=255;data[k+1]=yellow?240:255;data[k+2]=yellow?150:255;data[k+3]=255;}r.mipmaps=yellow;}
-    else {auto surface=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
+    else {SurfacePtr surface{nullptr,SDL_FreeSurface};if(auto pre=predecoded.find(key);pre!=predecoded.end()){surface=std::move(pre->second.surface);layout=pre->second.layout;predecoded.erase(pre);}else surface=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
     auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);r.used_generation=generation;
     if(loading_trace_enabled()){const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-trace_add.start).count();
         loading_trace("vk texture %s %ux%u format %d took %.1f ms",r.name.c_str(),size.width,size.height,int(format),ms);}
@@ -615,6 +617,32 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
 }
 void VulkanRenderer::State::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> quads) {
     LoadingTraceScope trace_scope{"vk preload",0};
+    // Decoding is the slow part of an admission (hundreds of ms for a large interface image): decode
+    // every missing texture on worker threads first; the admissions below then only upload.
+    struct Job { std::string key,name; bool picmip{}; };
+    std::vector<Job> jobs;std::unordered_set<std::string> queued;
+    auto want=[&](std::string_view name,bool picmip,bool compression){
+        if(name.empty()||RenderNameEqual{}(name,"$whiteimage")||RenderNameEqual{}(name,"whiteimage")||RenderNameEqual{}(name,"yellowimage"))return;
+        auto key=material_image_key(name,original,picmip,compression);
+        if(image_names.contains(key)||predecoded.contains(key)||!queued.insert(key).second)return;
+        jobs.push_back({std::move(key),std::string(name),picmip});
+    };
+    auto gather=[&](const Material& m){for(const auto& p:m.passes){if(p.texture.kind==MaterialTextureKind::image)want(p.texture.image,m.picmip,m.compression);if(p.animation)for(const auto& f:p.animation->frames)want(f,m.picmip,m.compression);}};
+    for(const auto* m:materials)gather(*m);
+    for(const auto& q:quads)if(!q.font_atlas&&!q.shader.empty()){const auto* m=this->materials.find_instance(q.shader);gather(m?*m:this->materials.resolve(q.shader,q.shader.find("textures")!=std::string_view::npos));}
+    std::vector<Predecoded> decoded(jobs.size());std::atomic<std::size_t> next{0},done{0};
+    {
+        std::vector<std::jthread> workers(std::min<std::size_t>(jobs.size(),std::max(1u,std::min(8u,std::thread::hardware_concurrency()))));
+        for(auto& worker:workers)worker=std::jthread([&]{
+            for(std::size_t k;(k=next.fetch_add(1))<jobs.size();done.fetch_add(1)) {
+                try{decoded[k].surface=reduce_image(image_surface(assets,jobs[k].name,4,&decoded[k].layout),jobs[k].picmip?original.texture_divisor:1);}
+                catch(...){} // the admission below decodes again and reports the error as before
+            }
+        });
+        while(done.load()<jobs.size()){service_window();std::this_thread::sleep_for(std::chrono::milliseconds(2));}
+    }
+    for(std::size_t k=0;k<jobs.size();++k)if(decoded[k].surface)predecoded.emplace(std::move(jobs[k].key),std::move(decoded[k]));
+    loading_trace("vk preload decoded %zu textures in parallel",jobs.size());
     // Textures land in the image cache (kept for the scene); pass materials are rebuilt cheaply on use.
     for(const auto* material:materials){service_window();admit_material(*material);}
     for(const auto& q:quads){service_window();if(q.font_atlas)admit_texture(q.shader,false,false,true);else resolve_material(*this,q.shader,q.shader.find("textures")!=std::string_view::npos);}
