@@ -305,6 +305,11 @@ if(BUILD_TESTING)
     add_executable(check_interface checks/interface.cpp src/game_save.cpp src/media.cpp)
     target_compile_definitions(check_interface PRIVATE PUSU_GAME_SAVE_CHECK)
     target_link_libraries(check_interface PRIVATE pusu_runtime)
+    # Save and load check with slowed background writes (checkpoints, player.psv).
+    add_test(NAME save_files COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\" --saves"
+        "$<TARGET_FILE:check_interface>")
+    set_tests_properties(save_files PROPERTIES SKIP_RETURN_CODE 77)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(check_interface PRIVATE -UNDEBUG)
         if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

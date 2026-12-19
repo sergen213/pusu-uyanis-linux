@@ -692,7 +692,9 @@ int main(int argc,char** argv) {
         return compare_video(pusu::AssetStore(argv[1]),argv[3],argv[4]);
     const bool measured=argc==5 && std::string_view(argv[4])=="--frame-ms";
     const bool cadence=(argc==3 || argc==4 || measured) && std::string_view(argv[2])=="--cadence";
-    if(argc!=2 && !cadence){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--cadence [BABA_EVI_CHECKPOINT [--frame-ms]] | --compare-video PATH FRAMES]\n";return 2;}
+    // --saves: only the save/load check (ctest save_files), including the slowed background writes.
+    const bool saves_only=argc==3 && std::string_view(argv[2])=="--saves";
+    if(argc!=2 && !cadence && !saves_only){std::cerr<<"usage: interface-check ORIGINAL_ASSET_ROOT [--saves | --cadence [BABA_EVI_CHECKPOINT [--frame-ms]] | --compare-video PATH FRAMES]\n";return 2;}
     std::vector<float> intervals;
     if(measured) {
         // Round cumulative timestamps to exact binary fractions. Clip only the final frame.
@@ -922,6 +924,7 @@ int main(int argc,char** argv) {
             return 0;
         }
         pusu::game_save_check(game); // The guarded helper owns boot/new_game/first update.
+        if(saves_only){std::cout<<"Save files: checkpoints and player stats round-trip, background writes never hold a frame\n";return 0;}
         pusu::game_pickup_check(game,temporary);
         pusu::game_ragdoll_check(game,temporary);
         // Follow the helicopter script through its fullscreen movie and scene handoff.
