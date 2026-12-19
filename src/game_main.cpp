@@ -478,6 +478,7 @@ public:
     void render(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->render(scene,quads);else gl_->render(scene,quads);}
     void render_loading(std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->render_loading(quads);else gl_->render_loading(quads);}
     void prepare_loading(std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->prepare_loading(quads);else gl_->prepare_loading(quads);}
+    void preload(std::span<const pusu::Material* const> materials,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->preload(materials,quads);else gl_->preload(materials,quads);}
     bool present(bool loading=false){
         take_window();
         if(vulkan_)return vulkan_->present();
@@ -1616,6 +1617,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             pusu::loading_trace("scene_preparer begin generation=%llu", static_cast<unsigned long long>(scene.generation));
             state.renderer.prepare(scene, {});
             pusu::loading_trace("scene_preparer prepared");
+            // Everything play can show later (the level's constructed materials: effects, decals, props;
+            // every HUD panel, hit mask, crosshair, scope and font) loads now, under the picture.
+            state.renderer.preload(state.materials.constructed_instances(), state.interface.preload_quads());
+            pusu::loading_trace("scene_preparer preloaded");
             state.renderer.prepare_reflections(scene, bsp_path);
             pusu::loading_trace("scene_preparer end");
         },

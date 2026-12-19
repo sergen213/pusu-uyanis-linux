@@ -370,6 +370,15 @@ void Interface::update_hover() {
 }
 SDL_Scancode Interface::binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.key;return SDL_SCANCODE_UNKNOWN;}
 Uint32 Interface::mouse_binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.mouse;return 0;}
+std::vector<InterfaceQuad> Interface::preload_quads()const{
+    std::vector<InterfaceQuad> result;
+    // Views into the interface's own panels/fonts and literals: valid while it lives unchanged.
+    auto add=[&](std::string_view shader,bool font){if(shader.empty())return;InterfaceQuad q{};q.shader=shader;q.font_atlas=font;result.push_back(q);};
+    for(const auto& p:panels_)add(p.shader,false);
+    for(const auto* s:{"crosshair_single","scope_circle","scope_circle_outer","scope_inner_left_highlight","scope_inner_right_highlight","scope_glass_left_highlight","scope_glass_right_highlight","scope_leftline_thick","scope_leftline_slim","scope_rightline_thick","scope_rightline_slim","scope_topline_thick","scope_topline_slim","scope_bottomline_thick","scope_bottomline_slim"})add(s,false);
+    for(const auto& [name,font]:fonts_)add(font.shader,true);
+    return result;
+}
 bool Interface::action_pressed(std::string_view action, const SDL_Event& event) const {
     if (event.type == SDL_KEYDOWN)
         return !event.key.repeat && event.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&

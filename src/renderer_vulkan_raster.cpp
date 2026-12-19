@@ -613,6 +613,12 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
     for(unsigned k=0;k<next.leaves.size();++k){leaf_culls[k]=next.leaves[k].bounds.type;if(leaf_culls[k]>=6)throw std::runtime_error("PL leaf rejected-plane cache outside table");}
     for(unsigned k=0;k<next.nodes.size();++k){node_culls[k]=next.nodes[k].bounds.type;if(node_culls[k]>=6)throw std::runtime_error("PL node rejected-plane cache outside table");for(auto child:next.nodes[k].children){if(child>=0)node_parents.at(child)=int(k);else leaf_parents.at(~child)=int(k);}}
 }
+void VulkanRenderer::State::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> quads) {
+    LoadingTraceScope trace_scope{"vk preload",0};
+    // Textures land in the image cache (kept for the scene); pass materials are rebuilt cheaply on use.
+    for(const auto* material:materials){service_window();admit_material(*material);}
+    for(const auto& q:quads){service_window();if(q.font_atlas)admit_texture(q.shader,false,false,true);else resolve_material(*this,q.shader,q.shader.find("textures")!=std::string_view::npos);}
+}
 void VulkanRenderer::State::prepare_interface_resources(std::span<const InterfaceQuad> quads) {
     // Loading borrows UI only: retain world/source identities until a real scene preparation replaces them.
     for(auto& q:quads){

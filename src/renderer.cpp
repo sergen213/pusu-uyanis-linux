@@ -545,6 +545,11 @@ void Renderer::State::begin_generation(std::uint64_t next,const Level* next_leve
 void Renderer::prepare_level(const Level& level,std::uint64_t generation,LevelProgress progress,void* context) {
     auto& s=*state_;s.begin_generation(generation,&level);s.world(&level,progress,context);
 }
+void Renderer::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> interface) {
+    auto& s=*state_;LoadingTraceScope trace_scope{"gl preload",0};
+    for(const auto* material:materials){service_loading_events();s.preload_material(*material);}
+    prepare_loading(interface);
+}
 void Renderer::prepare_loading(std::span<const InterfaceQuad> interface) {
     auto& s=*state_;
     for(const auto& q:interface){if(q.font_atlas)s.preload_font(q.shader);else s.preload_material(q.shader,q.shader.find("textures")!=std::string_view::npos);}

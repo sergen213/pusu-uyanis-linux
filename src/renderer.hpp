@@ -138,6 +138,8 @@ public:
     void render_loading(std::span<const InterfaceQuad> interface);
     // Loads the loading picture's textures without drawing (the loading hold may own the window).
     void prepare_loading(std::span<const InterfaceQuad> interface);
+    // Loads everything these materials and interface quads need now, so play never loads on first use.
+    void preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> interface);
     void after_present(const RenderScene& scene,std::span<const InterfaceQuad> interface={});
 private:
     struct State;

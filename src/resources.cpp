@@ -935,6 +935,11 @@ std::uint32_t MaterialLibrary::runtime_trace_mask(std::string_view requested_nam
     return found->second.mask;
 }
 
+std::vector<const Material*> MaterialLibrary::constructed_instances() const {
+    std::vector<const Material*> result;result.reserve(runtime_masks_.size());
+    for(const auto& [name,mask]:runtime_masks_)if(mask.definition)result.push_back(mask.definition);
+    return result;
+}
 const Material* MaterialLibrary::find_instance(std::string_view requested_name) const noexcept {
     const auto found=runtime_masks_.find(requested_name);
     return found==runtime_masks_.end()?nullptr:found->second.definition;
