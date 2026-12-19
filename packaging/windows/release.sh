@@ -86,7 +86,7 @@ export WINEPREFIX="$link/wine" WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=;
 cleanup() { wineserver -k 2>/dev/null || true; rm -f "$link"; }
 trap cleanup EXIT
 wineboot -i >/dev/null 2>&1; wineserver -w
-for l in "$WINEPREFIX"/drive_c/users/*/*; do [[ -L $l ]] && rm "$l" && mkdir -p "$l"; done
+find "$WINEPREFIX" -lname "$HOME*" -print0 | while IFS= read -r -d '' l; do rm "$l"; mkdir -p "$l"; done
 if find "$WINEPREFIX" -lname "$HOME*" | grep -q .; then echo "Wine prefix links into the home folder" >&2; exit 1; fi
 z() { echo "Z:$(tr / '\\' <<<"$1")"; }
 stage="$link/dist/stage/Pusu-Windows-$version-x64"
