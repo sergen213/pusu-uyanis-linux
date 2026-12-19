@@ -45,6 +45,33 @@ The [AMD source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree
 3. Draw the current UI at display resolution on each image. Present the intermediate first and acquire a separate swapchain image for the real frame. A pacing thread waits until the GPU has finished the pair and presents the real frame half a smoothed native interval later, in every present mode; the main thread renders the next frame meanwhile and waits only before its next presentation. With VSync alone the two images would land on consecutive refreshes whenever the game renders below half the refresh rate.
 4. Only the native loop advances the game. Loading, menus, first frames, camera cuts and invalid history suppress interpolation. The self-test reports `fsr_dispatches`, `vulkan_native_presentations` and `generated_presentations` separately. These count submitted work and successful presentation requests. The compositor can drop frames. GPU timestamps exclude the second swapchain copy.
 
+## Video memory
+
+Measured 2026-12-18 on RX 7900 XTX (RADV, Mesa 26.3.2), chapter 2, owner settings, each run alone on the GPU. MiB of this process's video memory (kernel DRM accounting), steady state; VSync off / on. FSR uses the Performance preset; "off" renders at 100 %.
+
+| Output | Ray tracing | FSR off | Upscaling | Upscaling + frame generation |
+|---|---|---|---|---|
+| 1920 × 1080 | off | 215 / 215 | 1283 / 1283 | 2343 / 2340 |
+| 1920 × 1080 | on | 507 / 507 | 1519 / 1519 | 2569 / 2571 |
+| 3840 × 2160 | off | 507 / 508 | 1738 / 1740 | 2952 / 2955 |
+| 3840 × 2160 | on | 1053 / 1053 | 2037 / 2045 | 3238 / 3246 |
+
+One object explains almost all of the extra memory: the descriptor pool that AMD's Vulkan backend (`third_party/fidelityfx/backend/vk/ffx_vk.cpp`, `CreateBackendContextVK`) creates for the shared backend. It reserves 512 resources × 200 passes × 4 queued frames × 10 uses per pass for every effect context, for six descriptor types: 16 384 000 descriptors per type with frame generation (4 contexts), half that for upscaling alone (2 contexts). RADV backs a pool with video memory, 128 bytes per row of the six types, so the pool takes **2000 MiB** with frame generation and **1000 MiB** with upscaling alone, at every resolution. The effects actually take 1160 descriptor sets holding 11 160 descriptors from it (440 sets and 4440 descriptors without generation), about 0.3 MiB. Upstream SDK 1.1.4 used 50 passes; the value went to 200 for ML frame interpolation, which Pusu does not build.
+
+The rest matches what AMD documents for the Performance preset (Radeon RX 7900 XTX, DirectX 12: 120 MB at 1080p, 427 MB at 2160p for upscaling plus generation):
+
+| Resource | 1920 × 1080 | 3840 × 2160 |
+|---|---|---|
+| AMD upscaler, optical flow and interpolation images | 95 MiB (61 without generation) | 347 MiB (227) |
+| Pusu inputs at world size (depth, motion, reactive) | 6 MiB | 20 MiB |
+| Pusu FP16 upscaler output and composition image | 32 MiB | 128 MiB |
+| Pusu HUD-free image, interpolated image, generated image with UI (frame generation only) | 25 MiB | 96 MiB |
+| AMD constant ring (host memory, not video memory) | 12.5 MiB (6.3) | 12.5 MiB (6.3) |
+
+Upscaling also shrinks the world targets to the internal size, which is why the 2160p ray-traced row grows less than the pool alone. VSync changes nothing: the swapchain has four images in both modes (40 MiB at 1080p, 136 MiB at 2160p). Twenty live frame-generation off/on cycles and twenty 1920 × 1080 ↔ 1280 × 720 window changes return to the same figure every time (2571 / 1519 MiB; 2571 / 2425 MiB); the old pool is freed before the new one is made, so a switch never holds both.
+
+Repeat with `checks/fsr_vram.py run build/bin/pusu-game "$ASSET_ROOT" OUT` (24 cases, each in its own private KWin, one at a time). It preloads `checks/vram_trace.c`, which logs every Vulkan memory allocation, image, buffer, descriptor pool and swapchain with sizes and callers; nothing changes in the game binary. `checks/fsr_vram.py report OUT/CASE/trace.txt --binary build/bin/pusu-game` prints the table for one run.
+
 ## Reproduction
 
 Use new output paths in an X11 or Wayland session with the Vulkan validation layer installed. The probe uses Ninja, Python and Pillow. It builds a temporary driver without modifying the game executable.
