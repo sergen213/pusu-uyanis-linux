@@ -34,7 +34,7 @@ def stage_tree(build: Path, sysroot: Path, stage: Path, enhanced_ui: Path | None
     closure = subprocess.run(
         [sys.executable, "-B", str(HERE / "dll_closure.py"), "--search", str(sysroot / "pusu/bin"),
          "--search", str(sysroot / "ucrt64/bin"), *map(str, programs)],
-        check=True, capture_output=True, text=True).stdout.split()
+        check=True, capture_output=True, text=True).stdout.splitlines()
     for path in [*programs, *map(Path, closure)]:
         shutil.copyfile(path, stage / "bin" / path.name)
     shutil.copytree(build / "share", stage / "share")

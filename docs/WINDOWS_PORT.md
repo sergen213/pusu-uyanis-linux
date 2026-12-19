@@ -204,26 +204,53 @@ Windows-only code lives in `src/platform.hpp`, `src/platform_win32.cpp` and
 9. The game holds `.pusu-native-activity.lock` inside its folder while running;
    install, update and uninstall take it exclusively.
 
-## 6. Package shape
+## 6. Package shape and release script (as built)
 
 ```
-Pusu-Uyanis-<v>-Windows-x64.zip            portable; also the in-game update payload
-                                            (one top folder Pusu-Uyanis\, built by make_zip.py)
-  .pusu-native-owned                        runtime manifest (lets the game update the folder)
-  bin\pusu-game.exe pusu-installer.exe
-  bin\*.dll                                 SDL2, FFmpeg, GLEW, OpenSSL, libmsi, GCab, GLib, ...
-  share\pusu\                               art, enhanced UI pack, activity-lock marker
-  share\doc\pusu\licenses\                  notices for every bundled library
-Pusu-Uyanis-<v>-Windows-x64-Setup.exe     NSIS wrapper: unpacks the same tree to a
-                                            temp folder and runs the installer
-SHA256SUMS (or one .sha256 per asset, matching the Linux release)
-Pusu-Uyanis-<v>-Windows-x64-sources.zip   LGPL source companion (GLib, FFmpeg, libmsi, GCab, SDL, ...)
+Pusu-Windows-<v>-x64.zip        portable; also the in-game update payload (asset of the same GitHub release as the
+                                AppImage, tag v<v>-linux)
+  Pusu-Windows-<v>-x64\
+    README.txt
+    .pusu-native-owned           runtime manifest: lets the game update the folder in place
+    bin\pusu-game.exe pusu-installer.exe
+    bin\*.dll                    48 DLLs: SDL2, FFmpeg, GLEW, OpenSSL, curl, libarchive, libmsi, GCab, GLib, ...
+                                 (MSYS2 DLLs unmodified, so LGPL libraries can be replaced)
+    share\pusu\                  activity-lock marker, setup art (packaging/art), optional Enhanced UI pack
+    share\licenses\<component>\  licence texts of every shipped component
+    share\doc\pusu\              THIRD-PARTY-NOTICES.txt, LICENSE.txt, ART-NOTICE.txt
+Pusu-Setup-<v>-x64.exe          NSIS wrapper (setup.nsi): unpacks bin\ and share\ to a temporary folder and runs
+                                the wizard; command-line arguments are passed on (--install --source ...)
+Pusu-Windows-<v>-sources.tar    project source (git archive), MSYS2 source packages of the LGPL DLLs (gcab,
+                                gettext, glib2, libgsf, libiconv, libidn2, libunistring, msitools; glew and
+                                libvorbis for their licence texts), FFmpeg/SDL2/SDL2_image/SDL2_mixer/Jolt archives,
+                                the build recipes and SOURCES.txt (DLL -> source)
+SHA256SUMS-windows
 ```
 
-The `bin\`/`share\` layout mirrors the AppImage, so the importer's runtime copy
-and ownership manifest need only the `.exe` names and DLLs added. Without GTK
-the tree is about 30–50 MB unpacked [estimate]. Releases stay unsigned
-(SmartScreen will warn, as for all sibling projects).
+No game data: make_zip.py refuses data folders and original asset file types. The approved Enhanced UI pack
+(the 300 restored menu and HUD files the Linux AppImage carries) is added only with `--enhanced-ui DIR`, checked
+by the hash of its file list; without it the game offers the Original UI.
+
+**Release script**:
+
+```sh
+packaging/windows/release.sh --commit <rev> [--out DIR] [--enhanced-ui DIR]
+```
+
+1. `git archive` of the commit (uncommitted changes never enter; the archive records the commit for
+   `PUSU_SOURCE_COMMIT`).
+2. Container `pusu-w64-toolchain:20261218` (`packaging/windows/Containerfile`): base image pinned by digest,
+   packages from the Arch Linux Archive snapshot of 2026-12-18 (MinGW-w64 GCC 16.2.0-2, CRT 14.0.0-1, CMake 4.5.1,
+   Ninja 1.13.2, glslang 1.4.370.0), versions checked when the image is built.
+3. Inside it, offline (`--network=none`): `sysroot.sh` rebuilds the library prefix from the download cache, every
+   file checked against `deps.lock`; CMake/Ninja build `pusu-game.exe`, `pusu-installer.exe`; `make_zip.py` stages
+   the tree and the ZIP; `notices.py` writes the licences, the notices and the source companion. PE files carry no
+   link time stamp (`--no-insert-timestamp`), ZIP and tar members have fixed times.
+4. On the host: the pinned `makensis.exe` (MSYS2 nsis 3.13, `deps.lock` "tool") under Wine in a private prefix with
+   no links into the home folder builds the Setup.exe; `SHA256SUMS-windows` is written.
+
+Inputs outside git: the sysroot download cache (`PUSU_W64_CACHE`), the Jolt 5.3.0 archive (hash from
+`cmake/Jolt.cmake`) and DXC for the FSR shaders. Releases stay unsigned (SmartScreen will warn).
 
 ## 7. Verification plan
 
