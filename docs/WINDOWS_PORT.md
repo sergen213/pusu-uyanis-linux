@@ -149,71 +149,67 @@ Windows-only code lives in `src/platform.hpp`, `src/platform_win32.cpp` and
 `src/renderer_cube_cache_win32.cpp`; shared files carry small
 `#ifdef _WIN32 // platform:` blocks with the Linux code unchanged under `#else`.
 
-## 5. Installer, settings and updates on Windows
+## 5. Installer, settings and updates on Windows (as built)
 
-1. The player runs `Pusu-Uyanis-<v>-Windows-x64-Setup.exe`. Its wizard pages
-   (NSIS, owner decision 2026-12-18) ask for the source of the original game
-   and a destination (default `%LOCALAPPDATA%\Programs\Pusu Uyanış`, per user,
-   no admin rights), then run the shared import core with a progress page.
-2. Accepted sources (all validated as genuine data before anything is
-   published):
-   - CUE/BIN, ISO or the MSI on a mounted disc such as `D:\` (today's Linux
-     path: libarchive, libmsi, GCab).
-   - A ZIP archive of the game or disc files. libarchive lists it; a ZIP that
-     holds a disc image or the MSI with its CABs goes through the disc path, a
-     ZIP that holds an installed game folder goes through the folder path.
-   - An already installed original Windows game. The original installer
-     (`ProductCode {31A10036-E12D-4613-A723-206C27354400}`, default folder
-     `Program Files\Pusu`, `Pusu.exe`, no own registry keys) is found through
-     Windows Installer (`MsiGetProductInfoW` → `InstallLocation`, then the
-     `Uninstall\{31A10036-…}` registry entry, then `%ProgramFiles(x86)%\Pusu`
-     and `%ProgramFiles%\Pusu`); otherwise the player browses to the folder. The
-     folder is accepted only when every file in a shipped hash list (names,
-     sizes and SHA-256 of the genuine MSI payload, no game content) matches, the
-     same files the disc path produces.
-3. The import core (`importer.cpp`) stays shared and platform-neutral: the new
-   ZIP and installed-folder sources are added there, so Linux gets them too
-   through the existing GTK installer and command line (`pusu-installer
-   --install --cue …` keeps working; the GTK UI is not changed in this branch).
-   The wizard calls the same core through `pusu-installer.exe --install
-   --source <path> --destination <dir>` (console output feeds the progress page).
-4. Installing copies the runtime (`bin\`, `share\`), creates Start Menu and
-   optional Desktop shortcuts plus an "Apps & features" uninstall entry
-   (`pusu-installer --uninstall`).
-5. The shortcut starts `pusu-game.exe` directly. Settings live in the game's
-   own menus and apply without a restart (built by a separate agent for both
-   systems).
-6. Settings file: `%APPDATA%\pusu\settings.ini`. Saves and caches:
-   `%LOCALAPPDATA%\pusu\`. `XDG_*` variables still override both (tests and
-   Wine isolation).
-7. Updates: the game checks the GitHub release, downloads
-   `Pusu-Uyanis-<v>-Windows-x64.zip` (Linux: the AppImage), checks its
-   SHA-256 as today, extracts it, renames the running exe aside (Windows allows
-   renaming, not overwriting), swaps in the new runtime with rollback and
-   restarts itself with the same profile and data. The updater code
-   (`updater.cpp`, `importer.cpp::update_runtime`) stays; only its caller moves
-   from the launcher into the game.
-
-### Proposal: portable ZIP without Setup.exe
-
-No separate GUI. Two small pieces:
-
-1. `pusu-game.exe --import <source> [--destination <dir>]` runs the same import
-   core as the wizard (CUE/BIN/ISO/MSI, ZIP, or an installed game folder;
-   without `--destination` the data goes to `%LOCALAPPDATA%\pusu\data`, where
-   the game looks by default) and prints progress to the console.
-2. Started without game data, `pusu-game.exe` refuses to run and shows one
-   message box: "Pusu needs the original game data. Run
-   Pusu-Uyanis-…-Setup.exe, or open a command prompt here and run
-   `pusu-game.exe --import "D:\"` (disc), `--import "C:\Program Files
-   (x86)\Pusu"` (installed game) or `--import Pusu.zip`."
-
-About 3–5 hours on top of the shared import core.
+1. **Setup wizard** (`pusu-installer.exe`, `src/installer_win32_main.cpp`, plain
+   Win32 + GDI+, no GTK): the original menu art, the condensed heading and the
+   Choose media -> Import -> Play strip of the Linux installer. The detected
+   installed original game is prefilled; three buttons pick a disc image (CUE,
+   BIN, ISO, MSI), a ZIP, or a game folder / disc drive. Default folder
+   `%LOCALAPPDATA%\Programs\Pusu Uyanış` (per user, no administrator rights),
+   Start menu and desktop shortcuts on by default. Setup.exe (packaging step)
+   only unpacks the runtime and starts this wizard.
+2. **Sources**, all validated before anything is published (shared core,
+   `src/importer.cpp`, so Linux has them too):
+   - the disc drive or a disc image: CUE/BIN, ISO, or the MSI with its CABs;
+   - a ZIP of the disc files (goes through the disc path) or of an installed
+     game (goes through the folder path);
+   - an installed original game folder. Accepted only when all 9486 genuine
+     files match their recorded size and SHA-256 (`src/genuine_files.inc`:
+     names and hashes only, no game content; `scshot\` and `Desktop.ini` are
+     copied when present but not required). The original's programs and saves
+     are ignored. The imported data is byte-identical to a disc import.
+3. **Detection** of the installed original (`find_original_games`): Windows
+   Installer (`MsiGetComponentPathW` for Pusu.exe, `MsiGetProductInfoW`), the
+   `Uninstall\{31A10036-…}` entry, then `Program Files (x86)\Pusu` and
+   `Program Files\Pusu`. On Linux: the same folders in `$WINEPREFIX` and `~/.wine`.
+4. **Publication without renameat2** (`src/importer_win32.cpp`): owned files are
+   swapped one by one under a journal (`.pusu-swap-journal`); the old files wait
+   in `.pusu-swap-backup` until the new manifest is written. Any failure, or an
+   interrupted swap found on the next run, moves the old files back. Files the
+   player added to the folder are never touched.
+5. **Shortcuts and uninstall**: `.lnk` shortcuts (IShellLinkW) in the Start menu
+   and on the desktop; an "Apps & features" entry under HKCU
+   (`pusu-installer.exe --uninstall DIR`). Uninstall removes the program, the
+   imported data, the shortcuts and the entry; saves and settings (user profile)
+   and files the player added stay. Files in use by the uninstaller itself are
+   removed by a short hidden command prompt after it exits.
+6. **Portable ZIP**: `pusu-game.exe --import SOURCE [--destination DIR]`
+   (default `%LOCALAPPDATA%\pusu\data`, where the game looks). Started from
+   Explorer without game data, the game shows a message box with these commands.
+   `--help`/`--version` print in the command prompt (console attach).
+7. Settings file: `%APPDATA%\pusu\settings.ini`. Saves and caches:
+   `%LOCALAPPDATA%\pusu\`. `XDG_*` variables still override both.
+8. **In-game update** (YENİ SÜRÜM, `src/updater.cpp`): the Windows ZIP
+   `Pusu-Uyanis-Windows-x64.zip` is an asset of the same GitHub release as the
+   AppImage (tags stay `vX.Y.Z-linux`, so older Linux games keep updating). The
+   game checks size and the SHA-256 GitHub publishes, unpacks `bin\` and
+   `share\` into `%TEMP%\pusu-update-*`, starts the new `pusu-installer.exe
+   --finish-update … --wait-pid`, and exits. The installer waits for it, swaps
+   the runtime (step 4), starts the new game with the same data and settings
+   ("Pusu X sürümüne güncellendi.") and removes the download. Works for the
+   installed copy and the portable ZIP, which ships its runtime manifest
+   (`packaging/windows/make_zip.py`). A wrong checksum is shown on the page and
+   nothing is installed.
+9. The game holds `.pusu-native-activity.lock` inside its folder while running;
+   install, update and uninstall take it exclusively.
 
 ## 6. Package shape
 
 ```
 Pusu-Uyanis-<v>-Windows-x64.zip            portable; also the in-game update payload
+                                            (one top folder Pusu-Uyanis\, built by make_zip.py)
+  .pusu-native-owned                        runtime manifest (lets the game update the folder)
   bin\pusu-game.exe pusu-installer.exe
   bin\*.dll                                 SDL2, FFmpeg, GLEW, OpenSSL, libmsi, GCab, GLib, ...
   share\pusu\                               art, enhanced UI pack, activity-lock marker
@@ -376,16 +372,23 @@ KWin `pusu-windows`, both GUI locks, private prefix).
   scan on `$RECYCLE.BIN` (players never point the game at a drive root; the
   importer will refuse it).
 
-## 12. Remaining work for the full port
+## 12. Status on 2026-12-19 and remaining work
+
+Done (branch `agent/win2`, on top of `int/batch3`, checked under Wine 11.23 and
+GE-Proton 11-17):
+
+| Work | State |
+| --- | --- |
+| Game exe polish: console attach, icon, hybrid-GPU exports | done |
+| P4 import core: ZIP and installed-game sources + genuine-file list (both systems), journal publication, detection, `.lnk`, uninstall entry | done; all five sources (installed folder, ZIP of it, ISO, disc folder, ZIP of the disc files) give data identical to the Linux import |
+| P5 setup wizard + portable `--import` | done (wizard: install with real pointer clicks under Wine, then Play starts the game) |
+| P6 in-game update + automatic restart (Windows) | done: installed and portable 0.2.1 -> 0.2.2 restart into the new version; bad checksum refused |
+
+Remaining for the release:
 
 | Work | Hours |
 | --- | --- |
-| Game exe polish: attach to the parent console (`--help`, `--capabilities` from a command prompt), hybrid-GPU exports (NVIDIA/AMD), icon | 2–3 |
-| Windows ctests: platform hunks in `checks/*.cpp` (settings, importer, updater use POSIX), `BUILD_TESTING=ON` cross build, run through Wine with `CMAKE_CROSSCOMPILING_EMULATOR` | 6–8 |
-| P4 shared import core: ZIP and installed-game sources + genuine-file hash list (both systems), Windows publish without `renameat2`, installed-game detection, `.lnk` shortcuts, uninstall entry, importer/updater build on Windows | 18–26 |
-| P5 Setup.exe wizard pages + portable `pusu-game.exe --import` | 11–17 |
-| P6 in-game update + automatic restart (Linux AppImage and Windows ZIP); needs the in-game settings menu | 14–20 |
-| P7 packaging: ZIP, NSIS Setup.exe, DLL closure, licences, LGPL source companion, checksums | 6–10 |
-| P8 remaining checks: Proton self-tests, Turkish user-folder run, installer/disc/ZIP/installed-game imports under Wine, update/rollback, second-run load times | 8–12 |
-| P9 docs and release script for both platforms | 4–6 |
-| **Total** | **69–102** |
+| P7 packaging: Setup.exe (NSIS wrapper that unpacks the ZIP tree and starts the wizard), licences, LGPL source companion, checksums; publish the ZIP as an asset of the same release | 5–8 |
+| Windows ctests through Wine (`checks/*.cpp` still POSIX) | 6–8 |
+| P8: Turkish user-folder run, second-run load time, Proton self-tests | 4–6 |
+| P9 docs and release script for both platforms | 3–4 |
