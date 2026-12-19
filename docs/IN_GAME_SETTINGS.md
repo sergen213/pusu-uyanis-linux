@@ -88,6 +88,7 @@ What does not apply in the very next frame, by design:
   0.4 s for OpenGL (§10). The level, the player and the game clock stay exactly as they were.
 - **Eksik açılış diyaloğunu onar** applies the next time the opening scene plays (it only changes that scene).
 - **Arayüz** (original or Enhanced UI) switches only while a menu is open, which is the only place it can be changed.
+  With Gelişmiş the menus fill the screen (see "Enhanced UI menu canvas").
 - **File-only keys** (`rt_debug`, `rt_max_height`, `rt_radius`, `sun_angle`, `sky_strength`, `auto_exposure`,
   `adaptation_speed`) were never in the launcher and still need a restart.
 - **Installing an update** restarts the game on purpose, after asking when a level is loaded (§6).
@@ -361,6 +362,13 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
   label where its text is drawn, and a click there opens the page, sends the action or steps the list: the
   Original UI on a 16:9 drawable, and the Enhanced UI canvas on 16:9, 21:9, 16:10 and 4:3 drawables, where the
   cursor is also drawn under the pointer at the left and right window edges and nothing is drawn off screen.
+- `checks/menu_pointer.py` (GPU, real pointer): run through `checks/private_kwin.sh` (a private virtual KWin
+  whose output has a real desktop scale, e.g. 1.4, proven before the run), it moves, clicks and types with
+  KWin's fake-input protocol (`checks/fake_pointer.c`, built on the fly) in the running game and keeps the game's
+  own frames: `--plan walk` hovers and clicks every kind of menu element (original lists and labels, left
+  column, every tab, rows, keep prompt, YENİ SÜRÜM, the screen edges), `keys` walks by keyboard, `pages`
+  captures every menu page with the pointer parked, `hud` two gameplay frames. The pointer mapping is measured
+  from the drawn cursor (`result.json`).
 - `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body
   that finished dying while off in its last frame and lets a still-dying one fall; game state equals the same fight
   with ragdolls left on.
