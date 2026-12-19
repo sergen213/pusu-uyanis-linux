@@ -1394,9 +1394,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         // frame stays on screen. Keep it: no clear and no new picture, only that frame presented
         // again at the display rate (the loading hold).
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
-        // The load blocks between progress steps: keep the display at its refresh rate meanwhile.
-        // Half a refresh: a repeat that has to wait for a free swapchain image still lands in time.
-        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/(2*state.renderer.display_refresh_hz())));
+        // The load blocks between progress steps: keep the display at its refresh rate meanwhile
+        // (not faster: a full swapchain queue would leave the next frame no image to acquire).
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/state.renderer.display_refresh_hz()));
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
