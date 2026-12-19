@@ -23,13 +23,16 @@ import time
 from pathlib import Path
 
 MARKER = re.compile(r'\s*([\d.]+) present loading\b')     # each progress step, logged before it is drawn
-REAL = re.compile(r'\s*([\d.]+) present (direct|paced|hold|gl)\b')  # each image handed to the display
+SHOWN = re.compile(r'\s*([\d.]+) shown id=\d+')            # display time (VK_KHR_present_wait), when traced
+CALL = re.compile(r'\s*([\d.]+) present (direct|paced|hold|gl)\b')  # each image handed to the display
 
 
 def loading_presents(trace):
     """Times of presentations while the first load's picture is up, or None if the load did not finish.
-    Builds that log every presentation are measured by those; older builds only by their progress steps."""
+    Measured by display times when traced, else by every presentation call, else (older builds) by the
+    progress steps."""
     lines = trace.splitlines()
+    REAL = SHOWN if any(SHOWN.match(line) for line in lines) else CALL
     real = any(REAL.match(line) for line in lines)
     times, started, ended = [], False, False
     for line in lines:
@@ -40,7 +43,8 @@ def loading_presents(trace):
         if m: times.append(float(m.group(1)))
         if re.match(r'\s*[\d.]+ load_level end', line): ended = True
         elif ended and re.match(r'\s*[\d.]+ frame ', line):
-            return times[:-1] if real else times  # the frame line follows the first game frame's own present
+            # The frame line follows the first game frame's own present call (its display comes later).
+            return times[:-1] if real and REAL is CALL else times
     return None
 
 

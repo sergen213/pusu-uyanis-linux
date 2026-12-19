@@ -571,8 +571,6 @@ void VulkanRenderer::State::recreate_swapchain() {
     wait_idle();destroy_targets();destroy_swapchain();
     std::uint32_t image_count=caps.minImageCount;
     if(image_count<std::numeric_limits<std::uint32_t>::max())++image_count;
-    // The keepalive keeps repeats queued; one more image lets the next frame acquire beside them.
-    if(image_count<std::numeric_limits<std::uint32_t>::max()&&(caps.supportedUsageFlags&(VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT))==(VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT))++image_count;
     if(caps.maxImageCount)image_count=std::min(image_count,caps.maxImageCount);
     VkCompositeAlphaFlagBitsKHR composite=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     for(const auto flag:{VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR})if(caps.supportedCompositeAlpha&flag){composite=flag;break;}
