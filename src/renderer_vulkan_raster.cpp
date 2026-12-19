@@ -380,7 +380,10 @@ std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool pi
     DecodedLayout layout;
     if(white||yellow){size=yellow?VkExtent2D{4,4}:VkExtent2D{1,1};data.resize(std::size_t(size.width)*size.height*4);for(std::size_t k=0;k<data.size();k+=4){data[k]=255;data[k+1]=yellow?240:255;data[k+2]=yellow?150:255;data[k+3]=255;}r.mipmaps=yellow;}
     else {auto surface=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
-    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);r.used_generation=generation;auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
+    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);r.used_generation=generation;
+    if(loading_trace_enabled()){const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-trace_add.start).count();
+        if(ms>=100)loading_trace("vk texture %s %ux%u format %d took %.0f ms",r.name.c_str(),size.width,size.height,int(format),ms);}
+    auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
 }
 std::uint32_t VulkanRenderer::State::admit_image(const MaterialTexture& texture,const Material& material) {
     if(texture.kind==MaterialTextureKind::none||texture.kind==MaterialTextureKind::white||texture.kind==MaterialTextureKind::lightmap)return 0;

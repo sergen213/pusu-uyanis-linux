@@ -452,8 +452,8 @@ private:
     void update_triggers();
     void update_hud(float seconds);
     void queue_level(std::string name, bool image, bool checkpoint = false);
-    // 00431c90: run the queued level/checkpoint load (start of each update).
-    void dispatch_pending_level();
+    // 00431c90: run the queued level/checkpoint load (start of each update); true if one ran.
+    bool dispatch_pending_level();
     void save_checkpoint(std::string_view name);
     void save_player_stats();
     void load_player_stats();

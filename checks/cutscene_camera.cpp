@@ -13,6 +13,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <optional>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -71,15 +72,15 @@ int main(int argc, char** argv) {
         pusu::Game game(assets, materials, settings, ui, media);
         game.boot();
         game.start_chapter(survey.chapter);
-        std::uint32_t origin = 0;
+        std::optional<std::uint32_t> origin; // Game tick of the first loaded update (the loading update itself adds no time).
         std::size_t next = 0;
         int frames = 0, bad = 0;
         if (!survey.load.empty()) game.queue_level(std::string(survey.load), true);
         for (int i = 0; i < 30 * 400; ++i) {
             game.update(1.f / 30, {});
             if (!game.level_ || !game.collision_) continue;
-            if (!origin) origin = game.game_tick_ ? game.game_tick_ : 1;
-            const auto now = game.game_tick_ - origin;
+            if (!origin) origin = game.game_tick_;
+            const auto now = game.game_tick_ - *origin;
             if (now >= survey.end) break;
             while (next < survey.steps.size() && survey.steps[next].tick <= now) {
                 const auto& step = survey.steps[next++];
