@@ -1,6 +1,7 @@
 #include "renderer_vulkan_private.hpp"
 #include "physical_material.hpp"
 #include "renderer_vulkan_shaders.hpp"
+#include "loading_trace.hpp"
 #include <squish.h>
 #include <algorithm>
 #include <bit>
@@ -14,6 +15,7 @@
 #include <utility>
 
 namespace pusu {
+LoadingTraceTotal trace_texture_admission;
 namespace {
 using namespace vk_detail;
 void checked(VkResult result,const char* operation) { if(result!=VK_SUCCESS)throw std::runtime_error(std::string(operation)+": Vulkan error "+std::to_string(result)); }
@@ -371,6 +373,7 @@ std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool pi
     else if(white||yellow)key=white?"$whiteimage":"yellowimage";
     else key=material_image_key(name,original,picmip,compression);
     if(auto found=image_names.find(key);found!=image_names.end())return found->second;if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
+    LoadingTraceTotal::Add trace_add{trace_texture_admission};
     assert(font||(!white&&!yellow)||images.size()==(yellow?1u:0u));
     ImageResource r;r.name=std::string(name);r.kind=MaterialTextureKind::image;r.picmip=picmip;r.compression=compression;r.font=font;r.mipmaps=!white&&!font;std::vector<std::uint8_t> data;VkExtent2D size{};
     DecodedLayout layout;
@@ -424,6 +427,7 @@ void VulkanRenderer::State::update_video(std::uint32_t id) {
 
 void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* next_level) {
     if(generation==next&&level==next_level&&!resources_dirty)return;
+    LoadingTraceScope trace_scope{"vk begin_generation",0};
     ao_history.valid=false;
     ray_pipelines_ready=false;
     // A dirty-resource rebuild retains this scene's remembered BSP; a real transition (including null) cannot.
@@ -489,6 +493,7 @@ void VulkanRenderer::State::prepare_level_lights(const Level& next) {
 }
 void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint64_t next_generation,LevelProgress progress,void* context) {
     begin_generation(next_generation,&next);if(!world_geometry.empty()||preparing_level)return;
+    LoadingTraceScope trace_scope{"vk prepare_level_resources",0};
     struct Guard { bool& value;Guard(bool& v):value(v){value=true;}~Guard(){value=false;} } guard(preparing_level);
     auto notify=[&](float value){if(progress)progress(context,value);};
     constexpr std::size_t map_bytes=128*128*3;
@@ -597,6 +602,9 @@ void VulkanRenderer::State::prepare_interface_resources(std::span<const Interfac
     while(interface_geometry.size()<quads.size()){DrawGeometry g;g.dynamic=true;g.identity.generation=generation;g.identity.transient=true;g.identity.surface=invalid_id-2;g.indices32={0,1,2,0,2,3};g.index_type=VK_INDEX_TYPE_UINT32;g.final_pose.resize(4);interface_geometry.push_back(std::uint32_t(geometry.size()));geometry.push_back(std::move(g));}
 }
 void VulkanRenderer::State::prepare_resources(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
+    LoadingTraceScope trace_scope{"vk prepare_resources",50};
+    struct TraceTextures { ~TraceTextures(){ if(trace_texture_admission.count&&loading_trace_enabled()&&trace_texture_admission.ms>=50)
+        loading_trace("vk textures admitted %u in %.1f ms",trace_texture_admission.count,trace_texture_admission.ms); trace_texture_admission={}; } } trace_textures;
     begin_generation(scene.generation,scene.level);if(scene.level&&world_geometry.empty()&&!preparing_level)prepare_level_resources(*scene.level,scene.generation,nullptr,nullptr);
     ++prepare_revision;
     // Revalidate authored overrides once per shader per borrow. Surfaces share shader indices.
@@ -909,6 +917,7 @@ bool receiver_key(PipelineKey& key) {
 }
 }
 void VulkanRenderer::State::warm_ray_pipelines() {
+    LoadingTraceScope trace_scope{"vk warm_ray_pipelines",20};
     // Include off-camera RT geometry so the first camera step can reuse its pipelines.
     const auto first=pipelines.size();
     try {

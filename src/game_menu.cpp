@@ -188,7 +188,9 @@ void Game::action(const MenuAction& action) {
         if(!level_) {
             const auto files=saved_files();
             if(files.empty())return;
-            load_checkpoint(files.front().path);
+            // 004592b0 closes the menu and queues the newest save; the next update loads it
+            // behind its loading picture (0042f3f0) instead of under the frozen menu.
+            queue_level(files.front().name,true,true);
         }
         menu_=false;
         interface_.hide_menu();
@@ -206,8 +208,9 @@ void Game::action(const MenuAction& action) {
     } else if(name=="oyun_yukle_yukle") {
         const int selected=interface_.selected_item("oyun_yukle","list_oyun_yukle_checkpoint");
         if(selected<0 || static_cast<std::size_t>(selected)>=menu_save_slots_.size())return;
-        // Checkpoint restore stages original continuation defaults before commit.
-        load_named_checkpoint(menu_save_slots_[static_cast<std::size_t>(selected)].name);
+        // 0045bf10 closes the menu and queues the slot; the next update restores it
+        // (staging original continuation defaults before commit) behind its loading picture.
+        queue_level(menu_save_slots_[static_cast<std::size_t>(selected)].name,true,true);
         menu_=false;
         interface_.hide_menu();
     }

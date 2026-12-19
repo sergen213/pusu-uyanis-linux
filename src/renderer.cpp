@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "loading_trace.hpp"
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
 #include "resources.hpp"
@@ -355,6 +356,7 @@ void Renderer::apply_original_options(const OriginalGraphicsOptions& options) {
     if(history_changed)s.setup_history();
 }
 void Renderer::State::world(const Level* next,LevelProgress progress,void* context) {
+    LoadingTraceScope trace_scope{"gl world",20};
     if(level==next)return;surfaces.clear();surface_stamps.clear();for(auto id:lightmaps)glDeleteTextures(1,&id);lightmaps.clear();
     if(world_vertex_buffer)glDeleteBuffers(1,&world_vertex_buffer);world_vertex_buffer=0;level=next;if(!level)return;
     constexpr std::size_t map_bytes=128*128*3;
@@ -800,6 +802,7 @@ void Renderer::State::update_video(TextureResource& resource) {
     }
 }
 void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp_path) {
+    LoadingTraceScope trace_scope{"gl prepare_reflections",0};
     auto& s=*state_;
     if(s.level!=scene.level||s.generation!=scene.generation||s.resources_dirty)
         throw std::runtime_error("Cube cache preparation requires the committed prepared level and scene");

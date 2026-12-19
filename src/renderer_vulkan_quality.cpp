@@ -1,4 +1,5 @@
 #include "renderer_vulkan_private.hpp"
+#include "loading_trace.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -518,6 +519,7 @@ void VulkanRenderer::State::record_history_after_present(const RenderScene& scen
 }
 
 void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std::string_view bsp_path) {
+    LoadingTraceScope trace_scope{"vk prepare_cube_resources",0};
     if(level!=scene.level||generation!=scene.generation||resources_dirty)throw std::runtime_error("Cube cache preparation requires committed prepared Vulkan scene");
     if(acquired||immediate_recording)throw std::runtime_error("Cube cache preparation crossed an unfinished Vulkan frame/upload");
     std::string key(bsp_path);for(char& c:key){if(c=='\\')c='/';else if(c>='A'&&c<='Z')c=char(c-'A'+'a');}

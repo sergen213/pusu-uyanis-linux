@@ -1392,6 +1392,9 @@ void game_save_check(Game& game) {
     game.interface_.set_selected_item("oyun_yukle","list_oyun_yukle_checkpoint",0);
     game.action({"list_oyun_yukle_checkpoint",{},-1});
     game.action({"oyun_yukle_yukle",{},-1});
+    // The slot is queued with the menu closed, then restored by the next update's dispatch.
+    require(!game.menu_ && game.pending_checkpoint_ && game.pending_image_ && game.pending_level_=="surlar_1_0");
+    game.dispatch_pending_level();
     checkpoint_restored(game);
     require(game.camera_transition_tick_==checkpoint_tick-17);
     {
@@ -1399,6 +1402,8 @@ void game_save_check(Game& game) {
         require(!resumed.level_);
         const auto resume_transition_age=resumed.game_tick_-resumed.camera_transition_tick_;
         resumed.action({"oyuna_devam",{},-1}); // No-world resume must load the sandbox's sole save.
+        require(!resumed.level_ && resumed.pending_checkpoint_ && resumed.pending_level_=="surlar_1_0");
+        resumed.dispatch_pending_level();
         checkpoint_restored(resumed);
         require(resumed.game_tick_-resumed.camera_transition_tick_==resume_transition_age);
     }
@@ -2052,7 +2057,12 @@ MediaSnapshot Game::read_save(std::istream& input) {
     camera_blocked_=r.flag();camera_transition_tick_=game_tick_-r.u32();
     fullscreen_shader_=r.name(true);subtitle_shader_=r.name(true);for(auto& line:subtitles_)line=r.text();
     pending_level_=r.name(true);pending_image_=r.flag();pending_checkpoint_=r.flag();
-    level_=std::make_unique<Level>(read_level(assets_.path(bsp_path_)));
+    // 0042fb06 reloads the level through load_bsp, which reports 0.1-0.3 on the loading picture.
+    level_=std::make_unique<Level>(read_level(assets_.path(bsp_path_),this,
+        loading_presenter_ ? +[](void* context,float progress) {
+            auto& game=*static_cast<Game*>(context);
+            game.loading_presenter_(game.loading_context_,game.loading_shader_,progress);
+        } : nullptr));
     collision_=std::make_unique<CollisionWorld>(*level_,materials_);
     clear_membership(); // Corpse reconstruction relinks entities before the final frame rebuild.
     physical_materials_.set_level(level_.get());
@@ -2407,8 +2417,20 @@ void Game::load_checkpoint(const std::filesystem::path& source) {
     if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
 }
 void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
-    loading_trace("save_load begin %s purpose=%s shader='%s'",source.stem().string().c_str(),
+    // 0042f65f..0042f974: unless the save is private (`_` prefix), the save name
+    // without its trailing `_N` names the level's loading picture `<level>_<rand%20>`,
+    // shown at 0 before the save is read. The draw is the live sequence's next word,
+    // taken from a copy: a committed save replaces the sequence anyway, and a rejected
+    // one must leave the live game untouched.
+    const auto save_name=source.stem().string();
+    loading_shader_.clear();
+    if(!save_name.empty()&&save_name.front()!='_') {
+        auto sequence=actors_.random_state();
+        loading_shader_=save_name.substr(0,save_name.rfind('_'))+"_"+std::to_string(ActorRuntime::next_random_word(sequence)%20);
+    }
+    loading_trace("save_load begin %s purpose=%s shader='%s'",save_name.c_str(),
         purpose==SnapshotPurpose::checkpoint?"checkpoint":"exact",loading_shader_.c_str());
+    if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,0);
     std::istringstream envelope(file_bytes(source),std::ios::binary);
     validate_envelope(envelope);
     // Scratch reconstruction uses the shared shader epoch; rejected loads must
@@ -2420,6 +2442,9 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
         ~RuntimeMaskRestore() { if(!committed)materials.swap_runtime_masks(previous); }
     } runtime_masks{materials_,materials_.take_runtime_masks()};
     Game scratch(assets_,materials_,settings_,interface_,media_);
+    // Only the picture and its progress: scratch has no renderer preparers.
+    scratch.loading_context_=loading_context_;scratch.loading_presenter_=loading_presenter_;
+    scratch.window_servicer_=window_servicer_;scratch.loading_shader_=loading_shader_;
     const auto audio=scratch.read_save(envelope);
     scratch.load_language();
     register_hosts(scratch.runtime_);
@@ -2486,9 +2511,16 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     // 0042f3f0: restored scene -> loading .9 -> 004088b0/00406340.
     // The swaps retain the staged frame's borrowed storage; frame() uses the live generation.
     loading_trace("save_load committed shader='%s'",loading_shader_.c_str());
+    // Build the level's renderer resources here, under the picture and with progress,
+    // as load_bsp does, instead of lazily in the first scene preparation.
+    if(level_preparer_&&level_) {
+        level_preparer_(loading_context_,*level_,scene_generation_,loading_shader_);
+        if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,.7f);
+    }
     if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,.9f);
     if(scene_preparer_)scene_preparer_(loading_context_,frame(),bsp_path_);
     if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,1);
+    loading_shader_.clear();
     loading_trace("save_load end");
 }
 

@@ -1129,6 +1129,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         Uint64& previous;
         pusu::Game::LoadingPresenter present{};
         Uint32 last_service_tick{};
+        bool finished{}; // A load completed; its first game frame has not been presented yet.
         void service_window() {
             const Uint32 now=SDL_GetTicks();
             if(now-last_service_tick>=50) {
@@ -1164,7 +1165,15 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         state.renderer.present();
         // First-render callbacks start after loading. Don't charge them the
         // preceding synchronous load on the next simulation update.
-        if (progress==1.f) state.previous=SDL_GetPerformanceCounter();
+        if (progress==1.f) {
+            state.previous=SDL_GetPerformanceCounter();
+            state.finished=true;
+            // The original reads mouse buttons as immediate DirectInput state: a click made
+            // and released during the load never reaches the game. Its keyboard is buffered
+            // (DIPROP_BUFFERSIZE 10), so queued key events stay.
+            SDL_PumpEvents();
+            SDL_FlushEvents(SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP);
+        }
         state.prepared = false;
     };
     game.set_loading_presenter(&loading, loading.present,
@@ -1526,6 +1535,14 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
         const bool presented = renderer.present();
+        // 0042f3f0/0042edf0 restart the frame clock when loading ends. Our first frame after a
+        // load can still be long (Vulkan pipelines and acceleration structures for the new scene,
+        // drawn while the last loading picture stays on screen); that is loading too, so the next
+        // update must not run the game forward by it.
+        if (loading.finished && presented) {
+            loading.finished = false;
+            previous = SDL_GetPerformanceCounter();
+        }
         if (pusu::loading_trace_enabled()) {
             // Every frame for 3 s after a scene generation change, otherwise one per second.
             static std::uint64_t trace_generation{};

@@ -1,4 +1,5 @@
 #include "renderer_vulkan_private.hpp"
+#include "loading_trace.hpp"
 #include <SDL.h>
 #include <SDL_vulkan.h>
 #include <algorithm>
@@ -920,7 +921,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     mark(GpuCsv::retire);
     prepare_resources(scene,quads);resources_dirty=false;
     // Republish replacement cube images synchronously, before acquiring/recording ordinary sampling.
-    if(scene.level&&original.reflections&&reflections_pending&&!reflection_path.empty())prepare_cube_resources(scene,reflection_path);
+    if(scene.level&&original.reflections&&reflections_pending&&!reflection_path.empty()){LoadingTraceScope trace_scope{"vk render-time cube resources",0};prepare_cube_resources(scene,reflection_path);}
     mark(GpuCsv::resources);
     if(!begin_frame()){ao_history.valid=fsr_valid=false;return;}
     mark(GpuCsv::acquire);
@@ -930,7 +931,7 @@ void VulkanRenderer::State::render(const RenderScene& scene,std::span<const Inte
     prepare_water(scene); // water hook
     mark(GpuCsv::geometry);
     if(rt_enabled) {
-        prepare_acceleration(scene);
+        {LoadingTraceScope trace_scope{"vk prepare_acceleration",20};prepare_acceleration(scene);}
         update_ray_parameters(scene);
         gpu_frame.ao[3]=(gpu_frame.flags[1]&(32u|4u))==(32u|4u)&&settings.ray_gi_filter;
         if(scene.level&&!ray_pipelines_ready)warm_ray_pipelines();

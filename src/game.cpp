@@ -695,18 +695,21 @@ void GameInput::apply_stick(double seconds) {
     mouse_y+=float(stick_rate.y*seconds);
 }
 
+void Game::dispatch_pending_level() {
+    if(pending_level_.empty())return;
+    const auto name=std::exchange(pending_level_,{});
+    const bool checkpoint=std::exchange(pending_checkpoint_,false);
+    const bool image=std::exchange(pending_image_,false);
+    loading_trace("dispatch %s checkpoint=%d image=%d",name.c_str(),int(checkpoint),int(image));
+    if(checkpoint) load_named_checkpoint(name);
+    else load_level(name,image);
+}
+
 void Game::update(float seconds,const GameInput& supplied) {
     if(!std::isfinite(seconds)||seconds<0) throw std::invalid_argument("Invalid native frame elapsed time");
     ++frame_stamp_;
     update_probe_={};
-    if(!pending_level_.empty()) {
-        const auto name=std::exchange(pending_level_,{});
-        const bool checkpoint=std::exchange(pending_checkpoint_,false);
-        const bool image=std::exchange(pending_image_,false);
-        loading_trace("dispatch %s checkpoint=%d image=%d",name.c_str(),int(checkpoint),int(image));
-        if(checkpoint) load_named_checkpoint(name);
-        else load_level(name,image);
-    }
+    dispatch_pending_level();
     if((supplied.pause||supplied.retry)&&level_&&!menu_&&processing_) {
         const auto* player=actors_.find(player_);
         const bool dead=player&&player->combat_state==5;

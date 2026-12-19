@@ -5,6 +5,7 @@
 #include "game_effects.hpp"
 #include "game_materials.hpp"
 #include "interface.hpp"
+#include "loading_trace.hpp"
 #include "media.hpp"
 #include "ragdoll.hpp"
 #include "renderer.hpp"
@@ -32,15 +33,6 @@ class MaterialLibrary;
 class Media;
 struct MenuAction;
 struct HudState;
-
-// Diagnostic only: PUSU_LOADING_LOG=<file> appends a millisecond timeline of
-// loads and presents. Disabled (no file, no cost beyond one check) by default.
-bool loading_trace_enabled() noexcept;
-void loading_trace(const char* format, ...)
-#if defined(__GNUC__)
-    __attribute__((format(printf, 1, 2)))
-#endif
-    ;
 
 // Action values are resolved through the original configurable input bindings.
 // Mouse deltas are relative device motion, not authored-menu coordinates.
@@ -459,6 +451,8 @@ private:
     void update_triggers();
     void update_hud(float seconds);
     void queue_level(std::string name, bool image, bool checkpoint = false);
+    // 00431c90: run the queued level/checkpoint load (start of each update).
+    void dispatch_pending_level();
     void save_checkpoint(std::string_view name);
     void save_player_stats();
     void load_player_stats();
