@@ -1478,6 +1478,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
               pusu::Settings& settings, const std::filesystem::path& settings_file, SelfTest* test,
               std::string_view chapter, const std::filesystem::path& ui_pack, const LiveScript* script,
               std::vector<std::string> notes, pusu::UpdateClient& updates, bool& install) {
+#ifndef _WIN32
+    // Read ahead by every load's scene preparer (see there).
+    static std::vector<std::filesystem::path> sound_paths;
+    sound_paths.clear();
+    for (const auto& name : assets.names("sound")) sound_paths.push_back(assets.path(name));
+#endif
     pusu::Interface interface(assets, settings, materials);
     interface.set_settings_file(settings_file);
     pusu::Media media(assets, settings);
@@ -1622,6 +1628,19 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (!std::getenv("PUSU_AB_NOPRELOAD")) // temporary A/B switch for the hitch measurement
                 state.renderer.preload(state.game.preload_materials(), state.interface.preload_quads());
             pusu::loading_trace("scene_preparer preloaded");
+#ifndef _WIN32
+            // Sounds decode on first play (original behaviour) in ~1 ms when their file is in the page
+            // cache, but a cold read stalls a frame 80-160 ms. Ask the kernel to read every effect sound
+            // ahead (~150 MB, asynchronous readahead; nothing is decoded or kept by the game).
+            {
+                std::thread([paths = sound_paths] {
+                    for (const auto& path : paths)
+                        if (const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC); fd >= 0) {
+                            ::posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED); ::close(fd);
+                        }
+                }).detach();
+            }
+#endif
             state.renderer.prepare_reflections(scene, bsp_path);
             pusu::loading_trace("scene_preparer end");
         },
