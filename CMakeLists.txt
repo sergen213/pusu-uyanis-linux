@@ -365,21 +365,33 @@ if(BUILD_TESTING)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(check_ragdoll_play PRIVATE -fno-access-control)
     endif()
-    # Real deaths that sent bodies flying in 0.2.1 (docs/RAGDOLLS.md): each enemy, killed by the
-    # player's magnum at its own post, must end within 200 units of where it died and at most
-    # 150 below it. Stairs: down the surlar_4 courtyard flight (627 units in 0.2.1). Scaffold:
-    # shot off the surlar_2 scaffold (550). Wall top: squeezed off the surlar_1 wall (409).
-    foreach(spec "stairs:4:60:chest:below:60:0" "scaffold:2:367:chest:below:60:6" "wall_top:1:714:head:any:240:2")
-        string(REPLACE ":" ";" case "${spec}")
+    # Physically plausible deaths at drops (docs/RAGDOLLS.md): the enemy stands still where it is
+    # put and the player's magnum shoots it from the side that pushes it towards PUSH. "fall":
+    # it falls and lands MIN..MAX below where it died, at most REACH away (stairs: tumbles down
+    # the real steps of the surlar_4 courtyard flight and stays on it; scaffold edge and wall
+    # top: falls the full height to the foot). "stay": pushed inward 1 m from an edge, on its
+    # scaffold post, or on a 15-18 degree hill, it stays within TRAVEL. Every case: never rises
+    # more than 30 units, rests within 10 s, never ends inside a solid brush.
+    foreach(spec "stairs|4|60|-|-4779,4897|fall,60,350,400"
+                 "scaffold_edge|2|367|bot_surlar_2_3:3066,501,601|3151,416|fall,400,600,300"
+                 "scaffold_post|2|367|-|2900,520|stay,120"
+                 "wall_top|1|714|-|6000,-1748|fall,300,450,300"
+                 "wall_back|1|714|bot_surlar_1_11:6186,-1748,457|6400,-1748|stay,120"
+                 "hill|3|422|bot_surlar_3_2:1513,848,49|1513,1000|stay,100"
+                 "hill_18|1|710|bot_surlar_1_6:3589,-2544,-10|3450,-2544|stay,100")
+        string(REPLACE "|" ";" case "${spec}")
         list(GET case 0 name)
         list(GET case 1 chapter)
         list(GET case 2 bot)
-        list(GET case 3 aim)
-        list(GET case 4 from)
-        list(GET case 5 rate)
-        list(GET case 6 after)
+        list(GET case 3 place)
+        list(GET case 4 push)
+        list(GET case 5 expect)
+        set(environment "")
+        if(NOT place STREQUAL "-")
+            set(environment "RAGDOLL_PLACE=${place} ")
+        endif()
         add_test(NAME ragdoll_real_${name} COMMAND sh -c
-            "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\" ${chapter} --kill --rate ${rate} --aim ${aim} --from ${from} --when now --weapon magnum --after ${after} --limit 200,150 ${bot}"
+            "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec env ${environment}\"$0\" \"$PUSU_ASSET_ROOT\" ${chapter} --kill --enable --still --delay 300 --weapon magnum --after 2 --push ${push} --expect ${expect} ${bot}"
             "$<TARGET_FILE:check_ragdoll_play>")
         set_tests_properties(ragdoll_real_${name} PROPERTIES SKIP_RETURN_CODE 77)
     endforeach()

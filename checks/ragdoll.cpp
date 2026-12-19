@@ -114,8 +114,9 @@ int bone(const Mesh& mesh, const char* name) {
 struct Build {
     Level level;
     std::vector<std::uint32_t> solid;
-    void brush(std::initializer_list<Plane> planes) {
+    void brush(std::initializer_list<Plane> planes, std::uint32_t shader = 0) {
         Brush b;
+        b.shader = shader;
         b.first_side = static_cast<std::uint32_t>(level.brush_sides.size());
         for (const auto& plane : planes) {
             level.brush_sides.push_back({static_cast<std::uint32_t>(level.planes.size()), 0});
@@ -378,6 +379,30 @@ int main() try {
         require(lowest_seen > -245, "body never fell through the stairs or the ground");
         std::printf("stairs: pelvis moved (%.1f %.1f %.1f), asleep after %llu steps\n", travel.x, travel.y, travel.z,
                     static_cast<unsigned long long>(run.world->stats().steps));
+
+        // 4b. The same flight under an invisible ramp for the player (shader without the solid
+        //     contents bit, as the maps' clip and shd_invisible_* brushes): the body falls onto
+        //     the real steps, so parts of it lie in the treads below the ramp's surface.
+        //     A solid ramp (a drawn one) keeps every part above it.
+        const auto deepest_under_ramp = [&](std::uint32_t shader) {
+            Build covered = stairs;
+            covered.level.shaders = {{"solid", 0, 1}, {"textures/3te_floor_flat/shd_invisible_concrete", 0, 0x28010000}};
+            const float n = std::sqrt(1 + .36f);
+            covered.brush({{{.6f / n, 0, 1 / n}, -56 / n}, {{-1, 0, 0}, 0}, {{1, 0, 0}, 280}, {{0, 1, 0}, 300}, {{0, -1, 0}, 300},
+                           {{0, 0, -1}, 400}}, shader);
+            Run under(covered);
+            require(under.world->spawn(request(3, mesh, standing, start)), "covered stairs spawn");
+            under.simulate(12000);
+            require(under.world->stats().awake == 0, "body on covered stairs comes to rest");
+            float deepest = 1e9f;
+            for (const auto& m : under.drawn(3, start, bones))
+                if (m[12] > 0 && m[12] < 280) deepest = std::min(deepest, m[14] - (-56 - .6f * m[12]));
+            return deepest;
+        };
+        const float invisible = deepest_under_ramp(1), drawn = deepest_under_ramp(0);
+        require(invisible < drawn - 4, "body lies on the steps under an invisible ramp, deepest bone " + std::to_string(invisible) +
+                " units from it (on a drawn ramp " + std::to_string(drawn) + ")");
+        std::printf("covered stairs: deepest bone %.1f units from an invisible ramp, %.1f from a drawn one\n", invisible, drawn);
     }
     // 5. A steep slope: the body slides to the bottom instead of sticking to it.
     {

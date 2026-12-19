@@ -38,6 +38,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -54,9 +55,15 @@ struct RagdollPlayProbe {
         std::string rate = "60", aim = "chest", from = "any", when = "now";
         WeaponKind weapon = WeaponKind::magnum;
         int after = 2, dir = 0, delay = 1500;
-        // --limit TRAVEL,DROP: fail when the drawn pelvis ends further than TRAVEL from where
-        // the enemy died, or more than DROP below it (it went over an edge), or no kill happened.
-        float max_travel = -1, max_drop = -1;
+        // --expect fall,MIN,MAX,REACH: the drawn pelvis must end MIN..MAX units below where the
+        // enemy died and at most REACH from it sideways (it fell off or down the steps and landed).
+        // --expect stay,TRAVEL: it must end within TRAVEL of where he died.
+        // Either way: a kill happens, the pelvis never rises more than `max_rise` above where
+        // he died, the body comes to rest within `rest_ms` and the pelvis and head do not end
+        // inside a solid brush.
+        std::string expect;
+        float expect_min = 0, expect_max = 0, expect_reach = 0;
+        float max_rise = 30, rest_ms = 10000;
         bool failed = false;
         bool keep_weapon = false; // --weapon own: the weapon the save holds.
         std::optional<Vec3> start; // --at
@@ -66,6 +73,12 @@ struct RagdollPlayProbe {
         std::vector<Vec3> route;   // --route x,y;x,y;...
         std::string substitute;    // --substitute NAME
         bool reload = false;       // --reload
+        std::optional<Vec3> push;  // --push x,y: shoot from the side that pushes the body towards x,y
+        // --spots FILE: lines "handle x y z px py": that enemy is moved to x,y,z first ("-" keeps
+        // it where it stands) and shot from the side that pushes it towards px,py.
+        std::map<std::uint32_t, std::pair<std::optional<Vec3>, Vec3>> spots;
+        bool enable = false;       // --enable: show and enable the enemy first (as its trigger would)
+        bool still = false;        // --still: its AI stays off, so it stands where it was put until shot
         std::vector<std::uint32_t> bots;
     };
 
@@ -229,6 +242,78 @@ struct RagdollPlayProbe {
         }
     }
 
+    // --edges: every enemy (enabled or not) and the drops near it: the steepest ground within
+    // 200 units (stair ramps) and, per eighth of the compass, the nearest lip within 320 units
+    // past which the ground falls at least 90 units (scaffolds, balconies, wall tops, roofs).
+    // "edge" is a standing spot 20 units back from the lip, "back" one 100 units back.
+    static void edges(Game& g, const std::string& source) {
+        for (const auto& e : g.entities_) {
+            const auto* a = e.alive && e.kind == 1 && e.handle != g.player_ ? g.actors_.find(e.handle) : nullptr;
+            if (!a || !a->alive || e.name.find("_anim_demo") != std::string::npos) continue;
+            const Vec3 c = a->position;
+            const float floor = ground(g, c, 10, 300);
+            if (std::isnan(floor)) continue;
+            Vec3 ramp_at{}, down{};
+            const float ramp = steepest(g, c, 200, &ramp_at);
+            if (ramp > 0) { ground(g, {ramp_at.x, ramp_at.y, ramp_at.z + 10}, 0, 40, &down); down = normalized(Vec3{down.x, down.y, 0}); }
+            std::printf("enemy %s bot %u %s at %.0f,%.0f,%.0f floor %.0f ai %d visible %d ramp200 %.0f at %.0f,%.0f,%.0f down %.2f,%.2f\n", source.c_str(), e.handle,
+                        e.name.c_str(), c.x, c.y, c.z, floor, int(a->ai.enabled), int(e.visible), ramp, ramp_at.x, ramp_at.y, ramp_at.z, down.x, down.y);
+            struct Lip { float distance = 1e9f; Vec3 at{}, out{}; float drop = 0; };
+            std::array<Lip, 8> best{};
+            const auto drop_at = [&](Vec3 q, float top) { const float h = ground(g, {q.x, q.y, top + 60}, 0, 900); return std::isnan(h) ? 900.f : top - h; };
+            for (float y = -320; y <= 320; y += 16)
+                for (float x = -320; x <= 320; x += 16) {
+                    const float r = std::hypot(x, y);
+                    if (r > 320) continue;
+                    const Vec3 q{c.x + x, c.y + y, floor};
+                    const float h = ground(g, {q.x, q.y, floor + 60}, 0, 120);
+                    if (std::isnan(h) || std::fabs(h - floor) > 40) continue;
+                    // Standing room here (the hull fits) and the enemy could walk here.
+                    if (g.collision_->trace({q.x, q.y, h + 45}, {q.x, q.y, h + 45.5f}, Bounds{{-14, -14, -40}, {14, 14, 40}}, 0x200).hit) continue;
+                    if (!clear(g, {c.x, c.y, floor + 40}, {q.x, q.y, h + 40})) continue;
+                    for (int k = 0; k != 8; ++k) {
+                        const float t = float(k) * 0.7853982f;
+                        const Vec3 u{std::cos(t), std::sin(t), 0};
+                        if (drop_at(q + u * 32.f, h) < 90) continue;
+                        // The lip: last point along u that still has this floor.
+                        float lo = 0, hi = 32;
+                        for (int i = 0; i != 6; ++i) { const float m = (lo + hi) * .5f; (drop_at(q + u * m, h) < 20 ? lo : hi) = m; }
+                        const Vec3 lip = q + u * lo;
+                        const float d = std::hypot(lip.x - c.x, lip.y - c.y);
+                        const int sector = int(std::floor((std::atan2(lip.y - c.y, lip.x - c.x) + 3.1415927f) / 0.7853982f)) & 7;
+                        if (d < best[sector].distance) best[sector] = {d, {lip.x, lip.y, h}, u, drop_at(q + u * 48.f, h)};
+                    }
+                }
+            for (const auto& l : best) {
+                if (l.distance > 1e8f) continue;
+                const Vec3 edge = l.at - l.out * 20.f, back = l.at - l.out * 100.f;
+                const float he = ground(g, {edge.x, edge.y, l.at.z + 60}, 0, 120), hb = ground(g, {back.x, back.y, l.at.z + 60}, 0, 120);
+                std::printf("lip %s bot %u %s at %.0f,%.0f,%.0f out %.2f,%.2f drop %.0f distance %.0f edge %.0f,%.0f,%.0f back %.0f,%.0f,%.0f\n", source.c_str(),
+                            e.handle, e.name.c_str(), l.at.x, l.at.y, l.at.z, l.out.x, l.out.y, l.drop, l.distance, edge.x, edge.y, std::isnan(he) ? NAN : he,
+                            back.x, back.y, std::isnan(hb) ? NAN : hb);
+            }
+        }
+    }
+
+    // True when `p` lies more than 4 units inside a solid brush the mover collides with
+    // (contents bit 1, mask 0x200) that does not also hold `standing` (the open volumes some
+    // maps wrap whole rooms in).
+    static bool inside_solid(Game& g, Vec3 p, Vec3 standing) {
+        const auto& L = *g.level_;
+        for (std::uint32_t b = 0; b != L.brushes.size(); ++b) {
+            if (!(L.shaders[L.brushes[b].shader].contents & 1u) || !(g.collision_->brush_trace_mask(b) & 0x200u)) continue;
+            const auto in = [&](Vec3 q, float margin) {
+                for (std::uint32_t s = 0; s != L.brushes[b].side_count; ++s) {
+                    const auto& plane = L.planes[L.brush_sides[L.brushes[b].first_side + s].plane];
+                    if (dot(plane.normal, q) - plane.distance > -margin) return false;
+                }
+                return true;
+            };
+            if (in(p, 4) && !in(standing, 0)) return true;
+        }
+        return false;
+    }
+
     // A place to shoot from: open, standing room, line of sight to the enemy's chest.
     static bool vantage(Game& g, Vec3 enemy, const Options& o, Vec3& out) {
         const float floor = ground(g, enemy, 10, 300);
@@ -238,10 +323,11 @@ struct RagdollPlayProbe {
         std::vector<Candidate> found;
         for (int i = 0; i != 16; ++i) {
             const float a = float(i) * 0.3926991f;
-            for (float d : {380.f, 520.f, 680.f, 260.f}) {
+            for (float d : {380.f, 520.f, 680.f, 260.f, o.push ? 900.f : 0.f, o.push ? 160.f : 0.f}) {
+                if (d == 0) continue;
                 const Vec3 q{enemy.x + std::cos(a) * d, enemy.y + std::sin(a) * d, floor + 260};
                 const float h = ground(g, q, 0, 600);
-                if (std::isnan(h) || std::fabs(h - floor) > 400) continue;
+                if (std::isnan(h) || std::fabs(h - floor) > (o.push ? 700 : 400)) continue;
                 if (g.collision_->trace({q.x, q.y, h + 45}, {q.x, q.y, h + 45.5f}, hull, 0x200).hit) continue;
                 if (!clear(g, {q.x, q.y, h + 60}, {enemy.x, enemy.y, floor + 60})) continue;
                 found.push_back({{q.x, q.y, h}, h - floor});
@@ -250,6 +336,12 @@ struct RagdollPlayProbe {
         }
         if (o.from == "below") std::stable_sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.rise < b.rise; });
         if (o.from == "above") std::stable_sort(found.begin(), found.end(), [](auto& a, auto& b) { return a.rise > b.rise; });
+        if (o.push) {
+            // Most nearly behind the enemy as seen from the point the round should push it to.
+            const Vec3 want = normalized(Vec3{o.push->x - enemy.x, o.push->y - enemy.y, 0});
+            const auto score = [&](const Candidate& c) { return dot(normalized(Vec3{enemy.x - c.p.x, enemy.y - c.p.y, 0}), want); };
+            std::stable_sort(found.begin(), found.end(), [&](auto& a, auto& b) { return score(a) > score(b); });
+        }
         if (found.empty()) return false;
         out = found[std::size_t(o.dir) % found.size()].p;
         return true;
@@ -524,18 +616,23 @@ struct RagdollPlayProbe {
                          source.c_str(), d.bot, e.name.c_str(), o.rate.c_str(), int(weapon), o.aim.c_str(), o.dir, d.hull.x, d.hull.y, d.hull.z,
                          d.slope, std::hypot(d.velocity.x, d.velocity.y), d.state.c_str(), d.clip.c_str(), d.after,
                          int(e.ragdoll.state == State::active), rise, climb, path, length(moved), std::hypot(moved.x, moved.y), moved.z, d.distance);
-            if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop || rise > o.max_drop)) {
-                std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f rose %.0f dropped %.0f\n", d.bot, length(moved), rise, -moved.z);
-                o.failed = true;
-            }
         }
-        if (o.max_travel >= 0 && dead.empty()) { std::fprintf(stderr, "LIMIT EXCEEDED: nobody died\n"); o.failed = true; }
         if (std::getenv("RAGDOLL_DUMP")) dump();
         std::fprintf(stderr, "fight-end %zu deaths, %u ms, target %u\n", dead.size(), g.game_tick_ - begin, target);
     }
 
     static void kill(Game& g, std::uint32_t bot, Options& o, const std::string& source) {
         Pace pace{o.rate, 12345u + bot * 7919u + std::uint32_t(o.dir) * 104729u};
+        if (const auto s = o.spots.find(bot); s != o.spots.end()) {
+            if (s->second.first) g.actors_.set_position(bot, *s->second.first);
+            o.push = s->second.second;
+        }
+        if (o.enable) {
+            const std::string name = g.entities_[bot - 1].name;
+            g.host_entity_visible(name, true);
+            g.host_bot_enabled(name, !o.still);
+        }
+        if (o.still && !o.enable) g.host_bot_enabled(g.entities_[bot - 1].name, false);
         place(g);
         GameInput input{};
         auto* player = g.actors_.player();
@@ -593,7 +690,7 @@ struct RagdollPlayProbe {
                     if (o.when == "running") ready = speed > 60 || since > 8000;
                     if (o.when == "steep") { const float s = slope_below(g, now); ready = (!std::isnan(s) && s > 20) || since > 15000; }
                     wants = aimed && ready;
-                    if (since > 30000) { std::fprintf(stderr, "death-skip %u never killed\n", bot); break; }
+                    if (since > 30000) { std::fprintf(stderr, "death-skip %u never killed at %.0f,%.0f,%.0f vantage %.0f,%.0f,%.0f rounds %d\n", bot, now.x, now.y, now.z, spot.x, spot.y, spot.z, before); break; }
                 }
             }
             if (phase == dying) {
@@ -645,7 +742,11 @@ struct RagdollPlayProbe {
             }
         }
         (void)last_magazine_tick;
-        if (!kill_tick) { std::fprintf(stderr, "death-end %u\n", bot); o.failed = o.max_travel >= 0; return; }
+        if (!kill_tick) {
+            std::fprintf(stderr, "death-end %u\n", bot);
+            if (!o.expect.empty()) { std::fprintf(stderr, "EXPECT FAILED: no kill\n"); o.failed = true; }
+            return;
+        }
         // Drawn pelvis: highest rise, fastest climb, travel.
         float rise = 0, climb = 0, path = 0;
         for (std::size_t i = 1; i < trail.size(); ++i) {
@@ -665,10 +766,20 @@ struct RagdollPlayProbe {
                      before, after, g.ragdolls_ ? int(e.ragdoll.state == State::active) : -1, rise, climb, path, length(moved),
                      std::hypot(moved.x, moved.y), moved.z, rest.z - rest_floor, spot.x, spot.y, spot.z, length(hull_last - death_at));
         substitution(g, o);
-        if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop)) {
-            std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f (limit %.0f), dropped %.0f (limit %.0f)\n", bot,
-                         length(moved), o.max_travel, -moved.z, o.max_drop);
-            o.failed = true;
+        if (!o.expect.empty()) {
+            const float side = std::hypot(moved.x, moved.y), drop = -moved.z;
+            const float settled = rest_tick ? float(rest_tick - kill_tick) : INFINITY;
+            Vec3 head{};
+            bone(g, bot, "Bip01 Head", head);
+            const bool buried = inside_solid(g, rest, death_at) || inside_solid(g, head, death_at);
+            std::fprintf(stderr, "expect %s: dropped %.0f, sideways %.0f, travelled %.0f, rose %.1f, at rest %.0f ms after the kill, inside a brush %d\n",
+                         o.expect.c_str(), drop, side, length(moved), rise, settled, int(buried));
+            const bool fell = o.expect == "fall" && drop >= o.expect_min && drop <= o.expect_max && side <= o.expect_reach;
+            const bool stayed = o.expect == "stay" && length(moved) <= o.expect_min;
+            if (!(fell || stayed) || rise > o.max_rise || settled > o.rest_ms || buried) {
+                std::fprintf(stderr, "EXPECT FAILED: bot %u\n", bot);
+                o.failed = true;
+            }
         }
         std::fprintf(stderr, "death-end %u\n", bot);
     }
@@ -710,6 +821,89 @@ int main(int argc, char** argv) {
     const std::string label = std::filesystem::path(source).stem().string();
     std::fprintf(stderr, "level %s\n", std::string(game.level_name()).c_str());
     if (std::string_view(argv[3]) == "--sites") { Probe::sites(game, label); return 0; }
+    if (std::string_view(argv[3]) == "--edges") { Probe::edges(game, label); return 0; }
+    if (std::string_view(argv[3]) == "--stairs" && argc >= 6) {
+        // --stairs x,y,z R: brushes and drawn world surfaces inside a box of half size R around
+        // the point (shader, contents, trace mask, vertical extent), then along +x/-x/+y/-y the
+        // height of the highest drawn triangle every 4 units (the steps as the eye sees them).
+        pusu::Vec3 c{}; std::sscanf(argv[4], "%f,%f,%f", &c.x, &c.y, &c.z);
+        const float r = std::stof(argv[5]);
+        const auto& L = *game.level_;
+        std::map<std::string, int> brushes;
+        for (std::uint32_t b = 0; b != L.brushes.size(); ++b) {
+            // Brush bounds from its axial sides (the first six in this format are the box).
+            float lo[3] = {-1e9f, -1e9f, -1e9f}, hi[3] = {1e9f, 1e9f, 1e9f};
+            for (std::uint32_t s = 0; s != L.brushes[b].side_count; ++s) {
+                const auto& p = L.planes[L.brush_sides[L.brushes[b].first_side + s].plane];
+                for (int a = 0; a != 3; ++a) {
+                    const float n = a == 0 ? p.normal.x : a == 1 ? p.normal.y : p.normal.z;
+                    if (n > .999f) hi[a] = std::min(hi[a], p.distance);
+                    if (n < -.999f) lo[a] = std::max(lo[a], -p.distance);
+                }
+            }
+            const float cc[3] = {c.x, c.y, c.z};
+            bool inside = true;
+            for (int a = 0; a != 3; ++a) inside = inside && lo[a] < cc[a] + r && hi[a] > cc[a] - r;
+            if (!inside) continue;
+            const auto& sh = L.shaders[L.brushes[b].shader];
+            char key[256];
+            std::snprintf(key, sizeof key, "%s contents %x mask %x", sh.name.c_str(), sh.contents, game.collision_->brush_trace_mask(b));
+            ++brushes[key];
+        }
+        for (const auto& [k, n] : brushes) std::printf("brushes %d %s\n", n, k.c_str());
+        std::map<std::string, int> surfaces;
+        struct Tri { pusu::Vec3 a, b, c; };
+        std::vector<Tri> tris;
+        for (const auto& s : L.surfaces) {
+            bool near = false;
+            for (std::uint32_t v = 0; v != s.vertex_count && !near; ++v) {
+                const auto p = L.vertices[s.first_vertex + v].position;
+                near = std::fabs(p.x - c.x) < r && std::fabs(p.y - c.y) < r && std::fabs(p.z - c.z) < r;
+            }
+            if (!near) continue;
+            const auto& sh = L.shaders[s.shader];
+            char key[256];
+            std::snprintf(key, sizeof key, "%s type %u contents %x flags %x", sh.name.c_str(), unsigned(s.type), sh.contents, sh.surface_flags);
+            ++surfaces[key];
+            if (s.type == pusu::SurfaceType::patch) continue;
+            for (std::uint32_t i = 0; i + 2 < s.index_count; i += 3) {
+                const auto at = [&](std::uint32_t k) { return L.vertices[s.first_vertex + L.indices[s.first_index + i + k]].position; };
+                tris.push_back({at(0), at(1), at(2)});
+            }
+        }
+        for (const auto& [k, n] : surfaces) std::printf("surfaces %d %s\n", n, k.c_str());
+        const auto top = [&](float x, float y) {
+            float best = NAN;
+            for (const auto& t : tris) {
+                const float d = (t.b.y - t.c.y) * (t.a.x - t.c.x) + (t.c.x - t.b.x) * (t.a.y - t.c.y);
+                if (std::fabs(d) < 1e-6f) continue;
+                const float u = ((t.b.y - t.c.y) * (x - t.c.x) + (t.c.x - t.b.x) * (y - t.c.y)) / d;
+                const float v = ((t.c.y - t.a.y) * (x - t.c.x) + (t.a.x - t.c.x) * (y - t.c.y)) / d;
+                if (u < 0 || v < 0 || u + v > 1) continue;
+                const float z = u * t.a.z + v * t.b.z + (1 - u - v) * t.c.z;
+                if (z < c.z + r && (std::isnan(best) || z > best)) best = z;
+            }
+            return best;
+        };
+        for (const auto [dx, dy] : {std::pair{1.f, 0.f}, {-1.f, 0.f}, {0.f, 1.f}, {0.f, -1.f}}) {
+            std::printf("drawn %+.0f,%+.0f:", dx, dy);
+            for (float s = 0; s <= r; s += 4) std::printf(" %.0f", top(c.x + dx * s, c.y + dy * s));
+            std::printf("\n");
+        }
+        return 0;
+    }
+    if (std::string_view(argv[3]) == "--profile" && argc >= 7) {
+        // --profile x,y,z dx,dy LENGTH: ground every 8 units along the line, as the mover and the
+        // ragdolls see it (mask 0x200) and as rounds see it (mask 0x400: what is drawn solid).
+        pusu::Vec3 p{}; float dx = 0, dy = 0;
+        std::sscanf(argv[4], "%f,%f,%f", &p.x, &p.y, &p.z); std::sscanf(argv[5], "%f,%f", &dx, &dy);
+        for (float s = 0; s <= std::stof(argv[6]); s += 8) {
+            const pusu::Vec3 q{p.x + dx * s, p.y + dy * s, p.z};
+            const auto down = [&](std::uint32_t mask) { const auto t = game.collision_->trace({q.x, q.y, q.z + 200}, {q.x, q.y, q.z - 600}, pusu::Bounds{}, mask); return t.hit ? t.end.z : NAN; };
+            std::printf("profile %.0f %.0f,%.0f collision %.1f impact %.1f\n", s, q.x, q.y, down(0x200), down(0x400));
+        }
+        return 0;
+    }
     const bool fighting = std::string_view(argv[3]) == "--fight";
     if (!fighting && std::string_view(argv[3]) != "--kill") { std::cerr << "unknown mode\n"; return 2; }
     float fight_seconds = 40, approach = 250;
@@ -728,6 +922,22 @@ int main(int argc, char** argv) {
         else if (a == "--walk") o.walk = true;
         else if (a == "--substitute") o.substitute = value();
         else if (a == "--reload") o.reload = true;
+        else if (a == "--enable") o.enable = true;
+        else if (a == "--still") o.still = true;
+        else if (a == "--spots") {
+            std::ifstream in(value());
+            std::string line;
+            while (std::getline(in, line)) {
+                std::istringstream row(line);
+                std::uint32_t handle; std::string x, y, z; float px, py;
+                if (!(row >> handle >> x >> y >> z >> px >> py)) continue;
+                std::optional<pusu::Vec3> at;
+                if (x != "-") at = pusu::Vec3{std::stof(x), std::stof(y), std::stof(z)};
+                o.spots[handle] = {at, pusu::Vec3{px, py, 0}};
+                o.bots.push_back(handle);
+            }
+        }
+        else if (a == "--push") { pusu::Vec3 v{}; if (std::sscanf(value().c_str(), "%f,%f", &v.x, &v.y) != 2) throw std::runtime_error("--push x,y"); o.push = v; }
         else if (a == "--hitch") o.hitch = std::stof(value());
         else if (a == "--cease") o.cease = std::stof(value());
         else if (a == "--route") {
@@ -737,9 +947,12 @@ int main(int argc, char** argv) {
         }
         else if (a == "--at") { pusu::Vec3 v{}; if (std::sscanf(value().c_str(), "%f,%f,%f", &v.x, &v.y, &v.z) != 3) throw std::runtime_error("--at x,y,z"); o.start = v; }
         else if (a == "--approach") approach = std::stof(value());
-        else if (a == "--limit") {
+        else if (a == "--expect") {
             const auto v = value();
-            if (std::sscanf(v.c_str(), "%f,%f", &o.max_travel, &o.max_drop) != 2) throw std::runtime_error("--limit TRAVEL,DROP");
+            char kind[16]{};
+            const int n = std::sscanf(v.c_str(), "%15[a-z],%f,%f,%f", kind, &o.expect_min, &o.expect_max, &o.expect_reach);
+            o.expect = kind;
+            if (!((o.expect == "fall" && n == 4) || (o.expect == "stay" && n == 2))) throw std::runtime_error("--expect fall,MIN,MAX,REACH | stay,TRAVEL");
         }
         else if (a == "--weapon") {
             const auto w = value();
