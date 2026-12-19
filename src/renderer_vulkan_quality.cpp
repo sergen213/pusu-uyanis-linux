@@ -249,6 +249,7 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
     }catch(...){destroy_targets();throw;}
 }
 void VulkanRenderer::State::destroy_targets() noexcept {
+    output_holds_frame=false;
     // Caller has drained submissions before any render-pass/pipeline lifetime cutover.
     active_target=nullptr;
     destroy_water_targets(); // water hook
@@ -441,6 +442,7 @@ void VulkanRenderer::State::record_output_to_swapchain(VkCommandBuffer cmd) {
     QualityPush push;push.operation=4;push.adapt=srgb_format(swap_format);
     auto& source=generated_pending?fsr_generated_target.color:output_target.color;
     screen_draw(*this,cmd,swap_pipeline,source,source,push);vkCmdEndRenderPass(cmd);
+    if(!generated_pending)output_holds_frame=true;
     VkImageMemoryBarrier release=acquire;release.oldLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;release.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     release.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;release.dstAccessMask=0;
     release.srcQueueFamilyIndex=release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;

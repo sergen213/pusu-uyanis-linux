@@ -294,6 +294,11 @@ VulkanRenderer::State::State(SDL_Window* win,AssetStore& store,MaterialLibrary& 
     }
 }
 VulkanRenderer::State::~State() {
+    if(hold.thread.joinable()) {
+        {std::lock_guard lock(hold.mutex);hold.stop=true;}
+        hold.signal.notify_all();
+        hold.thread.join();
+    }
     if(pacer.joinable()) {
         {std::lock_guard lock(pacer_mutex);pacer_stop=true;}
         pacer_signal.notify_all();
@@ -410,6 +415,10 @@ void VulkanRenderer::State::destroy_device() noexcept {
         }
         if(immediate_pool)vkDestroyCommandPool(device,immediate_pool,nullptr);
         if(immediate_fence)vkDestroyFence(device,immediate_fence,nullptr);
+        for(auto fence:hold.fences)if(fence)vkDestroyFence(device,fence,nullptr);
+        for(auto semaphore:hold.acquired)if(semaphore)vkDestroySemaphore(device,semaphore,nullptr);
+        if(hold.pool)vkDestroyCommandPool(device,hold.pool,nullptr);
+        hold.fences={};hold.acquired={};hold.commands={};hold.pool={};
         vkDestroyDevice(device,nullptr);device={};
     }
     if(surface)vkDestroySurfaceKHR(instance,surface,nullptr);
@@ -445,6 +454,7 @@ void VulkanRenderer::State::wait_idle() {
 }
 void VulkanRenderer::State::destroy_swapchain() noexcept {
     if(!device)return;
+    pause_hold();wait_hold_submissions();destroy_image(hold.image);hold.valid=false;
     wait_paced(); // The pacing thread holds no swapchain image or handle after this.
     for(auto& image:swap_images) {
         if(image.framebuffer)vkDestroyFramebuffer(device,image.framebuffer,nullptr);
@@ -476,7 +486,10 @@ void VulkanRenderer::State::recreate_swapchain() {
     VkCompositeAlphaFlagBitsKHR composite=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     for(const auto flag:{VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR})if(caps.supportedCompositeAlpha&flag){composite=flag;break;}
     VkSwapchainCreateInfoKHR info{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};info.surface=surface;info.minImageCount=image_count;info.imageFormat=format.format;info.imageColorSpace=format.colorSpace;info.imageExtent=target;
-    info.imageArrayLayers=1;info.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;info.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;info.preTransform=caps.currentTransform;info.compositeAlpha=composite;info.presentMode=mode;info.clipped=VK_TRUE;
+    // The loading hold copies the loading picture out of and back into swapchain images.
+    constexpr VkImageUsageFlags hold_usage=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    hold_supported=(caps.supportedUsageFlags&hold_usage)==hold_usage&&graphics_family==present_family;
+    info.imageArrayLayers=1;info.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|(hold_supported?hold_usage:0);info.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;info.preTransform=caps.currentTransform;info.compositeAlpha=composite;info.presentMode=mode;info.clipped=VK_TRUE;
     checked(vkCreateSwapchainKHR(device,&info,nullptr,&swapchain),"create swapchain");swap_format=format.format;color_space=format.colorSpace;present_mode=mode;extent=target;
     std::uint32_t count{};checked(vkGetSwapchainImagesKHR(device,swapchain,&count,nullptr),"query swapchain images");std::vector<VkImage> handles(count);
     checked(vkGetSwapchainImagesKHR(device,swapchain,&count,handles.data()),"query swapchain images");swap_images.resize(count);
@@ -602,6 +615,7 @@ void VulkanRenderer::State::retire_frame(FrameSlot& frame) {
 }
 bool VulkanRenderer::State::begin_frame(bool continuation) {
     if(acquired)throw std::runtime_error("Vulkan previous frame has not been presented");
+    pause_hold();
     if(immediate_recording)throw std::runtime_error("Vulkan loading callback crossed an unfinished upload batch");
     presented=false;frame_rendered=false;
     int width{},height{};SDL_Vulkan_GetDrawableSize(window,&width,&height);resize(width,height);
@@ -669,6 +683,7 @@ bool VulkanRenderer::State::present() {
         const bool ok=present_one();
         if(ok&&capture_mode==CaptureMode::ordinary)++frame_counts.native;
         if(!ok)fsr_valid=false;
+        if(ok&&capture_mode==CaptureMode::loading)start_hold();
         return finish(ok);
     }
     generated_pending=false;
@@ -729,12 +744,143 @@ void VulkanRenderer::State::pacer_loop() {
             std::lock_guard queue(queue_mutex);
             result=vkQueuePresentKHR(present_queue,&info);
         }
-        if(present_dump_enabled())loading_trace("present paced image=%u seq=%u result=%d",job.image,job.image<swap_dump_seq.size()?swap_dump_seq[job.image]:0u,int(result));
+        if(loading_trace_enabled())loading_trace("present paced image=%u seq=%u result=%d",job.image,job.image<swap_dump_seq.size()?swap_dump_seq[job.image]:0u,int(result));
         const auto queued=Clock::now();
         lock.lock();
         paced.pending=false;paced.result=result;paced.ready=ready;paced.queued=queued;
         pacer_signal.notify_all();
     }
+}
+void VulkanRenderer::State::start_hold() {
+    if(!hold_supported||!hold.valid)return;
+    if(!hold.pool) {
+        VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pool.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;pool.queueFamilyIndex=graphics_family;
+        checked(vkCreateCommandPool(device,&pool,nullptr,&hold.pool),"create loading hold command pool");
+        VkCommandBufferAllocateInfo allocate{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};allocate.commandPool=hold.pool;allocate.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        allocate.commandBufferCount=std::uint32_t(hold.commands.size());
+        checked(vkAllocateCommandBuffers(device,&allocate,hold.commands.data()),"allocate loading hold commands");
+        for(std::size_t i=0;i<hold.fences.size();++i) {
+            VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};checked(vkCreateFence(device,&fence,nullptr,&hold.fences[i]),"create loading hold fence");
+            VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};checked(vkCreateSemaphore(device,&semaphore,nullptr,&hold.acquired[i]),"create loading hold semaphore");
+        }
+    }
+    // Once per refresh of the display the window is on; FIFO also waits for free images.
+    SDL_DisplayMode mode{};
+    const int display=SDL_GetWindowDisplayIndex(window);
+    const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.refresh_rate>0?mode.refresh_rate:60;
+    {
+        std::lock_guard lock(hold.mutex);
+        hold.interval=std::chrono::nanoseconds(1'000'000'000/hz);
+        hold.result=VK_SUCCESS;hold.active=true;
+        if(!hold.thread.joinable())hold.thread=std::thread([this]{hold_loop();});
+    }
+    hold.signal.notify_all();
+}
+void VulkanRenderer::State::record_hold_copy(VkCommandBuffer cmd) {
+    if(!hold_supported)return;
+    if(hold.image.extent.width!=extent.width||hold.image.extent.height!=extent.height||hold.image.format!=swap_format) {
+        wait_hold_submissions();destroy_image(hold.image);
+        hold.image=create_image(extent,swap_format,VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    }
+    auto& image=swap_images.at(image_index);
+    VkImageMemoryBarrier swap{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};swap.srcQueueFamilyIndex=swap.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    swap.image=image.handle;swap.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
+    swap.oldLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;swap.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    swap.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;swap.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,1,&swap);
+    // Earlier hold copies read the previous picture: the transfer stage orders them before this write.
+    transition_image(cmd,hold.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageCopy copy{};copy.srcSubresource=copy.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.extent={extent.width,extent.height,1};
+    vkCmdCopyImage(cmd,image.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,hold.image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+    transition_image(cmd,hold.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+    swap.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;swap.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;swap.srcAccessMask=0;swap.dstAccessMask=0;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&swap);
+    hold.valid=true;hold.source_seq=image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u;
+}
+void VulkanRenderer::State::pause_hold() noexcept {
+    std::unique_lock lock(hold.mutex);
+    hold.active=false;
+    hold.signal.wait(lock,[&]{return !hold.busy;});
+    if(hold.result==VK_ERROR_OUT_OF_DATE_KHR||hold.result==VK_SUBOPTIMAL_KHR)recreate_pending=true;
+    else if(hold.result!=VK_SUCCESS)loading_trace("loading hold stopped: result %d",int(hold.result));
+    hold.result=VK_SUCCESS;
+}
+void VulkanRenderer::State::wait_hold_submissions() noexcept {
+    for(std::size_t i=0;i<hold.fences.size();++i)if(hold.submitted[i]) {
+        vkWaitForFences(device,1,&hold.fences[i],VK_TRUE,UINT64_MAX);hold.submitted[i]=false;
+    }
+}
+void VulkanRenderer::State::hold_loop() {
+    using Clock=std::chrono::steady_clock;
+    Clock::time_point due{};
+    for(;;) {
+        {
+            std::unique_lock lock(hold.mutex);
+            hold.busy=false;hold.signal.notify_all();
+            hold.signal.wait(lock,[&]{return hold.stop||hold.active;});
+            if(hold.stop)return;
+            const auto now=Clock::now();
+            if(due<now-hold.interval)due=now; // a fresh start, or late
+            if(hold.signal.wait_until(lock,due,[&]{return hold.stop||!hold.active;}))continue;
+            hold.busy=true;
+        }
+        VkResult result;
+        try{result=present_hold();}catch(const std::exception& error){loading_trace("loading hold: %s",error.what());result=VK_ERROR_UNKNOWN;}
+        if(result==VK_NOT_READY||result==VK_TIMEOUT){due=Clock::now()+std::chrono::milliseconds(1);continue;} // no free image yet
+        due+=hold.interval;
+        if(result!=VK_SUCCESS){std::lock_guard lock(hold.mutex);hold.result=result;hold.active=false;}
+    }
+}
+VkResult VulkanRenderer::State::present_hold() {
+    const auto slot=hold.next;
+    if(hold.submitted[slot]) {
+        if(const auto waited=vkWaitForFences(device,1,&hold.fences[slot],VK_TRUE,UINT64_MAX);waited!=VK_SUCCESS)return waited;
+        hold.submitted[slot]=false;
+    }
+    std::uint32_t index{};VkResult result;
+    {
+        std::lock_guard queue(queue_mutex);
+        result=vkAcquireNextImageKHR(device,swapchain,0,hold.acquired[slot],VK_NULL_HANDLE,&index);
+    }
+    if(result==VK_NOT_READY||result==VK_TIMEOUT||result<0)return result;
+    const bool suboptimal=result==VK_SUBOPTIMAL_KHR;
+    auto& image=swap_images[index];
+    if(image.in_flight)if(const auto waited=vkWaitForFences(device,1,&image.in_flight,VK_TRUE,UINT64_MAX);waited!=VK_SUCCESS)return waited;
+    const auto cmd=hold.commands[slot];
+    checked(vkResetCommandBuffer(cmd,0),"reset loading hold command");
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    checked(vkBeginCommandBuffer(cmd,&begin),"begin loading hold command");
+    VkImageMemoryBarrier barriers[2]{};
+    for(auto& b:barriers){b.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;b.srcQueueFamilyIndex=b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;b.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};}
+    // The main thread's copy into the held picture came earlier in queue order.
+    barriers[0].image=hold.image.handle;barriers[0].oldLayout=barriers[0].newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    barriers[0].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barriers[0].dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    // The whole image is overwritten; the transfer stage waits for the acquire semaphore.
+    barriers[1].image=image.handle;barriers[1].oldLayout=VK_IMAGE_LAYOUT_UNDEFINED;barriers[1].newLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    barriers[1].dstAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,0,nullptr,2,barriers);
+    VkImageCopy copy{};copy.srcSubresource=copy.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.extent={hold.image.extent.width,hold.image.extent.height,1};
+    vkCmdCopyImage(cmd,hold.image.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
+    barriers[1].oldLayout=VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;barriers[1].newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    barriers[1].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barriers[1].dstAccessMask=0;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&barriers[1]);
+    checked(vkEndCommandBuffer(cmd),"end loading hold command");
+    const VkPipelineStageFlags wait_stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&hold.acquired[slot];submit.pWaitDstStageMask=&wait_stage;
+    submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&image.complete;
+    VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};present.waitSemaphoreCount=1;present.pWaitSemaphores=&image.complete;
+    present.swapchainCount=1;present.pSwapchains=&swapchain;present.pImageIndices=&index;
+    checked(vkResetFences(device,1,&hold.fences[slot]),"reset loading hold fence");
+    {
+        std::lock_guard queue(queue_mutex);
+        result=vkQueueSubmit(graphics_queue,1,&submit,hold.fences[slot]);
+        hold.submitted[slot]=result==VK_SUCCESS;
+        if(result==VK_SUCCESS)result=vkQueuePresentKHR(present_queue,&present);
+    }
+    hold.next=(slot+1)%std::uint32_t(hold.commands.size());
+    image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;image.in_flight=hold.fences[slot];
+    if(loading_trace_enabled())loading_trace("present hold image=%u seq=%u result=%d",index,hold.source_seq,int(result));
+    return result==VK_SUCCESS&&suboptimal?VK_SUBOPTIMAL_KHR:result;
 }
 bool VulkanRenderer::State::present_one(VkFence paced_after) {
     if(!acquired||!frame_rendered)return false;
@@ -755,7 +901,7 @@ bool VulkanRenderer::State::present_one(VkFence paced_after) {
         std::lock_guard queue(queue_mutex);
         result=vkQueuePresentKHR(present_queue,&info);
     }
-    if(present_dump_enabled())loading_trace("present direct image=%u seq=%u result=%d",image_index,image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u,int(result));
+    if(loading_trace_enabled())loading_trace("present direct image=%u seq=%u result=%d",image_index,image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u,int(result));
     // The replay records intervals only for frames that reached presentation.
     if(result==VK_ERROR_OUT_OF_DATE_KHR){frames[frame_index].timed=false;ao_history.valid=false;}
     acquired=false;frame_rendered=false;frame_index=(frame_index+1)%static_cast<std::uint32_t>(frames.size());
@@ -1052,9 +1198,25 @@ void VulkanRenderer::State::render_loading(std::span<const InterfaceQuad> quads)
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin loading command");frame.recording=true;upload_material_tables(frame.command);
     begin_target(frame.command,scene_target,{0,0,0,1});
     record_post(frame.command,quads);
-    end_target(frame.command,output_target);record_output_to_swapchain(frame.command);submit_frame();
+    end_target(frame.command,output_target);record_output_to_swapchain(frame.command);record_hold_copy(frame.command);submit_frame();
 }
 
+bool VulkanRenderer::State::render_held_frame() {
+    if(acquired||immediate_recording)throw std::runtime_error("Vulkan held frame called across an unfinished frame/upload");
+    if(!output_holds_frame)return false;
+    // output_target is only sampled again; histories stay as the last game frame left them.
+    if(generated_pending)return false;
+    capture_mode=CaptureMode::loading;
+    // A swapchain rebuild would discard output_target: then the frame is gone.
+    int width{},height{};SDL_Vulkan_GetDrawableSize(window,&width,&height);resize(width,height);
+    if(recreate_pending||!swapchain)return false;
+    retire_frame(frames[frame_index]);
+    if(!begin_frame())return false;
+    auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    checked(vkBeginCommandBuffer(frame.command,&begin),"begin held frame command");frame.recording=true;
+    record_output_to_swapchain(frame.command);record_hold_copy(frame.command);submit_frame();
+    return true;
+}
 VulkanRenderer::VulkanRenderer(SDL_Window* window,AssetStore& assets,MaterialLibrary& materials,const Settings& settings)
     :state_(std::make_unique<State>(window,assets,materials,settings)){}
 VulkanRenderer::~VulkanRenderer()=default;
@@ -1077,6 +1239,11 @@ void VulkanRenderer::prepare_reflections(const RenderScene& scene,std::string_vi
 }
 void VulkanRenderer::render(const RenderScene& scene,std::span<const InterfaceQuad> quads){state_->render(scene,quads);}
 void VulkanRenderer::render_loading(std::span<const InterfaceQuad> quads){state_->render_loading(quads);}
+bool VulkanRenderer::render_held_frame(){return state_->render_held_frame();}
+void VulkanRenderer::prepare_loading(std::span<const InterfaceQuad> quads) {
+    auto& state=*state_;if(state.acquired||state.immediate_recording)throw std::runtime_error("Vulkan loading preparation crossed an unfinished frame/upload");
+    state.retire_frame(state.frames[state.frame_index]);state.prepare_interface_resources(quads);
+}
 void VulkanRenderer::readback(std::span<std::uint8_t> rgba,std::size_t pitch){state_->readback(rgba,pitch);}
 void VulkanRenderer::readback_ao(std::span<float> guide) {
     state_->readback({reinterpret_cast<std::uint8_t*>(guide.data()),guide.size_bytes()},

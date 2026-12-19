@@ -432,6 +432,14 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_loading_screen>")
     set_tests_properties(loading_screen PROPERTIES SKIP_RETURN_CODE 77)
+    # GPU: the loading picture reaches the display at a steady rate (no adaptive-sync flicker).
+    # Runs the game in a private virtual KWin, so only with PUSU_GPU_CHECKS=1.
+    foreach(renderer vulkan opengl)
+        add_test(NAME loading_flicker_${renderer} COMMAND sh -c
+            "[ -n \"$PUSU_ASSET_ROOT\" ] && [ -n \"$PUSU_GPU_CHECKS\" ] || exit 77; exec \"$1\" -B \"$2\" \"$0\" \"$PUSU_ASSET_ROOT\" --renderer ${renderer}"
+            "$<TARGET_FILE:pusu-game>" "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/checks/loading_flicker.py")
+        set_tests_properties(loading_flicker_${renderer} PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    endforeach()
     # Ragdolls switched off and on mid-level from the in-game settings.
     add_executable(check_ragdoll_switch checks/ragdoll_switch.cpp)
     target_link_libraries(check_ragdoll_switch PRIVATE pusu_runtime)

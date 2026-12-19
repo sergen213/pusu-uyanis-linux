@@ -287,6 +287,30 @@ struct VulkanRenderer::State {
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
     std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
     void flush_paced();void pacer_loop();
+    // Loading hold. A synchronous load presents its picture only at progress steps and then blocks for
+    // seconds (level resources, texture admission, cube capture), so the display gets no new image for
+    // seconds. With adaptive sync (KWin turns VRR on for fullscreen windows) the refresh then falls far
+    // below the panel's range and the still picture flickers in brightness. After each loading presentation
+    // this thread presents a copy of that picture once per display refresh until the main thread needs the
+    // swapchain again: begin_frame and destroy_swapchain pause it first. It uses only the swapchain, its
+    // own command pool, fences and semaphores and `image`; queue work holds queue_mutex like every other
+    // submission. The main thread fills `image` while the thread is paused.
+    struct LoadingHold {
+        std::thread thread;std::mutex mutex;std::condition_variable signal;
+        bool active{},busy{},stop{};
+        VkResult result{VK_SUCCESS};
+        vk_detail::Image image;bool valid{};
+        VkCommandPool pool{};
+        std::array<VkCommandBuffer,3> commands{};std::array<VkFence,3> fences{};std::array<VkSemaphore,3> acquired{};
+        std::array<bool,3> submitted{};unsigned next{};
+        std::chrono::nanoseconds interval{};
+        std::uint32_t source_seq{}; // diagnostic: PUSU_PRESENT_DUMP sequence of the held picture
+    } hold;
+    bool hold_supported{};
+    bool output_holds_frame{}; // output_target still holds the last composed native image
+    bool render_held_frame();
+    void start_hold();void pause_hold() noexcept;void wait_hold_submissions() noexcept;void hold_loop();VkResult present_hold();
+    void record_hold_copy(VkCommandBuffer);
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
     void record_fsr(VkCommandBuffer);

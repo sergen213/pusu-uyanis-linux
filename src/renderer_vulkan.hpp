@@ -36,6 +36,11 @@ public:
     void prepare_reflections(const RenderScene&,std::string_view bsp_path);
     void render(const RenderScene&,std::span<const InterfaceQuad> = {});
     void render_loading(std::span<const InterfaceQuad>);
+    // Loads the loading picture's textures without drawing (the loading hold keeps presenting).
+    void prepare_loading(std::span<const InterfaceQuad>);
+    // A load that keeps the last game frame on screen (private checkpoints): composes that frame
+    // again for present(), which then holds it like a loading picture. False if it is gone.
+    bool render_held_frame();
     // An acquire skipped by resize/minimize has no screenshot/presentation to consume.
     bool frame_ready() const noexcept;
     // Light recovered from the current level's bake for the physical path.
