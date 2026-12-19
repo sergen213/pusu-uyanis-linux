@@ -434,12 +434,15 @@ void VulkanRenderer::State::validate_settings(const Settings& config) const {
 void VulkanRenderer::State::wait_idle() {
     if(!device)return;
     flush_paced();
-    checked(vkDeviceWaitIdle(device),"wait idle");
+    {
+        std::lock_guard queue(queue_mutex); // Device idle waits need every queue externally synchronized.
+        checked(vkDeviceWaitIdle(device),"wait idle");
+    }
     for(auto& frame:frames)if(frame.submitted){completed_serial=std::max(completed_serial,frame.serial);frame.submitted=false;}
 }
 void VulkanRenderer::State::destroy_swapchain() noexcept {
     if(!device)return;
-    wait_paced();
+    wait_paced(); // The pacing thread holds no swapchain image or handle after this.
     for(auto& image:swap_images) {
         if(image.framebuffer)vkDestroyFramebuffer(device,image.framebuffer,nullptr);
         if(image.view)vkDestroyImageView(device,image.view,nullptr);
@@ -601,12 +604,35 @@ bool VulkanRenderer::State::begin_frame(bool continuation) {
     if(recreate_pending||!swapchain)recreate_swapchain();
     if(!swapchain||!extent.width||!extent.height)return false;
     auto& frame=frames[frame_index];retire_frame(frame);
-    const auto result=vkAcquireNextImageKHR(device,swapchain,UINT64_MAX,frame.acquired,VK_NULL_HANDLE,&image_index);
+    const auto result=acquire_image(frame.acquired);
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate_pending=true;return false;}
     if(result!=VK_SUBOPTIMAL_KHR)checked(result,"acquire image");else recreate_pending=true;
     auto& image=swap_images.at(image_index);
     if(image.in_flight&&image.in_flight!=frame.fence)checked(vkWaitForFences(device,1,&image.in_flight,VK_TRUE,UINT64_MAX),"wait swapchain image");
     acquired=true;return true;
+}
+VkResult VulkanRenderer::State::acquire_image(VkSemaphore signal) {
+    // The swapchain and the present queue are externally synchronized, and the pacing thread
+    // may present on them meanwhile, so the acquire holds queue_mutex like every present.
+    // Only main posts pacing jobs: with none pending nothing else can want the lock, and the
+    // acquire may block on the display as usual. With one pending, a blocked acquire would hold
+    // back that present, so poll without waiting and give the lock up between attempts. The
+    // job finishing ends the poll at once.
+    for(;;) {
+        bool pending;
+        {
+            std::lock_guard lock(pacer_mutex);
+            pending=paced.pending;
+        }
+        VkResult result;
+        {
+            std::lock_guard queue(queue_mutex);
+            result=vkAcquireNextImageKHR(device,swapchain,pending?0:UINT64_MAX,signal,VK_NULL_HANDLE,&image_index);
+        }
+        if(!pending||(result!=VK_NOT_READY&&result!=VK_TIMEOUT))return result;
+        std::unique_lock lock(pacer_mutex);
+        pacer_signal.wait_for(lock,std::chrono::microseconds(250),[&]{return !paced.pending;});
+    }
 }
 void VulkanRenderer::State::submit_frame() {
     auto& frame=frames[frame_index];

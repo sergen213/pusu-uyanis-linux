@@ -265,7 +265,9 @@ struct VulkanRenderer::State {
     // two images on consecutive refreshes whenever the game renders below half the refresh rate.
     // Rendering of the next frame continues meanwhile; the main thread waits only before its next
     // presentation (flush_paced), so presentation order is kept. queue_mutex serialises every
-    // queue submission and presentation, as the graphics and present queues may be one queue.
+    // queue submission, presentation, swapchain image acquire and device idle wait: the queues
+    // (which may be one queue) and the swapchain need external synchronization. Swapchain
+    // creation and destruction run only after the pacing thread is idle (flush_paced/wait_paced).
     struct PacedPresent {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
         bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
@@ -284,6 +286,7 @@ struct VulkanRenderer::State {
     void record_interpolation(VkCommandBuffer,std::span<const InterfaceQuad>);
     bool present_one(VkFence paced_after=VK_NULL_HANDLE);
     void wait_paced() noexcept;
+    VkResult acquire_image(VkSemaphore signal);
     vk_detail::Target* active_target{};
     vk_detail::Target fsr_inputs_target;
     vk_detail::Image fsr_reactive;
