@@ -337,6 +337,11 @@ MousePoint interface_mouse(int width,int height,int drawable_width,int drawable_
                      float((double(y)*drawable_height/height-ui.top)*768/ui.height)};
     return {point,point.x<0||point.x>=1024||point.y<0||point.y>=768};
 }
+MousePoint event_mouse(const SDL_Event& event,int x,int y,int width,int height,int drawable_width,int drawable_height) {
+    if(event.type==SDL_MOUSEMOTION){x=event.motion.x;y=event.motion.y;}
+    else if(event.type==SDL_MOUSEBUTTONDOWN||event.type==SDL_MOUSEBUTTONUP){x=event.button.x;y=event.button.y;}
+    return interface_mouse(width,height,drawable_width,drawable_height,x,y);
+}
 RenderRect interface_rect(const InterfaceQuad& q,int width,int height) {
     RenderRect rect=q.rect;if(q.native_bar_fraction){int bar=native_bar_height(width,height,*q.native_bar_fraction);if(!bar)return {};
         float h=float(bar)*768/height;rect={0,q.rect.y==0?0:768-h,1024,h};}

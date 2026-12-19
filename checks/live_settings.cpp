@@ -1,10 +1,13 @@
 // In-game settings pages (docs/IN_GAME_SETTINGS.md), without a GPU:
 // every launcher setting is reachable from the main and pause menus with mouse,
 // keyboard and gamepad, changes go through the live path, the keep prompt
-// reverts unconfirmed display changes, and settings.ini round-trips.
+// reverts unconfirmed display changes, and settings.ini round-trips. A real
+// SDL pointer in a window whose drawable is 1.4 times larger (desktop scale
+// 1.4) hovers and clicks every tab, button, list and row label as drawn.
 // Usage: check_live_settings ORIGINAL_ASSET_ROOT (skips with 77 without one).
 #include "interface.hpp"
 #include "live_settings.hpp"
+#include "renderer_shared.hpp"
 #include "renderer_vulkan.hpp"
 #include "resources.hpp"
 #include "settings.hpp"
@@ -78,6 +81,32 @@ struct Driver {
         for (int i = 0; i < 80; ++i) { press(SDL_SCANCODE_DOWN); if (focused() == name) return true; }
         return false;
     }
+    // A pointer event at a menu point, as the game delivers it: an SDL event in window units of a
+    // 2743x1543 window over a 3840x2160 drawable, mapped by pusu::event_mouse like game_main does.
+    static constexpr int window_width = 2743, window_height = 1543, drawable_width = 3840, drawable_height = 2160;
+    void pointer(Uint32 type, pusu::Vec2 at) {
+        const auto ui_area = pusu::interface_viewport(drawable_width, drawable_height);
+        const float px = ui_area.left + at.x * ui_area.width / 1024, py = ui_area.top + at.y * ui_area.height / 768;
+        SDL_Event event{};
+        event.type = type;
+        const int x = int(std::lround(px * window_width / drawable_width)), y = int(std::lround(py * window_height / drawable_height));
+        if (type == SDL_MOUSEMOTION) { event.motion.x = x; event.motion.y = y; }
+        else { event.button.button = SDL_BUTTON_LEFT; event.button.x = x; event.button.y = y; }
+        const auto mouse = pusu::event_mouse(event, 0, 0, window_width, window_height, drawable_width, drawable_height);
+        ui.input(event, mouse.point, mouse.outside);
+    }
+    void sdl_click(pusu::Vec2 at) {
+        pointer(SDL_MOUSEMOTION, at);
+        pointer(SDL_MOUSEBUTTONDOWN, at);
+        pointer(SDL_MOUSEBUTTONUP, at);
+    }
+    // Middle of a control's drawn text (Interface::update draws text at rect.x, centred on the rect).
+    pusu::Vec2 drawn(const pusu::Interface::Control& c, float across = .5f) {
+        const float height = ui.fonts_.at(c.font).height;
+        const float y = c.rect.y + std::trunc((c.rect.height - height) * .5f + .5f) + height * .5f;
+        const float width = c.list ? c.rect.width : ui.text_width(c.font, c.text);
+        return {c.rect.x + width * across, y};
+    }
 };
 } // namespace
 
@@ -135,8 +164,11 @@ int main(int argc, char** argv) {
     pusu::Interface ui(assets, settings, materials);
     ui.set_settings_file(file);
     pusu::LiveSettings* owner = nullptr;
-    std::vector<std::string> game_actions;
-    ui.set_action_handler([&](const pusu::MenuAction& action) { if (!owner->action(action)) game_actions.push_back(action.name); });
+    std::vector<std::string> game_actions, actions;
+    ui.set_action_handler([&](const pusu::MenuAction& action) {
+        actions.push_back(action.name);
+        if (!owner->action(action)) game_actions.push_back(action.name);
+    });
     pusu::LiveSettings live(settings, ui, file, true);
     owner = &live;
     pusu::VulkanCapabilities caps;
@@ -290,6 +322,60 @@ int main(int argc, char** argv) {
     if (live.prompt_open()) {
         drive.press(SDL_SCANCODE_ESCAPE);
         assert(settings.width == base.width && settings.height == base.height);
+    }
+
+    // The pointer: on every page, each control the keyboard can reach, and each row label, is under
+    // the cursor where it is drawn, and a click there does what Enter does (opens the page, sends
+    // the action, steps the list, starts a key binding).
+    {
+        std::vector<std::string> pages;
+        for (const auto& [name, page] : ui.pages_) if (name != "emegi_gecenler") pages.push_back(name);
+        int clicked = 0, tabs = 0;
+        for (const auto& page : pages) {
+            ui.show_menu(page);
+            const auto count = drive.controls().size();
+            for (std::size_t i = 0; i < count; ++i) {
+                settings = base;
+                live.set_backend(caps);
+                ui.show_menu(page);
+                const auto c = drive.controls()[i];
+                if (!c.enabled || c.z < 0 || c.font.empty()) continue;
+                const bool reachable = !c.target.empty() || (c.list && !c.items.empty()) || c.name == "oyuna_devam" ||
+                    c.name == "yeni_oyun" || c.name == "default" || c.name == "oyun_yukle_yukle" ||
+                    c.name.ends_with("_evet") || c.name.starts_with("gs_");
+                // Added rows' labels hover like the original Ekran Boyutu label (help line).
+                const bool row_label = c.name.starts_with("item_gs_") && c.frame;
+                if (!reachable && !row_label) continue;
+                const auto at = drive.drawn(c, c.list ? .9f : .5f);
+                drive.pointer(SDL_MOUSEMOTION, at);
+                if (drive.focused() != c.name) {
+                    std::cerr << "Pointer over drawn " << c.name << " on " << page << " hovers '" << drive.focused() << "'\n";
+                    return 1;
+                }
+                if (!reachable) continue;
+                actions.clear();
+                const int selected = c.selected;
+                drive.sdl_click(at);
+                const auto delivered = [&](const std::string& name) { return std::find(actions.begin(), actions.end(), name) != actions.end(); };
+                // Opening a page announces it, also when it is the page already shown.
+                const bool opened = (!c.target.empty() && delivered(c.target + "_on_activate")) || ui.active_page() != page;
+                const bool sent = delivered(c.name);
+                const bool binding = ui.binding_ != nullptr;
+                const bool stepped = c.list && ui.active_page() == page && drive.control(c.name).selected != selected;
+                if (!(opened || sent || binding || stepped)) {
+                    std::cerr << "Click on drawn " << c.name << " on " << page << " did nothing\n";
+                    return 1;
+                }
+                ++clicked;
+                if (c.name.starts_with("gs_tab_")) ++tabs;
+                ui.binding_ = nullptr;
+                live.take_rebuild();
+                if (live.prompt_open()) drive.press(SDL_SCANCODE_ESCAPE);
+            }
+        }
+        // Five inactive tabs on each of the six GELİŞMİŞ pages, plus the active one sending its name.
+        assert(tabs == 36);
+        std::cout << "Pointer at window/drawable 1/1.4: " << clicked << " controls clicked where drawn\n";
     }
 
     // The renderer refuses what this device lacks, and fit_capabilities lowers it.

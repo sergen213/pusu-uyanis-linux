@@ -141,13 +141,17 @@ struct PageText {
     void section(std::string_view name, float y, std::string_view value) {
         label(name, 355, y, "menu_alt_baslik_font", value, "1.0 1.0 1.0 1.0");
     }
-    void tab_row(std::string_view active) {
+    // Tabs are clicked like the left-column items, so each has the height of its text line. Its top
+    // is where a zero-height control centred on y 198 drew the text, so the tabs do not move.
+    void tab_row(std::string_view active, float line_height) {
         float x = 355;
+        const float top = 198 + std::trunc(.5f - line_height * .5f);
         constexpr std::array widths{58, 58, 82, 46, 64, 52};
         for (std::size_t i = 0; i < tabs.size(); ++i) {
             const auto [page, title] = tabs[i];
             add("button", "gs_tab_" + std::string(page.substr(3)));
-            set("xy", format(x, "%g") + " 198"); set("font", quote("menu_alt_baslik_font"));
+            set("xy", format(x, "%g") + " " + format(top, "%g")); set("height", format(line_height, "%g"));
+            set("font", quote("menu_alt_baslik_font"));
             set("text", quote(title)); set("width", "text_width");
             const auto color = page == active ? "1.0 1.0 1.0 1.0" : "0.22 0.22 0.22 1.0";
             colors(color, "1.0 1.0 1.0 1.0", color);
@@ -158,7 +162,9 @@ struct PageText {
     }
     void row(const LiveSettings::Row& r) {
         add("button", "item_gs_" + r.name); set("xy", "370 " + format(r.y, "%g")); set("height", "23");
-        set("text", quote(r.label)); set("font", quote("menu_secenekler")); set("frame", quote("menu_panel_small") + " 579 23 -20");
+        // The label is under the pointer like the original rows' labels (help line on hover).
+        set("text", quote(r.label)); set("font", quote("menu_secenekler")); set("width", "text_width");
+        set("frame", quote("menu_panel_small") + " 579 23 -20");
         colors("1.0 1.0 1.0 1.0", "1.0 1.0 1.0 1.0", "0.45 0.45 0.45 1.0"); set("help_text", quote(r.help));
         add("list", "list_gs_" + r.name); set("xy", "760 " + format(r.y, "%g")); set("width", "150"); set("height", "23");
         // Values in the labels' white: pale grey on the panel reads as disabled.
@@ -588,7 +594,7 @@ void LiveSettings::build_pages() {
         p.background();
         p.nav();
         p.panel();
-        p.tab_row(page);
+        p.tab_row(page, ui_.font_height("menu_alt_baslik_font"));
         if (page == "gs_ekran") { p.section("label_gs_pencere", 233, "Pencere"); p.section("label_gs_olcekleme", 418, "Ölçekleme"); }
         if (page == "gs_goruntu") { p.section("label_gs_kalite", 233, "Görüntü kalitesi"); p.section("label_gs_ton", 368, "Ton eşleme"); }
         if (page == "gs_isik") p.section("label_gs_isin", 233, "Işın izleme");
