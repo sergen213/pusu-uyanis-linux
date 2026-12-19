@@ -381,12 +381,16 @@ public:
         fence_=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
         valid_=true;
     }
+    // Main thread: the frame on screen was not copied.
+    void forget() noexcept { valid_=false; }
     // Main thread, after the swap (or with the copy of the frame on screen): hand the window over.
-    void start(bool vsync,int hz) {
+    // Swaps run every max_gap with swap interval 0, paced by the clock: the compositor shows the
+    // newest image at each refresh (swap-interval pacing followed its frame callbacks late under load).
+    void start(bool vsync,std::chrono::nanoseconds max_gap) {
         if(!context_||!valid_)return;
         glFlush();
         if(SDL_GL_MakeCurrent(park_,game_)!=0){pusu::loading_trace("gl loading hold: %s",SDL_GetError());SDL_GL_MakeCurrent(window_,game_);return;}
-        {std::lock_guard lock(mutex_);vsync_=vsync;interval_=std::chrono::nanoseconds(1'000'000'000/(2*std::max(hz,1)));active_=true;held_=true;}
+        {std::lock_guard lock(mutex_);vsync_=vsync;interval_=max_gap;active_=true;held_=true;}
         signal_.notify_all();
     }
     // Main thread: take the window back.
@@ -415,15 +419,11 @@ private:
             const GLsync fence=fence_;
             lock.unlock();
             if(SDL_GL_MakeCurrent(window_,context_)!=0){pusu::loading_trace("gl loading hold: %s",SDL_GetError());std::lock_guard l(mutex_);active_=false;continue;}
-            // Paced by the clock at twice the display rate with swap interval 0: the compositor shows
-            // the newest image at each refresh, and a swap that waits for a free buffer (up to a
-            // refresh) still leaves one image per refresh. Swap-interval pacing followed the
-            // compositor's frame callbacks late under load.
-            SDL_GL_SetSwapInterval(0);
+            SDL_GL_SetSwapInterval(0); // paced by the clock (see start)
             // Framebuffer objects are not shared between contexts: attach the shared copy here.
             if(!fbo||resized){if(!fbo)glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture_,0);}
             glWaitSync(fence,0,GL_TIMEOUT_IGNORED);
-            auto due=Clock::now();
+            auto due=Clock::now()+interval;
             for(;;) {
                 {
                     std::unique_lock wait(mutex_);
@@ -475,25 +475,30 @@ public:
         take_window();
         if(vulkan_)return vulkan_->present();
         if(pusu::present_dump_enabled())dump_gl(loading);
-        // Every frame keeps a copy: loading pictures are held, and a load that keeps the last game
-        // frame (private checkpoints) holds that one.
-            if(!gl_hold_)gl_hold_.emplace(window_.get(),window_.context(),gl_vsync_);
+        // A copy for the keepalive, or for a queued load that keeps this frame (private checkpoints).
         int width{},height{};SDL_GL_GetDrawableSize(window_.get(),&width,&height);
-        if(width>0&&height>0)gl_hold_->capture(width,height);
+        const bool copy=(gl_keepalive_.count()>0||gl_keep_copy_)&&width>0&&height>0;
+        if(copy&&!gl_hold_)gl_hold_.emplace(window_.get(),window_.context(),gl_vsync_);
+        if(copy)gl_hold_->capture(width,height);else if(gl_hold_)gl_hold_->forget();
         SDL_GL_SwapWindow(window_.get());
         if(pusu::loading_trace_enabled())pusu::loading_trace("present gl");
-        if(loading&&width>0&&height>0)start_hold();
+        if(copy&&gl_keepalive_.count()>0)gl_hold_->start(gl_vsync_,gl_keepalive_);
         return true;
     }
-    // A load that keeps the last game frame on screen: hold that frame like a loading picture.
+    // Presentation keepalive (adaptive-sync floor), see VulkanRenderer::set_present_keepalive.
+    // OpenGL repeats only while the main thread is not drawing: the window is current in one thread.
+    void set_present_keepalive(std::chrono::nanoseconds max_gap){if(vulkan_)vulkan_->set_present_keepalive(max_gap);else gl_keepalive_=max_gap;}
+    // OpenGL: copy the next presented frames although no keepalive runs (a queued load may hold them).
+    void keep_presented_copy(bool keep){gl_keep_copy_=keep;}
+    int display_refresh_hz() const {
+        SDL_DisplayMode mode{};const int display=SDL_GetWindowDisplayIndex(window_.get());
+        return display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.refresh_rate>0?mode.refresh_rate:60;
+    }
+    // A load that keeps the last game frame on screen: present that frame again under the keepalive.
     void hold_frame(){
         take_window();
         if(vulkan_){if(vulkan_->render_held_frame())vulkan_->present();return;}
-        if(gl_hold_)start_hold();
-    }
-    void start_hold(){
-        SDL_DisplayMode mode{};const int display=SDL_GetWindowDisplayIndex(window_.get());
-        gl_hold_->start(gl_vsync_,display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.refresh_rate>0?mode.refresh_rate:60);
+        if(gl_hold_&&gl_keepalive_.count()>0)gl_hold_->start(gl_vsync_,gl_keepalive_);
     }
     // Diagnostic (PUSU_PRESENT_DUMP): thumbnail of the back buffer about to be swapped.
     void dump_gl(bool loading){
@@ -569,7 +574,8 @@ public:
 private:
     Window& window_;std::optional<pusu::Renderer> gl_;std::optional<pusu::VulkanRenderer> vulkan_;pusu::VulkanCapabilities capabilities_;
     GLuint dump_fbo_{},dump_rb_{};
-    bool gl_vsync_{};
+    bool gl_vsync_{},gl_keep_copy_{};
+    std::chrono::nanoseconds gl_keepalive_{};
     std::optional<GlLoadingHold> gl_hold_; // last member: stops before the renderer goes
     void validate_gl(const pusu::Settings& settings)const{
         if(std::find(capabilities_.msaa_values.begin(),capabilities_.msaa_values.end(),settings.msaa)==capabilities_.msaa_values.end())
@@ -1381,6 +1387,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         // frame stays on screen. Keep it: no clear and no new picture, only that frame presented
         // again at the display rate (the loading hold).
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
+        // The load blocks between progress steps: keep the display at its refresh rate meanwhile.
+        // Half a refresh: a repeat that has to wait for a free swapchain image still lands in time.
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/(2*state.renderer.display_refresh_hz())));
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
@@ -1777,6 +1786,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         const auto trace_render_start = CameraProbe::Clock::now();
+        // Presentation keepalive in play: off (LightFlicker's gameplay policy goes here). A queued
+        // load may keep this frame on screen (private checkpoints): OpenGL keeps a copy then.
+        renderer.set_present_keepalive(std::chrono::nanoseconds{0});
+        renderer.keep_presented_copy(game.load_pending());
         renderer.render(scene, interface.draw_data());
         const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);
         if (!script_shots.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {

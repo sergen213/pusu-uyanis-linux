@@ -615,7 +615,7 @@ void VulkanRenderer::State::retire_frame(FrameSlot& frame) {
 }
 bool VulkanRenderer::State::begin_frame(bool continuation) {
     if(acquired)throw std::runtime_error("Vulkan previous frame has not been presented");
-    pause_hold();
+    {std::lock_guard lock(hold.mutex);take_hold_result();}
     if(immediate_recording)throw std::runtime_error("Vulkan loading callback crossed an unfinished upload batch");
     presented=false;frame_rendered=false;
     int width{},height{};SDL_Vulkan_GetDrawableSize(window,&width,&height);resize(width,height);
@@ -642,7 +642,7 @@ VkResult VulkanRenderer::State::acquire_image(VkSemaphore signal) {
         bool pending;
         {
             std::lock_guard lock(pacer_mutex);
-            pending=paced.pending;
+            pending=paced.pending||hold_running; // the keepalive thread may want to present too
         }
         VkResult result;
         {
@@ -683,13 +683,14 @@ bool VulkanRenderer::State::present() {
         const bool ok=present_one();
         if(ok&&capture_mode==CaptureMode::ordinary)++frame_counts.native;
         if(!ok)fsr_valid=false;
-        if(ok&&capture_mode==CaptureMode::loading)start_hold();
+        if(ok)note_present(hold_copied,hold_gap);
         return finish(ok);
     }
     generated_pending=false;
     // Each presentation owns its own acquire semaphore and swapchain image.
     // Only the second one advances game history and the native frame counter.
     if(!present_one()){fsr_valid=false;return finish(false);}
+    note_present(std::nullopt,{});
     generated_presented=std::chrono::steady_clock::now();
     ++frame_counts.generated;
     if(!begin_frame(true)){fsr_valid=false;frames[primary].timed=false;return finish(false);}
@@ -747,12 +748,12 @@ void VulkanRenderer::State::pacer_loop() {
         if(loading_trace_enabled())loading_trace("present paced image=%u seq=%u result=%d",job.image,job.image<swap_dump_seq.size()?swap_dump_seq[job.image]:0u,int(result));
         const auto queued=Clock::now();
         lock.lock();
+        if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)note_present(job.keep,job.gap);
         paced.pending=false;paced.result=result;paced.ready=ready;paced.queued=queued;
         pacer_signal.notify_all();
     }
 }
-void VulkanRenderer::State::start_hold() {
-    if(!hold_supported||!hold.valid)return;
+void VulkanRenderer::State::ensure_hold_objects() {
     if(!hold.pool) {
         VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};pool.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;pool.queueFamilyIndex=graphics_family;
         checked(vkCreateCommandPool(device,&pool,nullptr,&hold.pool),"create loading hold command pool");
@@ -764,22 +765,24 @@ void VulkanRenderer::State::start_hold() {
             VkSemaphoreCreateInfo semaphore{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};checked(vkCreateSemaphore(device,&semaphore,nullptr,&hold.acquired[i]),"create loading hold semaphore");
         }
     }
-    // Once per refresh of the display the window is on; FIFO also waits for free images.
-    SDL_DisplayMode mode{};
-    const int display=SDL_GetWindowDisplayIndex(window);
-    const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.refresh_rate>0?mode.refresh_rate:60;
+    if(!hold.thread.joinable())hold.thread=std::thread([this]{hold_loop();});
+}
+// Any path's presentation (main, pacing thread): the keepalive deadline restarts from it. `copied`:
+// whether the presented image was copied into hold.image (then repeats use `gap`), or nullopt when
+// the image is an interpolated one whose native successor follows (keep the current hold state).
+void VulkanRenderer::State::note_present(std::optional<bool> copied,std::chrono::nanoseconds gap) noexcept {
     {
         std::lock_guard lock(hold.mutex);
-        hold.interval=std::chrono::nanoseconds(1'000'000'000/hz);
-        hold.result=VK_SUCCESS;hold.active=true;
-        if(!hold.thread.joinable())hold.thread=std::thread([this]{hold_loop();});
+        hold.last=std::chrono::steady_clock::now();++hold.presents;
+        if(copied){hold.valid=*copied;hold.max_gap=*copied?gap:std::chrono::nanoseconds{};}
+        hold_running=hold.valid&&hold.max_gap.count()>0;
     }
     hold.signal.notify_all();
 }
 void VulkanRenderer::State::record_hold_copy(VkCommandBuffer cmd) {
-    if(!hold_supported)return;
+    ensure_hold_objects();
     if(hold.image.extent.width!=extent.width||hold.image.extent.height!=extent.height||hold.image.format!=swap_format) {
-        wait_hold_submissions();destroy_image(hold.image);
+        pause_hold();wait_hold_submissions();destroy_image(hold.image);
         hold.image=create_image(extent,swap_format,VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     }
     auto& image=swap_images.at(image_index);
@@ -795,14 +798,18 @@ void VulkanRenderer::State::record_hold_copy(VkCommandBuffer cmd) {
     transition_image(cmd,hold.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
     swap.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;swap.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;swap.srcAccessMask=0;swap.dstAccessMask=0;
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&swap);
-    hold.valid=true;hold.source_seq=image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u;
+    std::lock_guard lock(hold.mutex);hold.source_seq=image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u;
 }
+// Stops repeats until the next presentation that copies its image (hold.image is about to change).
 void VulkanRenderer::State::pause_hold() noexcept {
     std::unique_lock lock(hold.mutex);
-    hold.active=false;
+    hold.valid=false;hold.max_gap={};hold_running=false;
     hold.signal.wait(lock,[&]{return !hold.busy;});
+    take_hold_result();
+}
+void VulkanRenderer::State::take_hold_result() noexcept {
     if(hold.result==VK_ERROR_OUT_OF_DATE_KHR||hold.result==VK_SUBOPTIMAL_KHR)recreate_pending=true;
-    else if(hold.result!=VK_SUCCESS)loading_trace("loading hold stopped: result %d",int(hold.result));
+    else if(hold.result!=VK_SUCCESS)loading_trace("presentation keepalive stopped: result %d",int(hold.result));
     hold.result=VK_SUCCESS;
 }
 void VulkanRenderer::State::wait_hold_submissions() noexcept {
@@ -812,26 +819,30 @@ void VulkanRenderer::State::wait_hold_submissions() noexcept {
 }
 void VulkanRenderer::State::hold_loop() {
     using Clock=std::chrono::steady_clock;
-    Clock::time_point due{};
+    std::unique_lock lock(hold.mutex);
     for(;;) {
-        {
-            std::unique_lock lock(hold.mutex);
-            hold.busy=false;hold.signal.notify_all();
-            hold.signal.wait(lock,[&]{return hold.stop||hold.active;});
-            if(hold.stop)return;
-            const auto now=Clock::now();
-            if(due<now-hold.interval)due=now; // a fresh start, or late
-            if(hold.signal.wait_until(lock,due,[&]{return hold.stop||!hold.active;}))continue;
-            hold.busy=true;
-        }
+        hold.busy=false;hold.signal.notify_all();
+        hold.signal.wait(lock,[&]{return hold.stop||(hold.valid&&hold.max_gap.count()>0);});
+        if(hold.stop)return;
+        // Repeat when no presentation came within max_gap of the last one (ours included).
+        const auto seen=hold.presents;
+        if(hold.signal.wait_until(lock,hold.last+hold.max_gap,[&]{return hold.stop||!hold.valid||!hold.max_gap.count()||hold.presents!=seen;}))continue;
+        hold.busy=true;
+        lock.unlock();
         VkResult result;
-        try{result=present_hold();}catch(const std::exception& error){loading_trace("loading hold: %s",error.what());result=VK_ERROR_UNKNOWN;}
-        if(result==VK_NOT_READY||result==VK_TIMEOUT){due=Clock::now()+std::chrono::milliseconds(1);continue;} // no free image yet
-        due+=hold.interval;
-        if(result!=VK_SUCCESS){std::lock_guard lock(hold.mutex);hold.result=result;hold.active=false;}
+        try{result=present_hold();}catch(const std::exception& error){loading_trace("presentation keepalive: %s",error.what());result=VK_ERROR_UNKNOWN;}
+        lock.lock();
+        if(result==VK_SUCCESS){hold.last=Clock::now();++hold.presents;}
+        else if(result==VK_NOT_READY||result==VK_TIMEOUT)hold.last=Clock::now()-hold.max_gap+std::chrono::milliseconds(1); // no free image yet
+        else{hold.result=result;hold.max_gap={};hold_running=false;}
     }
 }
 VkResult VulkanRenderer::State::present_hold() {
+    {
+        // A native image waiting for its paced presentation is newer than anything to repeat.
+        std::lock_guard lock(pacer_mutex);
+        if(paced.pending)return VK_NOT_READY;
+    }
     const auto slot=hold.next;
     if(hold.submitted[slot]) {
         if(const auto waited=vkWaitForFences(device,1,&hold.fences[slot],VK_TRUE,UINT64_MAX);waited!=VK_SUCCESS)return waited;
@@ -875,10 +886,11 @@ VkResult VulkanRenderer::State::present_hold() {
         std::lock_guard queue(queue_mutex);
         result=vkQueueSubmit(graphics_queue,1,&submit,hold.fences[slot]);
         hold.submitted[slot]=result==VK_SUCCESS;
+        // The main thread acquires this image again only under queue_mutex, after these writes.
+        image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;image.in_flight=hold.fences[slot];
         if(result==VK_SUCCESS)result=vkQueuePresentKHR(present_queue,&present);
     }
     hold.next=(slot+1)%std::uint32_t(hold.commands.size());
-    image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;image.in_flight=hold.fences[slot];
     if(loading_trace_enabled())loading_trace("present hold image=%u seq=%u result=%d",index,hold.source_seq,int(result));
     return result==VK_SUCCESS&&suboptimal?VK_SUBOPTIMAL_KHR:result;
 }
@@ -888,7 +900,7 @@ bool VulkanRenderer::State::present_one(VkFence paced_after) {
     if(paced_after) {
         {
             std::lock_guard lock(pacer_mutex);
-            paced=PacedPresent{swapchain,image_index,complete,paced_after,true};
+            paced=PacedPresent{swapchain,image_index,complete,paced_after,true};paced.keep=hold_copied;paced.gap=hold_gap;
             if(!pacer.joinable())pacer=std::thread([this]{pacer_loop();});
         }
         pacer_signal.notify_all();
@@ -1198,7 +1210,7 @@ void VulkanRenderer::State::render_loading(std::span<const InterfaceQuad> quads)
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin loading command");frame.recording=true;upload_material_tables(frame.command);
     begin_target(frame.command,scene_target,{0,0,0,1});
     record_post(frame.command,quads);
-    end_target(frame.command,output_target);record_output_to_swapchain(frame.command);record_hold_copy(frame.command);submit_frame();
+    end_target(frame.command,output_target);record_output_to_swapchain(frame.command);submit_frame();
 }
 
 bool VulkanRenderer::State::render_held_frame() {
@@ -1214,7 +1226,7 @@ bool VulkanRenderer::State::render_held_frame() {
     if(!begin_frame())return false;
     auto& frame=frames[frame_index];VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     checked(vkBeginCommandBuffer(frame.command,&begin),"begin held frame command");frame.recording=true;
-    record_output_to_swapchain(frame.command);record_hold_copy(frame.command);submit_frame();
+    record_output_to_swapchain(frame.command);submit_frame();
     return true;
 }
 VulkanRenderer::VulkanRenderer(SDL_Window* window,AssetStore& assets,MaterialLibrary& materials,const Settings& settings)
@@ -1240,6 +1252,7 @@ void VulkanRenderer::prepare_reflections(const RenderScene& scene,std::string_vi
 void VulkanRenderer::render(const RenderScene& scene,std::span<const InterfaceQuad> quads){state_->render(scene,quads);}
 void VulkanRenderer::render_loading(std::span<const InterfaceQuad> quads){state_->render_loading(quads);}
 bool VulkanRenderer::render_held_frame(){return state_->render_held_frame();}
+void VulkanRenderer::set_present_keepalive(std::chrono::nanoseconds max_gap){state_->keepalive=max_gap;}
 void VulkanRenderer::prepare_loading(std::span<const InterfaceQuad> quads) {
     auto& state=*state_;if(state.acquired||state.immediate_recording)throw std::runtime_error("Vulkan loading preparation crossed an unfinished frame/upload");
     state.retire_frame(state.frames[state.frame_index]);state.prepare_interface_resources(quads);

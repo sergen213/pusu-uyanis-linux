@@ -450,6 +450,8 @@ void VulkanRenderer::State::record_output_to_swapchain(VkCommandBuffer cmd) {
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&release);
     image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     if(present_dump_enabled())record_present_dump(cmd,source);
+    hold_copied=hold_supported&&keepalive.count()>0&&!generated_pending;
+    if(hold_copied){hold_gap=keepalive;record_hold_copy(cmd);}
 }
 void VulkanRenderer::State::record_present_dump(VkCommandBuffer cmd,vk_detail::Image& source) {
     auto& dump=present_dumps[frame_index];

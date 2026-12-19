@@ -41,6 +41,10 @@ public:
     // A load that keeps the last game frame on screen (private checkpoints): composes that frame
     // again for present(), which then holds it like a loading picture. False if it is gone.
     bool render_held_frame();
+    // Presentation keepalive (adaptive-sync floor): images composed after this call are copied, and
+    // while no newer presentation follows within max_gap the last one is presented again, from a
+    // renderer thread, every max_gap. 0 turns it off (no copies, no repeats).
+    void set_present_keepalive(std::chrono::nanoseconds max_gap);
     // An acquire skipped by resize/minimize has no screenshot/presentation to consume.
     bool frame_ready() const noexcept;
     // Light recovered from the current level's bake for the physical path.
