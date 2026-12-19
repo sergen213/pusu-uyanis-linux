@@ -38,6 +38,13 @@ OWN = {
 FFMPEG = ("FFmpeg", "6.1.7", "LGPL-2.1-or-later", "ffmpeg-6.1.7.tar.xz")
 FFMPEG_DLLS = re.compile(r"(avcodec|avformat|avutil|swresample|swscale)-\d+\.dll", re.I)
 COPYLEFT = re.compile(r"\b(L?GPL)", re.I)
+# Packages whose MSYS2 licence field also covers programs we do not ship: the licence of the DLL itself.
+LIBRARY_LICENCE = {
+    "mingw-w64-glew": "BSD-3-Clause AND MIT (the GPL part covers only the glewinfo tools)",
+    "mingw-w64-lz4": "BSD-2-Clause (liblz4; the GPL part covers only the lz4 program)",
+    "mingw-w64-xz": "0BSD (liblzma; the LGPL/GPL parts cover only the xz tools)",
+    "mingw-w64-zstd": "BSD-3-Clause (dual BSD OR GPL-2.0, BSD elected)",
+}
 
 
 def run(*command: str) -> str:
@@ -85,6 +92,21 @@ def archive_member(archive: Path, pattern: str) -> list[tuple[str, bytes]]:
     return found
 
 
+def upstream_licences(source_package: Path) -> list[tuple[str, bytes]]:
+    """Top-level COPYING*/LICENSE* of the upstream archive inside an MSYS2 source package."""
+    names = run("bsdtar", "-tf", str(source_package)).splitlines()
+    inner = [n for n in names if re.search(r"\.(tar\.(gz|xz|bz2|zst)|tgz)$", n)]
+    texts = []
+    for archive in inner:
+        data = subprocess.run(["bsdtar", "-xOf", str(source_package), archive], check=True, capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            for member in tar.getmembers():
+                parts = member.name.split("/")
+                if member.isfile() and len(parts) == 2 and re.fullmatch(r"(COPYING|LICENSE|LICENCE)[^/]*", parts[1], re.I):
+                    texts.append((parts[1], tar.extractfile(member).read()))
+    return texts
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("stage", type=Path)
@@ -122,9 +144,19 @@ def main() -> None:
             problems.append(f"{dll}: {'no' if not owners else 'several'} pinned package(s) provide it")
             continue
         package = owners[0]
-        licence = " AND ".join(l.removeprefix("spdx:") for l in package["licenses"]) or "see licence files"
+        licence = LIBRARY_LICENCE.get(package["base"]) or \
+            " AND ".join(l.removeprefix("spdx:") for l in package["licenses"]) or "see licence files"
+        component = package["name"].removeprefix("mingw-w64-ucrt-x86_64-")
         if not package["license_files"]:
-            problems.append(f"{dll}: package {package['name']} ships no licence files")
+            # No share/licenses in the binary package: the licence files of the upstream archive inside the
+            # pinned MSYS2 source package.
+            source = cache / f"{package['base']}-{package['version']}.src.tar.zst"
+            texts = upstream_licences(source) if source.is_file() else []
+            if not texts:
+                problems.append(f"{dll}: package {package['name']} ships no licence files and no pinned source has them")
+            for name, data in texts:
+                (licences / component).mkdir(parents=True, exist_ok=True)
+                (licences / component / name).write_bytes(data)
         for member in package["license_files"]:
             data = subprocess.run(["bsdtar", "-xOf", str(cache / package["archive"]), member],
                                   check=True, capture_output=True).stdout
@@ -132,12 +164,12 @@ def main() -> None:
             target = licences / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-        copyleft = bool(COPYLEFT.search(licence)) and "GCC-exception" not in licence
+        copyleft = package["base"] not in LIBRARY_LICENCE and bool(COPYLEFT.search(licence)) and "GCC-exception" not in licence
         source = (f"MSYS2 source package {package['base']}-{package['version']}.src.tar.zst"
                   + (" (in the source companion)" if copyleft else " (https://repo.msys2.org/mingw/sources/)"))
         if copyleft:
             copyleft_bases.add(f"{package['base']}-{package['version']}")
-        rows.append((dll, package["name"].removeprefix("mingw-w64-ucrt-x86_64-"), package["version"], licence, source))
+        rows.append((dll, component, package["version"], licence, source))
 
     # Statically linked or header-only code.
     statics = [

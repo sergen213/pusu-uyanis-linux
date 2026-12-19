@@ -63,3 +63,5 @@ msys2src ed46bb1b524ad9bd9d843091bf7b18ab23e5cd21fef6de743c8c943bdc11dabe mingw-
 msys2src 0d8c964fc0a203bd982070c736e0fad9ca53db409c95e215b907f8a384d2e3ec mingw-w64-libidn2-2.3.8-5.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libidn2-2.3.8-5.src.tar.zst
 msys2src fb3b29814966cc85ae2e44a4e66f59336d38fa597f3262de960d20e3984756ea mingw-w64-libunistring-1.5-1.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libunistring-1.5-1.src.tar.zst
 msys2src ce16d806d9795a1a64fddabb76519dad25239455cdb55965adf2ecc63f35a769 mingw-w64-msitools-0.106-4.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-msitools-0.106-4.src.tar.zst
+msys2src 6b32a351d26160d30d6128385d84fc5ef18e0e6fe70cb541031e0b7a573d6fbf mingw-w64-glew-2.3.1-4.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-glew-2.3.1-4.src.tar.zst
+msys2src 429f3219de93435cbaa7737627b3b548ba8917d09c525f2005b9283ac5b39142 mingw-w64-libvorbis-1.3.7-3.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libvorbis-1.3.7-3.src.tar.zst
