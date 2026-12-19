@@ -783,7 +783,8 @@ void VulkanRenderer::State::record_hold_copy(VkCommandBuffer cmd) {
     ensure_hold_objects();
     if(hold.image.extent.width!=extent.width||hold.image.extent.height!=extent.height||hold.image.format!=swap_format) {
         pause_hold();wait_hold_submissions();destroy_image(hold.image);
-        hold.image=create_image(extent,swap_format,VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        // create_image always makes a view, which needs a viewable usage.
+        hold.image=create_image(extent,swap_format,VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
     }
     auto& image=swap_images.at(image_index);
     VkImageMemoryBarrier swap{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};swap.srcQueueFamilyIndex=swap.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
