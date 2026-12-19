@@ -635,8 +635,10 @@ void VulkanRenderer::State::preload(std::span<const Material* const> materials,s
         std::vector<std::jthread> workers(std::min<std::size_t>(jobs.size(),std::max(1u,std::min(8u,std::thread::hardware_concurrency()))));
         for(auto& worker:workers)worker=std::jthread([&]{
             for(std::size_t k;(k=next.fetch_add(1))<jobs.size();done.fetch_add(1)) {
+                const auto job_start=std::chrono::steady_clock::now();
                 try{decoded[k].surface=reduce_image(image_surface(assets,jobs[k].name,4,&decoded[k].layout),jobs[k].picmip?original.texture_divisor:1);}
                 catch(...){} // the admission below decodes again and reports the error as before
+                if(loading_trace_enabled())loading_trace("vk preload decode %s %.1f ms",jobs[k].name.c_str(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-job_start).count());
             }
         });
         while(done.load()<jobs.size()){service_window();std::this_thread::sleep_for(std::chrono::milliseconds(2));}
