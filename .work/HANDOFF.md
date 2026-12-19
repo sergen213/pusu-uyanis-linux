@@ -43,8 +43,48 @@ saves (surlar_4_0).
   interval, which shows as flicker on a bright still picture. [INFERENCE: the panel itself can't be observed here;
   the private KWin output has no VRR.] Before batch3, save loads showed black (flicker invisible on black).
 - Owner check that would confirm it in 1 minute: Display settings -> Adaptive sync: Never, load a save.
+  CONFIRMED by the owner (Main, 2026-12-19): with Adaptive sync "Never" the loading flicker is gone.
 
 ### For step 2
 Keep presenting the current loading picture at a steady rate (>= the VRR floor, ideally the refresh rate) during
 the whole load, including inside the long blocking steps (prepare_level_resources, texture admission, cube capture),
 without changing load order, game time or saves. Presentation only, so original parity is unaffected.
+
+## Step 2 (done): fix (commits 2f2d8e0, 9db0bd9, 2c..., 6ce13bc; see git log 132d0c0..HEAD)
+One presentation keepalive shared by loads and play (LightFlicker builds the gameplay policy on it):
+- API: `RendererDispatch::set_present_keepalive(ns max_gap)` (+ `VulkanRenderer::set_present_keepalive`),
+  `RendererDispatch::display_refresh_hz()`, `keep_presented_copy(bool)` (OpenGL only). Value is taken at
+  composition: set it before `renderer.render()`. Main-loop hook line (game_main.cpp, before render):
+  `renderer.set_present_keepalive(std::chrono::nanoseconds{0});` = gameplay policy slot for LightFlicker.
+- Vulkan (renderer_vulkan.cpp/_private.hpp, comment block "Presentation keepalive"): record_output_to_swapchain
+  copies each composed non-interpolated image into hold.image when keepalive>0; a thread re-presents that copy
+  whenever no presentation (main, FG pacer, itself) follows within max_gap (note_present moves the deadline).
+  Runs beside the next frame (no pause at begin_frame); swap image state handed back under queue_mutex; no repeat
+  while an FG paced present is pending; main's acquire polls while the keepalive runs. Swapchain gets
+  TRANSFER_SRC|DST usage when supported (else no keepalive).
+- OpenGL (game_main.cpp GlLoadingHold): a second shared context swaps the copy from its own thread; the game's
+  context is parked on a hidden 1x1 window meanwhile (SDL surfaceless MakeCurrent left GL unusable: cube capture
+  threw "framebuffer incomplete (status 0)"); swap interval 0 + clock pacing (vsync pacing followed KWin's frame
+  callbacks late); glFinish before taking the window back; swap interval restored on pause (SDL has one interval).
+- Loading (LoadingContext): keepalive = half a refresh (1/(2*hz)); at progress 0 the frame on screen is held
+  first (hold_frame) while the picture's textures decode (prepare_loading), then render_loading; private `_`
+  checkpoints hold the last game frame (Vulkan: output_target re-composed; OpenGL: copy kept when a load is queued).
+- Game logic, load order, saves untouched (presentation only).
+- Check: checks/loading_flicker.py (ctest loading_flicker_{vulkan,opengl}, run only with PUSU_GPU_CHECKS=1 and
+  PUSU_ASSET_ROOT): starts chapter 1 in a private KWin, counts gaps > 1/48 s between presentations while the
+  loading picture is up. 67f0b61: fails (Vulkan gaps 3189/3265 ms, OpenGL 117-383 ms); fix: see report.
+
+### Results
+- Matrix m3 (27 runs, 60 Hz private KWins, 3 in parallel) and m4 (27 runs at 160 Hz, 2 in parallel):
+  62k presented images, 960 loading images, 0 flicker frames (content), all rc 0.
+- Alone (a2, 14 runs at 160 Hz like the owner, one at a time; other agents' GPU runs still active): 21 loads,
+  14 with max gap <= 20.8 ms (Vulkan 12-13 ms, OpenGL 4-8 ms); outliers 23-57 ms: a2-chapter-vkfg 44-57 ms
+  periodic while Ragdoll4 traced runs used the GPU; single 25-40 ms gaps while the load itself runs GPU-heavy
+  steps (GL cube capture, Vulkan uploads) on the same GPU. Before: 2.3-6.8 s (Vulkan), 0.3-0.8 s (OpenGL).
+- Parallel runs at 60 Hz show 21-25 ms cadence when the private KWins themselves composite slower than 60 Hz.
+- Outside loads (stalls.py): menu median 6.3 ms at 160 Hz, no stalls; cutscene starts max 30 ms (GL) / 82 ms
+  (Vulkan); gameplay hitches 300-640 ms: lazy texture admission on first use (take_hit_all.tga on the first hit,
+  389 ms), GL 305-526 ms hitches. These need a gameplay keepalive (LightFlicker's policy; a 20 ms floor guard
+  covers CPU hitches). F10-queued private load on GL: 638 ms (queue and dispatch in one update; the script
+  checkpoint_load path queues one update earlier, so its frame is copied).
+- Tools: .work/lf/{gaps.py,stalls.py,analyze.py,batch.sh} (KHZ=160 adds a 160 Hz mode to the private KWin).

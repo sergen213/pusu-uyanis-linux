@@ -632,8 +632,8 @@ bool VulkanRenderer::State::begin_frame(bool continuation) {
     acquired=true;return true;
 }
 VkResult VulkanRenderer::State::acquire_image(VkSemaphore signal) {
-    // The swapchain and the present queue are externally synchronized, and the pacing thread
-    // may present on them meanwhile, so the acquire holds queue_mutex like every present.
+    // The swapchain is externally synchronized, and the pacing and keepalive threads may present
+    // on it meanwhile, so the acquire holds swapchain_mutex like every present.
     // Only main posts pacing jobs: with none pending nothing else can want the lock, and the
     // acquire may block on the display as usual. With one pending, a blocked acquire would hold
     // back that present, so poll without waiting and give the lock up between attempts. The
@@ -646,7 +646,7 @@ VkResult VulkanRenderer::State::acquire_image(VkSemaphore signal) {
         }
         VkResult result;
         {
-            std::lock_guard queue(queue_mutex);
+            std::lock_guard lock(swapchain_mutex);
             result=vkAcquireNextImageKHR(device,swapchain,pending?0:UINT64_MAX,signal,VK_NULL_HANDLE,&image_index);
         }
         if(!pending||(result!=VK_NOT_READY&&result!=VK_TIMEOUT))return result;
@@ -742,7 +742,7 @@ void VulkanRenderer::State::pacer_loop() {
             if(pacer_period_ms>0)std::this_thread::sleep_until(ready+std::chrono::duration<double,std::milli>(pacer_period_ms*.5));
             VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};info.waitSemaphoreCount=1;info.pWaitSemaphores=&job.wait;
             info.swapchainCount=1;info.pSwapchains=&job.swapchain;info.pImageIndices=&job.image;
-            std::lock_guard queue(queue_mutex);
+            std::scoped_lock lock(queue_mutex,swapchain_mutex);
             result=vkQueuePresentKHR(present_queue,&info);
         }
         if(loading_trace_enabled())loading_trace("present paced image=%u seq=%u result=%d",job.image,job.image<swap_dump_seq.size()?swap_dump_seq[job.image]:0u,int(result));
@@ -850,7 +850,8 @@ VkResult VulkanRenderer::State::present_hold() {
     }
     std::uint32_t index{};VkResult result;
     {
-        std::lock_guard queue(queue_mutex);
+        // Not queue_mutex: polling for a free image must not hold back the loader's submissions.
+        std::lock_guard lock(swapchain_mutex);
         result=vkAcquireNextImageKHR(device,swapchain,0,hold.acquired[slot],VK_NULL_HANDLE,&index);
     }
     if(result==VK_NOT_READY||result==VK_TIMEOUT||result<0)return result;
@@ -883,10 +884,10 @@ VkResult VulkanRenderer::State::present_hold() {
     present.swapchainCount=1;present.pSwapchains=&swapchain;present.pImageIndices=&index;
     checked(vkResetFences(device,1,&hold.fences[slot]),"reset loading hold fence");
     {
-        std::lock_guard queue(queue_mutex);
+        std::scoped_lock lock(queue_mutex,swapchain_mutex);
         result=vkQueueSubmit(graphics_queue,1,&submit,hold.fences[slot]);
         hold.submitted[slot]=result==VK_SUCCESS;
-        // The main thread acquires this image again only under queue_mutex, after these writes.
+        // The main thread acquires this image again only under swapchain_mutex, after these writes.
         image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;image.in_flight=hold.fences[slot];
         if(result==VK_SUCCESS)result=vkQueuePresentKHR(present_queue,&present);
     }
@@ -910,7 +911,7 @@ bool VulkanRenderer::State::present_one(VkFence paced_after) {
     VkPresentInfoKHR info{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};info.waitSemaphoreCount=1;info.pWaitSemaphores=&complete;info.swapchainCount=1;info.pSwapchains=&swapchain;info.pImageIndices=&image_index;
     VkResult result;
     {
-        std::lock_guard queue(queue_mutex);
+        std::scoped_lock lock(queue_mutex,swapchain_mutex);
         result=vkQueuePresentKHR(present_queue,&info);
     }
     if(loading_trace_enabled())loading_trace("present direct image=%u seq=%u result=%d",image_index,image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u,int(result));

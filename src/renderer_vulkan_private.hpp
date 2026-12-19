@@ -283,6 +283,7 @@ struct VulkanRenderer::State {
         bool keep{};std::chrono::nanoseconds gap{}; // presentation keepalive of this image
     };
     std::mutex queue_mutex,pacer_mutex;
+    std::mutex swapchain_mutex; // every acquire and present (presents take queue_mutex too)
     std::condition_variable pacer_signal;
     std::thread pacer;
     PacedPresent paced;
