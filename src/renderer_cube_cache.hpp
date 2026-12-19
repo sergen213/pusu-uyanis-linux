@@ -2,6 +2,7 @@
 
 #include "assets.hpp"
 #include <memory>
+#include <thread>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -28,6 +29,8 @@ std::span<const std::uint8_t> cube_cache_faces_at_offset(const CubeCache&,std::u
 std::span<const std::uint8_t> cube_cache_faces(const CubeCache&,Vec3 center,int side);
 std::span<const std::uint8_t> compatible_cube_faces(const CubeCache&,Vec3 center,int side);
 std::span<const std::uint8_t> owned_cube_cache_faces(const CubeCache&,std::size_t index,Vec3 center,int side);
+// Identity of a six-face RGB payload (FNV-1a 64 over the bytes; never 0).
+std::uint64_t cube_faces_signature(std::span<const std::uint8_t> rgb) noexcept;
 namespace cube_cache_detail {
 struct Fd {
     int value{-1};
@@ -78,11 +81,29 @@ public:
     PrivateCubeCache& operator=(PrivateCubeCache&&) = default;
     std::optional<CubeCache> read_registry(int divisor,std::span<const std::pair<Vec3,int>> registry);
     CubeCacheOutput begin_output();
+    static constexpr int cube_cache_slots=4;
 private:
     std::optional<CubeCache> read(int reflection_divisor);
+    void select_slot(int slot);
     std::filesystem::path root_,level_,dir_;
-    std::string leaf_name_,basename_;
+    std::string leaf_name_,basename_,slot_base_;
     cube_cache_detail::Fd open_parent(bool create) const;
     cube_cache_detail::Fd open_lock(int parent,bool create,bool* created=nullptr) const;
+};
+// Writes captured registries to the private cache on a background thread. Making a publication
+// durable takes several fsyncs (seconds on a spinning disk) and must not hold the loading screen
+// or the first frame. Publications are written one after another in capture order; the
+// destructor waits for the last (and so all) of them.
+class CubeCachePublisher {
+public:
+    struct Record { Vec3 center; std::vector<std::uint8_t> rgb; };
+    CubeCachePublisher() = default;
+    CubeCachePublisher(const CubeCachePublisher&) = delete;
+    CubeCachePublisher& operator=(const CubeCachePublisher&) = delete;
+    ~CubeCachePublisher();
+    void publish(PrivateCubeCache cache,std::vector<Record> records,int divisor);
+    void wait() noexcept;
+private:
+    std::thread worker_;
 };
 } // namespace pusu

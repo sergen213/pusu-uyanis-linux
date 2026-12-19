@@ -1,6 +1,7 @@
 #include "renderer_vulkan_private.hpp"
 #include "physical_material.hpp"
 #include "renderer_vulkan_shaders.hpp"
+#include "loading_trace.hpp"
 #include <squish.h>
 #include <algorithm>
 #include <bit>
@@ -14,6 +15,7 @@
 #include <utility>
 
 namespace pusu {
+LoadingTraceTotal trace_texture_admission;
 namespace {
 using namespace vk_detail;
 void checked(VkResult result,const char* operation) { if(result!=VK_SUCCESS)throw std::runtime_error(std::string(operation)+": Vulkan error "+std::to_string(result)); }
@@ -370,13 +372,18 @@ std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool pi
     if(font)key=std::string(name)+"|font";
     else if(white||yellow)key=white?"$whiteimage":"yellowimage";
     else key=material_image_key(name,original,picmip,compression);
-    if(auto found=image_names.find(key);found!=image_names.end())return found->second;if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
+    if(auto found=image_names.find(key);found!=image_names.end()){images[found->second].used_generation=generation;return found->second;}
+    if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
+    LoadingTraceTotal::Add trace_add{trace_texture_admission};
     assert(font||(!white&&!yellow)||images.size()==(yellow?1u:0u));
     ImageResource r;r.name=std::string(name);r.kind=MaterialTextureKind::image;r.picmip=picmip;r.compression=compression;r.font=font;r.mipmaps=!white&&!font;std::vector<std::uint8_t> data;VkExtent2D size{};
     DecodedLayout layout;
     if(white||yellow){size=yellow?VkExtent2D{4,4}:VkExtent2D{1,1};data.resize(std::size_t(size.width)*size.height*4);for(std::size_t k=0;k<data.size();k+=4){data[k]=255;data[k+1]=yellow?240:255;data[k+2]=yellow?150:255;data[k+3]=255;}r.mipmaps=yellow;}
     else {auto surface=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
-    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
+    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);r.used_generation=generation;
+    if(loading_trace_enabled()){const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-trace_add.start).count();
+        if(ms>=100)loading_trace("vk texture %s %ux%u format %d took %.0f ms",r.name.c_str(),size.width,size.height,int(format),ms);}
+    auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
 }
 std::uint32_t VulkanRenderer::State::admit_image(const MaterialTexture& texture,const Material& material) {
     if(texture.kind==MaterialTextureKind::none||texture.kind==MaterialTextureKind::white||texture.kind==MaterialTextureKind::lightmap)return 0;
@@ -422,15 +429,35 @@ void VulkanRenderer::State::update_video(std::uint32_t id) {
     transition_image(cmd,r.image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);finish_commands(cmd,true);r.timestamp=frame.seconds;
 }
 
+// A scene change keeps the plain named textures the outgoing scene used, like the
+// OpenGL texture cache: admit_texture's key holds the name, picmip divisor, compression
+// and font role, and the asset store cannot change during this renderer's lifetime (a
+// UI pack switch builds a new renderer; option changes go through destroy_raster).
+// Their bytes are what a fresh admission would decode and compress again. Lightmaps,
+// cube, combined and video images belong to the scene and are always rebuilt.
+void VulkanRenderer::State::retain_named_textures(bool retain) {
+    std::vector<std::uint32_t> remap(images.size(),invalid_id);
+    std::vector<ImageResource> kept;
+    for(std::uint32_t k=0;k<images.size();++k) {
+        auto& r=images[k];
+        if(retain&&r.kind==MaterialTextureKind::image&&!r.capture&&!r.video&&r.used_generation==generation) {
+            remap[k]=std::uint32_t(kept.size());kept.push_back(std::move(r));
+        } else destroy_image(r.image);
+    }
+    images=std::move(kept);
+    std::erase_if(image_names,[&](auto& item){if(remap.at(item.second)==invalid_id)return true;item.second=remap[item.second];return false;});
+    std::erase_if(font_atlases,[&](auto& item){if(remap.at(item.second)==invalid_id)return true;item.second=remap[item.second];return false;});
+}
 void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* next_level) {
     if(generation==next&&level==next_level&&!resources_dirty)return;
+    LoadingTraceScope trace_scope{"vk begin_generation",0};
     ao_history.valid=false;
     ray_pipelines_ready=false;
     // A dirty-resource rebuild retains this scene's remembered BSP; a real transition (including null) cannot.
     wait_idle();destroy_ray_tracing();if(generation!=next||level!=next_level)reflection_path.clear();
     for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();dynamic_geometry_ids.clear();destroy_buffer(world_vertex_buffer);destroy_buffer(light_grid_buffer);world_vertices.clear();
     destroy_buffer(world_index_buffer);destroy_buffer(patch_index_buffer);
-    for(auto& i:images)destroy_image(i.image);images.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();
+    retain_named_textures(!resources_dirty);material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();
     if(pass_materials.size()>1)pass_materials.resize(1);
     if(material_coverage.size()>1)material_coverage.resize(1);interface_geometry.clear();
     prepared_instances.clear();coverage.clear();capture_images.clear();lightmap_images.clear();world_order.clear();world_geometry.clear();world_bounds.clear();
@@ -489,6 +516,7 @@ void VulkanRenderer::State::prepare_level_lights(const Level& next) {
 }
 void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint64_t next_generation,LevelProgress progress,void* context) {
     begin_generation(next_generation,&next);if(!world_geometry.empty()||preparing_level)return;
+    LoadingTraceScope trace_scope{"vk prepare_level_resources",0};
     struct Guard { bool& value;Guard(bool& v):value(v){value=true;}~Guard(){value=false;} } guard(preparing_level);
     auto notify=[&](float value){if(progress)progress(context,value);};
     constexpr std::size_t map_bytes=128*128*3;
@@ -597,6 +625,9 @@ void VulkanRenderer::State::prepare_interface_resources(std::span<const Interfac
     while(interface_geometry.size()<quads.size()){DrawGeometry g;g.dynamic=true;g.identity.generation=generation;g.identity.transient=true;g.identity.surface=invalid_id-2;g.indices32={0,1,2,0,2,3};g.index_type=VK_INDEX_TYPE_UINT32;g.final_pose.resize(4);interface_geometry.push_back(std::uint32_t(geometry.size()));geometry.push_back(std::move(g));}
 }
 void VulkanRenderer::State::prepare_resources(const RenderScene& scene,std::span<const InterfaceQuad> quads) {
+    LoadingTraceScope trace_scope{"vk prepare_resources",50};
+    struct TraceTextures { ~TraceTextures(){ if(trace_texture_admission.count&&loading_trace_enabled()&&trace_texture_admission.ms>=50)
+        loading_trace("vk textures admitted %u in %.1f ms",trace_texture_admission.count,trace_texture_admission.ms); trace_texture_admission={}; } } trace_textures;
     begin_generation(scene.generation,scene.level);if(scene.level&&world_geometry.empty()&&!preparing_level)prepare_level_resources(*scene.level,scene.generation,nullptr,nullptr);
     ++prepare_revision;
     // Revalidate authored overrides once per shader per borrow. Surfaces share shader indices.
@@ -909,6 +940,7 @@ bool receiver_key(PipelineKey& key) {
 }
 }
 void VulkanRenderer::State::warm_ray_pipelines() {
+    LoadingTraceScope trace_scope{"vk warm_ray_pipelines",20};
     // Include off-camera RT geometry so the first camera step can reuse its pipelines.
     const auto first=pipelines.size();
     try {

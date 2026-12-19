@@ -172,6 +172,8 @@ struct ImageResource {
     Image image;std::string name;MaterialTextureKind kind{MaterialTextureKind::none};
     bool mipmaps{},picmip{},compression{},capture{},center_set{},font{};
     Vec3 center{};std::uint64_t signature{},last_submission{};
+    std::uint64_t used_generation{}; // Last scene generation that admitted or looked up this texture.
+    std::uint64_t cube_bytes{}; // Signature of the cached six faces last uploaded whole (0: captured or none).
     std::unique_ptr<VideoTexture> video;std::vector<std::uint8_t> pixels;
     double timestamp{-std::numeric_limits<double>::infinity()};
 };
@@ -330,6 +332,7 @@ struct VulkanRenderer::State {
     VkPipeline post_pipeline{},history_pipeline{},blur_pipeline{},swap_pipeline{};
     std::array<VkSampler,18> samplers{};VkSampler font_sampler{};
     std::uint32_t image_descriptor_capacity{},raster_frame_ordinal{};
+    CubeCachePublisher cube_publisher; // Background private cube cache writes.
     std::vector<vk_detail::ImageResource> images;
     std::vector<VkDescriptorImageInfo> descriptor_images_2d,descriptor_images_cube;
     vk_detail::Buffer immediate_staging;
@@ -429,6 +432,7 @@ struct VulkanRenderer::State {
     // Raster owner: source admission and owned final geometry/material tables for every submitted view.
     void initialize_raster();void destroy_raster() noexcept;void refresh_samplers();
     void begin_generation(std::uint64_t,const Level*);
+    void retain_named_textures(bool retain);
     void prepare_resources(const RenderScene&,std::span<const InterfaceQuad>);
     void prepare_interface_resources(std::span<const InterfaceQuad>);
     void prepare_level_resources(const Level&,std::uint64_t,LevelProgress,void*);

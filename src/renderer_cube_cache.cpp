@@ -116,6 +116,11 @@ std::span<const std::uint8_t> compatible_cube_faces(const CubeCache& cache,Vec3 
     if(side<=0 || bytes%18 || std::uint64_t(side)*side!=bytes/18)return {};
     return cube_cache_faces_at_offset(cache,offset,side);
 }
+std::uint64_t cube_faces_signature(std::span<const std::uint8_t> rgb) noexcept {
+    std::uint64_t h=1469598103934665603ull;
+    for(const auto byte:rgb)h=(h^byte)*1099511628211ull;
+    return h?h:1;
+}
 struct CubeCenterMismatch : CubeCacheValidationError {
     using CubeCacheValidationError::CubeCacheValidationError;
 };
@@ -355,7 +360,7 @@ PrivateCubeCache::PrivateCubeCache(fs::path cache_root,std::string_view normaliz
         if(shape_path.empty()||shape_path.is_absolute())throw std::runtime_error("Private cubemap shape key must be relative");
         for(const auto& part:shape_path)if(part.native().size()>200||!cube_cache_component(part.native()))
             throw std::runtime_error("Private cubemap shape key has an invalid component");
-        level_/=shape_path;leaf_name_=level_.filename().string();dir_=root_/"textures"/"cubemaps"/level_;
+        level_/=shape_path;leaf_name_=slot_base_=level_.filename().string();dir_=root_/"textures"/"cubemaps"/level_;
         for(const auto& part:root_)if(part=="..")throw std::runtime_error("Private cubemap cache root contains parent traversal");
     }
 std::optional<CubeCache> PrivateCubeCache::read(int reflection_divisor) {
@@ -379,29 +384,45 @@ std::optional<CubeCache> PrivateCubeCache::read(int reflection_divisor) {
             return std::nullopt;
         }
     }
+void PrivateCubeCache::select_slot(int slot) {
+    leaf_name_=slot_base_+(slot==0?std::string():slot==1?std::string("-alt"):"-alt"+std::to_string(slot));
+    level_.replace_filename(leaf_name_);
+    dir_.replace_filename(leaf_name_);
+}
 std::optional<CubeCache> PrivateCubeCache::read_registry(int divisor,std::span<const std::pair<Vec3,int>> registry) {
-    // Restored actors can move probes without changing their dimensions. Keep one
-    // alternate registry so subsequent poses cannot evict the opening or grow without bound.
-    for(int slot=0;slot<2;++slot) {
+    // Restored actors move probes without changing their dimensions, so one shape can have
+    // several registries: the opening, each save of the level, the opening after its first
+    // update. Keep up to cube_cache_slots of them; a new registry takes an empty slot, else the
+    // least recently used one (lock mtime, refreshed on every hit), so they never evict each
+    // other in turn and the directory stays bounded.
+    int empty=-1,oldest=0;timespec oldest_time{};bool have_oldest=false;
+    for(int slot=0;slot<cube_cache_slots;++slot) {
+        select_slot(slot);
+        auto parent=open_parent(false);
+        auto lock=parent.value<0?CubeCacheFd{}:open_lock(parent.value,false);
+        if(lock.value<0){if(empty<0)empty=slot;continue;}
+        const auto status=cube_cache_stat(lock.value);
+        if(!have_oldest||status.st_mtim.tv_sec<oldest_time.tv_sec||
+           (status.st_mtim.tv_sec==oldest_time.tv_sec&&status.st_mtim.tv_nsec<oldest_time.tv_nsec)) {
+            oldest=slot;oldest_time=status.st_mtim;have_oldest=true;
+        }
         auto cache=read(divisor);
-        if(!cache)return std::nullopt;
+        if(!cache)continue;
         try {
             validate_cube_cache_geometry(*cache);
-            if(cache->entries.size()!=registry.size())
-                throw CubeCacheValidationError("Owned cube registry count differs");
+            if(cache->entries.size()!=registry.size())continue;
             for(std::size_t i=0;i<registry.size();++i)
                 owned_cube_cache_faces(*cache,i,registry[i].first,registry[i].second);
+            ::futimens(lock.value,nullptr);
             return cache;
         } catch(const CubeCenterMismatch&) {
-            if(slot)return std::nullopt;
-            leaf_name_+="-alt";
-            level_.replace_filename(leaf_name_);
-            dir_.replace_filename(leaf_name_);
+            continue;
         } catch(const CubeCacheValidationError& error) {
             std::cerr<<"Invalid owned cube cache payload for "<<dir_<<": "<<error.what()<<'\n';
-            return std::nullopt;
+            if(empty<0)empty=slot; // Regenerate the malformed slot first.
         }
     }
+    select_slot(empty>=0?empty:oldest);
     return std::nullopt;
 }
 CubeCacheOutput PrivateCubeCache::begin_output() {
@@ -412,6 +433,7 @@ CubeCacheOutput PrivateCubeCache::begin_output() {
             cube_cache_write(lock.value,cube_cache_owner);cube_cache_sync(lock.value);cube_cache_sync(parent.value);
         }
         cube_cache_check_stamp(lock.value);
+        ::futimens(lock.value,nullptr); // Most recently used: the next new registry evicts another slot.
         return CubeCacheOutput(std::move(parent),std::move(lock),leaf_name_,basename_);
     }
 CubeCacheFd PrivateCubeCache::open_parent(bool create) const {
@@ -449,4 +471,19 @@ CubeCacheFd PrivateCubeCache::open_lock(int parent,bool create,bool* created) co
         }
         cube_cache_owned(cube_cache_stat(lock.value),false);return lock;
     }
+CubeCachePublisher::~CubeCachePublisher() { wait(); }
+void CubeCachePublisher::wait() noexcept { if(worker_.joinable())worker_.join(); }
+void CubeCachePublisher::publish(PrivateCubeCache cache,std::vector<Record> records,int divisor) {
+    // Each publication waits for the previous one, so writes to one level's slots stay ordered.
+    worker_=std::thread([previous=std::move(worker_),cache=std::move(cache),records=std::move(records),divisor]() mutable {
+        if(previous.joinable())previous.join();
+        try {
+            auto output=cache.begin_output();
+            for(const auto& record:records){output.begin_cube(record.center);output.copy_faces(record.rgb);}
+            output.commit(divisor);
+        } catch(const std::exception& error) {
+            std::fprintf(stderr,"Private cubemap cache not written: %s\n",error.what());
+        }
+    });
+}
 } // namespace pusu

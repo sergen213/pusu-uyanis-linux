@@ -1,4 +1,5 @@
 #include "renderer_vulkan_private.hpp"
+#include "loading_trace.hpp"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -518,14 +519,17 @@ void VulkanRenderer::State::record_history_after_present(const RenderScene& scen
 }
 
 void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std::string_view bsp_path) {
+    LoadingTraceScope trace_scope{"vk prepare_cube_resources",0};
     if(level!=scene.level||generation!=scene.generation||resources_dirty)throw std::runtime_error("Cube cache preparation requires committed prepared Vulkan scene");
     if(acquired||immediate_recording)throw std::runtime_error("Cube cache preparation crossed an unfinished Vulkan frame/upload");
     std::string key(bsp_path);for(char& c:key){if(c=='\\')c='/';else if(c>='A'&&c<='Z')c=char(c-'A'+'a');}
     if(key.ends_with(".pl"))key.resize(key.size()-3);
     if(!reflections_pending&&reflection_path==key)return;reflection_path=key;if(!original.reflections)return;
+    loading_trace("vk cube begin");
     bind_model_probes(scene,[&](const Material& material,std::size_t pass)->auto& {
         return images.at(pass_materials.at(material_ids.at(&material)).image_ids.at(pass));
     });
+    loading_trace("vk cube probes bound");
     // Exclude older all-generated captures from mixed-cache reads.
     std::string shape="vk-legacy/cw2-mixed/q"+std::to_string(original.reflection_divisor),part="s";
     for(std::size_t first=0;first<capture_images.size();) {
@@ -535,6 +539,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
         if(part.size()+run.size()+1>200){shape+="/"+part;part="s";}if(part.size()>1)part+="_";part+=run;first=end;
     }
     shape+="/"+(part=="s"?std::string("empty"):part);PrivateCubeCache private_cache(user_data_directory()/"cache",key,shape);
+    loading_trace("vk cube cache opened");
     std::vector<std::pair<Vec3,int>> registry;
     for(auto id:capture_images) {
         const auto& image=images.at(id);
@@ -542,25 +547,39 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
     }
     auto cache=private_cache.read_registry(original.reflection_divisor,registry);
     bool owned=cache.has_value();
+    loading_trace("vk cube shape %s probes %zu owned-cache %s",shape.c_str(),registry.size(),owned?"hit":"miss");
     if(!cache){owned=false;cache=read_cube_cache(assets,"textures/cubemaps/"+key,original.reflection_divisor);
         if(cache)validate_cube_cache_geometry(*cache);
     }
     if(cache) {
-        bool complete=true;
+        bool complete=true;unsigned trace_uploaded=0,trace_unchanged=0;
         // Cached publication also mutates sampled images: neither frame/history slot may still use them.
         wait_idle();
         for(std::size_t i=0;i<capture_images.size();++i){auto& image=images.at(capture_images[i]);
             const auto bytes=owned?owned_cube_cache_faces(*cache,i,image.center,int(image.image.extent.width)):compatible_cube_faces(*cache,image.center,int(image.image.extent.width));
             if(bytes.empty()){complete=false;continue;}
+            // A later capture pass of the same scene finds the same cached faces again: an image
+            // whose six faces were uploaded from these exact bytes already holds this result.
+            const auto signature=cube_faces_signature(bytes);
+            if(image.cube_bytes==signature){++trace_unchanged;continue;}
             const auto face_size=std::size_t(image.image.extent.width)*image.image.extent.height*3;
             for(unsigned face=0;face<6;++face) {
                 service_loading_events();
                 retire_frame(frames[frame_index]);upload_image(image,bytes.subspan(face*face_size,face_size),3,face);
             }
+            image.cube_bytes=signature;++trace_uploaded;
         }
+        loading_trace("vk cube cache faces: uploaded %u probes, %u already held them",trace_uploaded,trace_unchanged);
         if(complete){reflections_pending=false;return;}
+        loading_trace("vk cube cache incomplete for this registry");
     }
-    auto output=private_cache.begin_output();std::vector<std::uint8_t> rgb;
+    unsigned trace_captured=0,trace_copied=0,trace_new_pipelines=0;
+    LoadingTraceTotal trace_geometry,trace_record,trace_gpu,trace_upload;
+    struct TraceCounts { unsigned& captured; unsigned& copied; unsigned& pipelines; LoadingTraceTotal &geometry,&record,&gpu,&upload;
+        ~TraceCounts(){ loading_trace("vk cube captured %u probes, copied %u from cache; geometry %.0f ms, record %.0f ms (%u new pipelines), gpu wait %.0f ms, face uploads %.0f ms",
+            captured,copied,geometry.ms,record.ms,pipelines,gpu.ms,upload.ms); } }
+        trace_counts{trace_captured,trace_copied,trace_new_pipelines,trace_geometry,trace_record,trace_gpu,trace_upload};
+    std::vector<CubeCachePublisher::Record> records;records.reserve(capture_images.size());std::vector<std::uint8_t> rgb;
     const auto main_extent=extent;const auto mode=capture_mode;const Vec3 directions[6]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     const Vec3 ups[6]{{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
     Buffer readback_buffer;
@@ -570,19 +589,39 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
             service_loading_events();
             // No resource admission/progress callbacks while a pass or command batch is live.
             const auto side=images.at(id).image.extent.width;const auto center=images.at(id).center;
-            output.begin_cube(center);
+            records.push_back({center,{}});
             if(cache) {
                 auto bytes=compatible_cube_faces(*cache,center,int(side));
-                if(!bytes.empty()){output.copy_faces(bytes);continue;}
+                if(!bytes.empty()){records.back().rgb.assign(bytes.begin(),bytes.end());++trace_copied;continue;}
             }
             if(cube_target.extent.width!=side) {
-                // Prior faces/uploads completed synchronously; retire this pass's pipelines before handle reuse.
-                std::erase_if(pipelines,[&](const PipelineRecord& entry) {
-                    if(entry.key.render_pass!=cube_target.render_pass)return false;
-                    vkDestroyPipeline(device,entry.pipeline,nullptr);return true;
-                });
-                release_target(*this,cube_target);make_target(*this,cube_target,{side,side},VK_FORMAT_R8G8B8A8_UNORM,VK_SAMPLE_COUNT_1_BIT,true);
+                // Probe sides alternate (64, 256, 64, 128, ...). The render pass does not depend
+                // on the size and viewport/scissor are dynamic, so keep it and the pipelines
+                // compiled against it; only the images and framebuffer follow the side. Prior
+                // faces/uploads completed synchronously.
+                if(cube_target.render_pass) {
+                    const auto pass=std::exchange(cube_target.render_pass,VkRenderPass{});
+                    release_target(*this,cube_target);
+                    cube_target.extent={side,side};cube_target.samples=VK_SAMPLE_COUNT_1_BIT;cube_target.render_pass=pass;
+                    try {
+                        cube_target.color=create_image(cube_target.extent,VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|
+                            VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT);
+                        cube_target.depth=create_image(cube_target.extent,depth_format,VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT|VK_IMAGE_USAGE_SAMPLED_BIT,VK_SAMPLE_COUNT_1_BIT);
+                        const std::array<VkImageView,2> views{cube_target.color.view,cube_target.depth.view};
+                        VkFramebufferCreateInfo info{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};info.renderPass=pass;info.attachmentCount=2;info.pAttachments=views.data();
+                        info.width=info.height=side;info.layers=1;
+                        checked(vkCreateFramebuffer(device,&info,nullptr,&cube_target.framebuffer),"Creating cube capture framebuffer");
+                    } catch(...) {
+                        // The pass dies with the target: retire its pipelines before its handle can be reused.
+                        std::erase_if(pipelines,[&](const PipelineRecord& entry) {
+                            if(entry.key.render_pass!=pass)return false;
+                            vkDestroyPipeline(device,entry.pipeline,nullptr);return true;
+                        });
+                        release_target(*this,cube_target);throw;
+                    }
+                } else make_target(*this,cube_target,{side,side},VK_FORMAT_R8G8B8A8_UNORM,VK_SAMPLE_COUNT_1_BIT,true);
             }
+            ++trace_captured;
             const auto byte_size=VkDeviceSize(side)*side*4;
             if(readback_buffer.size<byte_size){destroy_buffer(readback_buffer);readback_buffer=create_buffer(byte_size,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);}
             rgb.resize(std::size_t(side)*side*3);extent={side,side};
@@ -591,29 +630,30 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
                 camera.position=center;camera.near_plane=4;camera.far_plane=20000;camera.reference_fov_degrees=90;
                 camera.view={r.x,u.x,-f.x,0,r.y,u.y,-f.y,0,r.z,u.z,-f.z,0,-dot(r,center),-dot(u,center),dot(f,center),1};
                 camera.frame0={r.x,r.y,r.z,0,u.x,u.y,u.z,0,-f.x,-f.y,-f.z,0,center.x,center.y,center.z,1};
-                retire_frame(frames[frame_index]);prepare_frame_geometry(view);
+                retire_frame(frames[frame_index]);{LoadingTraceTotal::Add t{trace_geometry};prepare_frame_geometry(view);}
                 auto projection=perspective(90,4.0f/3,4,1.0e11f);projection[0]=projection[5]=1;
                 view_projection=multiply(projection,camera.view);gpu_frame.view_projection=view_projection;
                 frustum=model_frustum(camera,90.0L*std::bit_cast<float>(std::uint32_t{0x3c0efa35}),1);
                 // Cold dynamic/AVI uploads above own their completed batches, never nest here.
                 auto cmd=begin_commands();
-                upload_material_tables(cmd);begin_target(cmd,cube_target,scene.clear_color);record_world_entities(cmd,view,CaptureMode::cube);end_target(cmd,cube_target);
+                {LoadingTraceTotal::Add t{trace_record};const auto pipelines_before=pipelines.size();
+                upload_material_tables(cmd);begin_target(cmd,cube_target,scene.clear_color);record_world_entities(cmd,view,CaptureMode::cube);trace_new_pipelines+=unsigned(pipelines.size()-pipelines_before);}end_target(cmd,cube_target);
                 transition_image(cmd,cube_target.color,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
                 VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={side,side,1};
                 vkCmdCopyImageToBuffer(cmd,cube_target.color.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,readback_buffer.handle,1,&copy);
                 VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};barrier.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
                 barrier.srcQueueFamilyIndex=barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;barrier.buffer=readback_buffer.handle;barrier.size=VK_WHOLE_SIZE;
-                vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);finish_commands(cmd,true);invalidate(*this,readback_buffer);
+                vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);{LoadingTraceTotal::Add t{trace_gpu};finish_commands(cmd,true);}invalidate(*this,readback_buffer);
                 const auto* rgba=static_cast<const std::uint8_t*>(readback_buffer.mapped);
                 // Cache/GL cube rows originate at the bottom. Reuse the RGB5 upload codec;
                 // the protected cache records the original RGB8 capture before quantization.
                 for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x)for(unsigned c=0;c<3;++c)
                     rgb[(std::size_t(y)*side+x)*3+c]=rgba[(std::size_t(side-1-y)*side+x)*4+c];
-                output.face(rgb);retire_frame(frames[frame_index]);upload_image(images.at(id),rgb,3,face);
+                records.back().rgb.insert(records.back().rgb.end(),rgb.begin(),rgb.end());retire_frame(frames[frame_index]);{LoadingTraceTotal::Add t{trace_upload};upload_image(images.at(id),rgb,3,face);}images.at(id).cube_bytes=0;
                 service_loading_events();
             }
         }
-        output.commit(original.reflection_divisor);reflections_pending=false;destroy_buffer(readback_buffer);
+        cube_publisher.publish(std::move(private_cache),std::move(records),original.reflection_divisor);reflections_pending=false;destroy_buffer(readback_buffer);
         extent=main_extent;capture_mode=mode;prepare_frame_geometry(scene);
     }catch(...){destroy_buffer(readback_buffer);extent=main_extent;capture_mode=mode;throw;}
 }

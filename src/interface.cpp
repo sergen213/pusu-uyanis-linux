@@ -534,12 +534,19 @@ bool Interface::input(const SDL_Event& event,Vec2 mouse,bool outside,bool off_sc
     }
     return event.type==SDL_MOUSEMOTION||event.type==SDL_MOUSEBUTTONUP||event.type==SDL_MOUSEBUTTONDOWN||event.type==SDL_KEYDOWN||event.type==SDL_KEYUP||event.type==SDL_TEXTINPUT;
 }
+void Interface::step_fade(float seconds){
+    if(fade_duration_>0){fade_elapsed_+=seconds;const float fraction=fade_elapsed_/fade_duration_;fade_alpha_=fade_in_?std::min(fraction,1.0f):1-fraction;fading_=fade_alpha_>=0;if(!fading_)fade_alpha_=0;}
+}
+void Interface::advance_fade(float seconds){
+    if(!std::isfinite(seconds)||seconds<0)throw std::runtime_error("Invalid loading interval");
+    step_fade(seconds);
+}
 void Interface::update(float seconds,const HudState& hud){
     if(!std::isfinite(seconds)||seconds<0)throw std::runtime_error("Invalid interface frame interval");elapsed_+=seconds;
     if(binding_){if(binding_wait_)binding_wait_=false;else poll_binding();}
     if(menu_visible_&&!loading_visible_&&active_page_=="emegi_gecenler"&&!credits_paused_)scroll_=std::clamp(scroll_-seconds*1000/credits_interval_,-5575.419921875f,0.0f);
     if(menu_visible_&&!loading_visible_&&!binding_&&!keyboard_focus_)update_hover();
-    if(fade_duration_>0){fade_elapsed_+=seconds;const float fraction=fade_elapsed_/fade_duration_;fade_alpha_=fade_in_?std::min(fraction,1.0f):1-fraction;fading_=fade_alpha_>=0;if(!fading_)fade_alpha_=0;}
+    step_fade(seconds);
     if(subtitle_visible_&&subtitle_row_<4&&elapsed_-subtitle_clock_>0.05f){if(subtitle_row_finished_){++subtitle_row_;subtitle_character_=0;subtitle_row_finished_=false;}subtitle_clock_=elapsed_;if(subtitle_row_<4){++subtitle_character_;const auto size=subtitle_lines_[subtitle_row_].size();if(subtitle_character_==size||size==0){subtitle_clock_+=.5f;subtitle_row_finished_=true;}}}
     const float h=std::clamp(hud.health,0.0f,1.0f),now_ms=elapsed_*1000;
     if(h>.4f){health_low_=false;health_yellow_=true;}else{const float interval=1000/(3+7*(1-2.5f*h));if(!health_low_){health_low_=true;health_deadline_ms_=std::trunc(now_ms+interval);}if(health_deadline_ms_<now_ms){health_yellow_=!health_yellow_;const float step=std::trunc(interval);health_deadline_ms_+=std::ceil((now_ms-health_deadline_ms_)/step)*step;}}

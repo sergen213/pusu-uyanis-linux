@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cassert>
 #include <bit>
+#include <chrono>
+#include <cstdarg>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +20,25 @@
 #include <utility>
 
 namespace pusu {
+namespace {
+std::FILE* loading_trace_file() noexcept {
+    static std::FILE* file=[]{
+        const char* path=std::getenv("PUSU_LOADING_LOG");
+        return path&&*path?std::fopen(path,"a"):nullptr;
+    }();
+    return file;
+}
+}
+bool loading_trace_enabled() noexcept { return loading_trace_file()!=nullptr; }
+void loading_trace(const char* format,...) {
+    auto* file=loading_trace_file();
+    if(!file)return;
+    static const auto origin=std::chrono::steady_clock::now();
+    const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-origin).count();
+    std::fprintf(file,"%10.3f ",ms);
+    va_list args;va_start(args,format);std::vfprintf(file,format,args);va_end(args);
+    std::fputc('\n',file);std::fflush(file);
+}
 namespace {
 char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a'-'A')) : c; }
 bool same_name(std::string_view a, std::string_view b) {
@@ -550,6 +572,7 @@ namespace pusu {
 void Game::load_level(std::string_view name,bool) {
     const std::string level_name(name);
     const bool ending=level_name.find("end_game")!=std::string::npos;
+    loading_trace("load_level begin %s",level_name.c_str());
     if(!ending) {
         // 0042ee00 re-enables the image even for load_level_without_image.
         loading_shader_=level_name+"_"+std::to_string(actors_.random_word()%20);
@@ -613,6 +636,7 @@ void Game::load_level(std::string_view name,bool) {
     }
     if(loading_presenter_) loading_presenter_(loading_context_,loading_shader_,1);
     loading_shader_.clear();
+    loading_trace("load_level end %s",level_name.c_str());
 }
 
 void Game::update_player(float seconds,const GameInput& input) {
@@ -671,18 +695,25 @@ void GameInput::apply_stick(double seconds) {
     mouse_y+=float(stick_rate.y*seconds);
 }
 
+bool Game::dispatch_pending_level() {
+    if(pending_level_.empty())return false;
+    const auto name=std::exchange(pending_level_,{});
+    const bool checkpoint=std::exchange(pending_checkpoint_,false);
+    const bool image=std::exchange(pending_image_,false);
+    loading_trace("dispatch %s checkpoint=%d image=%d",name.c_str(),int(checkpoint),int(image));
+    if(checkpoint) load_named_checkpoint(name);
+    else load_level(name,image);
+    return true;
+}
+
 void Game::update(float seconds,const GameInput& supplied) {
     if(!std::isfinite(seconds)||seconds<0) throw std::invalid_argument("Invalid native frame elapsed time");
     ++frame_stamp_;
     update_probe_={};
     report_save_failure(); // checkpoint-save: a failed background write stops the game as before.
-    if(!pending_level_.empty()) {
-        const auto name=std::exchange(pending_level_,{});
-        const bool checkpoint=std::exchange(pending_checkpoint_,false);
-        const bool image=std::exchange(pending_image_,false);
-        if(checkpoint) load_named_checkpoint(name);
-        else load_level(name,image);
-    }
+    // 00431d06 zeroes the frame scheduler after a load (the next pass restarts it from now):
+    // the time before and during the load never reaches the loaded game.
+    if(dispatch_pending_level())seconds=0;
     if((supplied.pause||supplied.retry)&&level_&&!menu_&&processing_) {
         const auto* player=actors_.find(player_);
         const bool dead=player&&player->combat_state==5;

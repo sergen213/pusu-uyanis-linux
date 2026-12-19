@@ -1,4 +1,5 @@
 #include "renderer.hpp"
+#include "loading_trace.hpp"
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
 #include "resources.hpp"
@@ -178,6 +179,7 @@ struct Renderer::State {
     std::unordered_map<const MaterialTexture*,TextureResource> sources;
     std::unordered_map<const MaterialPass*,std::vector<GLuint>> animations;
     std::vector<TextureResource*> capture_sources;
+    CubeCachePublisher cube_publisher; // Background private cube cache writes.
     std::string reflection_path;
     bool reflections_pending{};
     GLint max_cube_size{1};
@@ -355,6 +357,7 @@ void Renderer::apply_original_options(const OriginalGraphicsOptions& options) {
     if(history_changed)s.setup_history();
 }
 void Renderer::State::world(const Level* next,LevelProgress progress,void* context) {
+    LoadingTraceScope trace_scope{"gl world",20};
     if(level==next)return;surfaces.clear();surface_stamps.clear();for(auto id:lightmaps)glDeleteTextures(1,&id);lightmaps.clear();
     if(world_vertex_buffer)glDeleteBuffers(1,&world_vertex_buffer);world_vertex_buffer=0;level=next;if(!level)return;
     constexpr std::size_t map_bytes=128*128*3;
@@ -800,6 +803,7 @@ void Renderer::State::update_video(TextureResource& resource) {
     }
 }
 void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp_path) {
+    LoadingTraceScope trace_scope{"gl prepare_reflections",0};
     auto& s=*state_;
     if(s.level!=scene.level||s.generation!=scene.generation||s.resources_dirty)
         throw std::runtime_error("Cube cache preparation requires the committed prepared level and scene");
@@ -842,7 +846,7 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
         }
         if(complete){s.reflections_pending=false;return;}
     }
-    auto output=private_cache.begin_output();
+    std::vector<CubeCachePublisher::Record> records;records.reserve(s.capture_sources.size());
     std::vector<std::uint8_t> pixels;std::size_t largest=0;
     for(const auto* resource:s.capture_sources)largest=std::max(largest,std::size_t(resource->width)*resource->height*3);
     pixels.resize(largest);
@@ -866,10 +870,10 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
         const Vec3 ups[6]{{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
         for(auto* pointer:s.capture_sources){
             service_loading_events();
-            auto& resource=*pointer;output.begin_cube(resource.center);
+            auto& resource=*pointer;records.push_back({resource.center,{}});
             if(cache) {
                 auto bytes=compatible_cube_faces(*cache,resource.center,resource.width);
-                if(!bytes.empty()){output.copy_faces(bytes);continue;}
+                if(!bytes.empty()){records.back().rgb.assign(bytes.begin(),bytes.end());continue;}
             }
             s.capturing_source=&resource;
             if(!resource.fbo){glGenFramebuffers(1,&resource.fbo);glGenRenderbuffers(1,&resource.depth);
@@ -890,12 +894,12 @@ void Renderer::prepare_reflections(const RenderScene& scene,std::string_view bsp
                 s.draw_world();s.draw_entities(scene);
                 glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_CUBE_MAP,resource.id);glCopyTexSubImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X+face,0,0,0,0,0,resource.width,resource.height);
                 auto bytes=std::span(pixels).first(std::size_t(resource.width)*resource.height*3);
-                glReadPixels(0,0,resource.width,resource.height,GL_RGB,GL_UNSIGNED_BYTE,bytes.data());output.face(bytes);
+                glReadPixels(0,0,resource.width,resource.height,GL_RGB,GL_UNSIGNED_BYTE,bytes.data());records.back().rgb.insert(records.back().rgb.end(),bytes.begin(),bytes.end());
                 service_loading_events();
             }
             glBindTexture(GL_TEXTURE_CUBE_MAP,resource.id);if(resource.mipmaps)glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
         }
-        output.commit(s.original.reflection_divisor);s.reflections_pending=false;
+        s.cube_publisher.publish(std::move(private_cache),std::move(records),s.original.reflection_divisor);s.reflections_pending=false;
     }catch(...){restore();throw;}
     restore();
 }

@@ -1155,6 +1155,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         Uint64& previous;
         pusu::Game::LoadingPresenter present{};
         Uint32 last_service_tick{};
+        bool finished{}; // A load completed; its first game frame has not been presented yet.
+        std::optional<Uint64> started; // Wall clock at the load's first (0) loading present.
         void service_window() {
             const Uint32 now=SDL_GetTicks();
             if(now-last_service_tick>=50) {
@@ -1173,36 +1175,67 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         int width{}, height{};
         state.window.drawable_size(width,height);
         if (width <= 0 || height <= 0) return;
+        // 0042f65f: a private (`_`) save load draws nothing; 004297f0 only swaps, so the last game
+        // frame stays on screen. Keep it: no clear, no present.
+        const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
-        // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
-        for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
-        state.renderer.apply_settings(state.settings);
-        state.renderer.apply_original_options(state.interface.graphics_options());
-        state.renderer.resize(width, height);
-        state.renderer.render_loading(draws);
-        state.renderer.present();
+        if (pusu::loading_trace_enabled()) {
+            int points_width{}, points_height{};
+            SDL_GetWindowSize(state.window.get(), &points_width, &points_height);
+            pusu::loading_trace("present loading shader='%.*s' progress=%.3f quads=%zu drawable=%dx%d window=%dx%d",
+                int(shader.size()), shader.data(), progress, draws.size(), width, height, points_width, points_height);
+        }
+        if (!keep_frame) {
+            // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
+            for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
+            state.renderer.apply_settings(state.settings);
+            state.renderer.apply_original_options(state.interface.graphics_options());
+            state.renderer.resize(width, height);
+            state.renderer.render_loading(draws);
+            state.renderer.present();
+        }
         // First-render callbacks start after loading. Don't charge them the
         // preceding synchronous load on the next simulation update.
-        if (progress==1.f) state.previous=SDL_GetPerformanceCounter();
+        if (progress==0.f && !state.started) state.started=SDL_GetPerformanceCounter();
+        if (progress==1.f) {
+            state.previous=SDL_GetPerformanceCounter();
+            state.finished=true;
+            // 0042fa6a/0042f19e start the loader's 0.5 s fade from black against the frame clock
+            // before the load; the first frame after it measures the whole load. A load longer
+            // than the fade shows no black frame, a shorter one only the remaining part.
+            if (state.started)
+                state.interface.advance_fade(float(double(state.previous-*state.started)/double(SDL_GetPerformanceFrequency())));
+            state.started.reset();
+            // The original reads mouse buttons as immediate DirectInput state: a click made
+            // and released during the load never reaches the game. Its keyboard is buffered
+            // (DIPROP_BUFFERSIZE 10), so queued key events stay.
+            SDL_PumpEvents();
+            SDL_FlushEvents(SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP);
+        }
         state.prepared = false;
     };
     game.set_loading_presenter(&loading, loading.present,
         +[](void* context, const pusu::Level& level, std::uint64_t generation, std::string_view shader) {
             struct ProgressContext { LoadingContext& loading; std::string_view shader; };
             ProgressContext progress{*static_cast<LoadingContext*>(context), shader};
+            pusu::loading_trace("level_preparer begin generation=%llu", static_cast<unsigned long long>(generation));
             progress.loading.renderer.prepare_level(level, generation,
                 +[](void* context, float value) {
                     auto& progress = *static_cast<ProgressContext*>(context);
                     progress.loading.present(&progress.loading, progress.shader, value);
                 }, &progress);
+            pusu::loading_trace("level_preparer end");
         },
         +[](void* context, const pusu::RenderScene& scene, std::string_view bsp_path) {
             auto& state = *static_cast<LoadingContext*>(context);
             // Load/on_start can invalidate previous UI shader views. The normal update
             // rebuilds and prepares current UI before rendering; reflections need only the scene.
+            pusu::loading_trace("scene_preparer begin generation=%llu", static_cast<unsigned long long>(scene.generation));
             state.renderer.prepare(scene, {});
+            pusu::loading_trace("scene_preparer prepared");
             state.renderer.prepare_reflections(scene, bsp_path);
+            pusu::loading_trace("scene_preparer end");
         },
         +[](void* context) {
             static_cast<LoadingContext*>(context)->service_window();
@@ -1519,7 +1552,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             test->last-test->moving>=std::chrono::seconds(3);
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
+        const auto trace_render_start = CameraProbe::Clock::now();
         renderer.render(scene, interface.draw_data());
+        const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);
         if (!script_shots.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             const auto shot = screenshot(window, renderer.vulkan());
             std::filesystem::copy_file(shot, script->directory / (script_shots.front() + ".png"), std::filesystem::copy_options::overwrite_existing);
@@ -1541,6 +1576,30 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
         const bool presented = renderer.present();
+        // 0042f3f0/0042edf0 restart the frame clock when loading ends. Our first frame after a
+        // load can still be long (Vulkan pipelines and acceleration structures for the new scene,
+        // drawn while the last loading picture stays on screen); that is loading too, so the next
+        // update must not run the game forward by it.
+        if (loading.finished && presented) {
+            loading.finished = false;
+            previous = SDL_GetPerformanceCounter();
+        }
+        if (pusu::loading_trace_enabled()) {
+            // Every frame for 3 s after a scene generation change, otherwise one per second.
+            static std::uint64_t trace_generation{};
+            static CameraProbe::Clock::time_point trace_changed{}, trace_last{};
+            const auto now = CameraProbe::Clock::now();
+            if (scene.generation != trace_generation) { trace_generation = scene.generation; trace_changed = now; }
+            if (now - trace_changed < std::chrono::seconds(3) || now - trace_last >= std::chrono::seconds(1)) {
+                trace_last = now;
+                const auto ui = interface.snapshot();
+                pusu::loading_trace("frame %s level=%d generation=%llu tick=%u menu=%d quads=%zu fade=%.2f elapsed_ms=%.1f render_ms=%.1f presented=%d",
+                    interface.menu_visible() ? "menu" : "game", scene.level != nullptr,
+                    static_cast<unsigned long long>(scene.generation), scene.tick_milliseconds,
+                    int(interface.menu_visible()), interface.draw_data().size(), ui.fading ? ui.fade_alpha : 0.f,
+                    elapsed * 1000, trace_render_ms, int(presented));
+            }
+        }
         if (presented)
             camera_probe.presented(game, scene, elapsed, probe_mouse,
                                    renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0,

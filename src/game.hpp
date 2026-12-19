@@ -5,6 +5,7 @@
 #include "game_effects.hpp"
 #include "game_materials.hpp"
 #include "interface.hpp"
+#include "loading_trace.hpp"
 #include "media.hpp"
 #include "ragdoll.hpp"
 #include "renderer.hpp"
@@ -69,6 +70,8 @@ public:
         scene_preparer_=scene_preparer;window_servicer_=window_servicer;
     }
     void action(const MenuAction& action);
+    // True while a private (`_`) save loads: the original shows no picture and keeps the last frame.
+    bool loading_keeps_frame() const noexcept { return keep_frame_loading_; }
     // After a renderer rebuild: prepare the loaded level and reflections again
     // through the loading callbacks. Game state is not touched.
     void reprepare_renderer();
@@ -340,6 +343,7 @@ private:
     ScenePreparer scene_preparer_{};
     WindowServicer window_servicer_{};
     std::string loading_shader_;
+    bool keep_frame_loading_{};
     void load_language();
     void dispatch_actor_events();
     void release_position_bindings();
@@ -450,6 +454,8 @@ private:
     void update_triggers();
     void update_hud(float seconds);
     void queue_level(std::string name, bool image, bool checkpoint = false);
+    // 00431c90: run the queued level/checkpoint load (start of each update); true if one ran.
+    bool dispatch_pending_level();
     void save_checkpoint(std::string_view name);
     // Header and payload of a save file (the bytes save() writes).
     std::pair<std::string,std::string> save_bytes(SnapshotPurpose purpose) const;

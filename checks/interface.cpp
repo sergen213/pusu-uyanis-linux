@@ -836,11 +836,10 @@ int main(int argc,char** argv) {
                 std::filesystem::copy_file(argv[3],dir/"surlar_1_0.psv");
             }
             game.boot();
+            // Both queue their load; the next update runs it.
             if(saved)game.action({"oyuna_devam",{},-1});
-            else {
-                game.start_chapter("2");
-                game.update(0,{});
-            }
+            else game.start_chapter("2");
+            game.update(0,{});
             assert(game.level_name()==pusu::Game::chapter_level(saved?"1":"2"));
             for(int i=0;i<3600 && !game.controlled_player();++i) {
                 media.update(1.f/60);
