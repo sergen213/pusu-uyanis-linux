@@ -501,6 +501,9 @@ public:
         SDL_DisplayMode mode{};const int display=SDL_GetWindowDisplayIndex(window_.get());
         return display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.refresh_rate>0?mode.refresh_rate:60;
     }
+    // A frame-rate cap (adaptive-sync steady rate) also paces the loading picture; 0 = none.
+    void set_present_rate_cap(int hz){present_rate_cap_=hz;}
+    int loading_present_hz() const {const int refresh=display_refresh_hz();return present_rate_cap_>0?std::min(present_rate_cap_,refresh):refresh;}
     // A load that keeps the last game frame on screen: present that frame again under the keepalive.
     void hold_frame(){
         take_window();
@@ -582,6 +585,7 @@ private:
     Window& window_;std::optional<pusu::Renderer> gl_;std::optional<pusu::VulkanRenderer> vulkan_;pusu::VulkanCapabilities capabilities_;
     GLuint dump_fbo_{},dump_rb_{};
     bool gl_vsync_{},gl_keep_copy_{};
+    int present_rate_cap_{};
     std::chrono::nanoseconds gl_keepalive_{};
     std::optional<GlLoadingHold> gl_hold_; // last member: stops before the renderer goes
     void validate_gl(const pusu::Settings& settings)const{
@@ -1394,9 +1398,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         // frame stays on screen. Keep it: no clear and no new picture, only that frame presented
         // again at the display rate (the loading hold).
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
-        // The load blocks between progress steps: keep the display at its refresh rate meanwhile
-        // (not faster: a full swapchain queue would leave the next frame no image to acquire).
-        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/state.renderer.display_refresh_hz()));
+        // The load blocks between progress steps: keep the display at its refresh rate (or the frame
+        // cap) meanwhile; not faster: a full swapchain queue would leave the next frame no image.
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/state.renderer.loading_present_hz()));
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
@@ -1793,7 +1797,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         const auto trace_render_start = CameraProbe::Clock::now();
-        // Presentation keepalive in play: off (LightFlicker's gameplay policy goes here). A queued
+        // Presentation keepalive is for loads only: off in play (no copies, no repeats). A queued
         // load may keep this frame on screen (private checkpoints): OpenGL keeps a copy then.
         renderer.set_present_keepalive(std::chrono::nanoseconds{0});
         renderer.keep_presented_copy(game.load_pending());
