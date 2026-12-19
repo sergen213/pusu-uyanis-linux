@@ -459,6 +459,9 @@ struct CameraProbe {
         if (const char* path = std::getenv("PUSU_FRAME_LOG"); path && *path) {
             log = std::fopen(path, "w");
             if (!log) throw std::runtime_error("PUSU_FRAME_LOG: cannot open " + std::string(path));
+            // A 4 KiB stdio buffer wrote every few dozen rows; on a busy (SMR) disk such a write blocked the
+            // loop for 0.2-0.9 s and showed up as a game stall. Write rarely instead.
+            std::setvbuf(log, nullptr, _IOFBF, 8 << 20);
             std::fputs("t_ms,kind,interval_ms,elapsed_ms,tick_ms,ticks,mouse_in_x,mouse_used_x,yaw_deg,pitch_deg,"
                        "cam_x,cam_y,cam_z,player_x,player_y,player_z,phase,media_ms,update_ms\n", log);
         }
@@ -664,6 +667,31 @@ struct FrameDump {
             }
         }
         write(width, height, 'n', phase);
+    }
+};
+
+// PUSU_STALL_LOG=<ms>: print where the time went in every main-loop pass longer than <ms>.
+struct StallTrace {
+    using Clock = std::chrono::steady_clock;
+    double threshold{};
+    Clock::time_point start{};
+    std::vector<std::pair<const char*, Clock::time_point>> marks;
+    StallTrace() {
+        if (const char* value = std::getenv("PUSU_STALL_LOG"); value && *value) threshold = std::stod(value);
+    }
+    void begin() { if (threshold > 0) { start = Clock::now(); marks.clear(); } }
+    void mark(const char* name) { if (threshold > 0) marks.emplace_back(name, Clock::now()); }
+    void finish() {
+        if (threshold <= 0 || start == Clock::time_point{}) return;
+        const auto end = Clock::now();
+        if (std::chrono::duration<double, std::milli>(end - start).count() < threshold) return;
+        std::fprintf(stderr, "Stall %.1f ms:", std::chrono::duration<double, std::milli>(end - start).count());
+        auto last = start;
+        for (const auto& [name, at] : marks) {
+            std::fprintf(stderr, " %s=%.1f", name, std::chrono::duration<double, std::milli>(at - last).count());
+            last = at;
+        }
+        std::fprintf(stderr, " rest=%.1f\n", std::chrono::duration<double, std::milli>(end - last).count());
     }
 };
 
@@ -1410,7 +1438,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
+    StallTrace stall;
     while (!closing && !game.wants_quit()) {
+        stall.finish();
+        stall.begin();
         if (test && test->elapsed()>(test->finale?660000:300000)) throw std::runtime_error("Self-test timed out");
         pusu::GameInput input;
         bool pause{};
@@ -1489,6 +1520,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             }
         }
         if (closing || game.wants_quit()) break;
+        stall.mark("events");
         const auto now = SDL_GetPerformanceCounter();
         // PUSU_SCRIPT_STEP=<s>: a live script's fixed frame step (default one 30 Hz tick); 1/120 renders four
         // frames per game tick, as a fast display does, independent of how fast this machine draws. 0: wall clock.
@@ -1562,6 +1594,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             ++script_frame;
             if (closing) break;
         }
+        stall.mark("script");
         if (auto next = live->take_rebuild()) rebuild_renderer(std::move(*next));
         if (live->install_requested()) { live->flush(); install = true; break; } // The new version reads settings.ini.
         game.switch_ragdolls(settings.ragdolls);
@@ -1610,10 +1643,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (gamepad) gamepad->poll(input);
         } else capture_screen = false;
         input.pause = pause;
+        stall.mark("input");
         refresh_game_size();
         // Completion callbacks may replace scene/UI storage; finish them before borrowing draw data.
         const auto media_start = CameraProbe::Clock::now();
         media.update(float(elapsed));
+        stall.mark("media");
         const bool harabe=test && test->harabe;
         // Match check_gamepad from the first chapter update, including clock initialization.
         const float simulation_step=harabe ? (test->level.empty() ? 0.f : 1.f/30) : float(elapsed);
@@ -1621,6 +1656,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         const double probe_mouse = input.mouse_x;
         const auto update_start = CameraProbe::Clock::now();
         game.update(simulation_step, input);
+        stall.mark("update");
         camera_probe.cpu_ms = {CameraProbe::ms(update_start, media_start),
                                CameraProbe::ms(CameraProbe::Clock::now(), update_start)};
         if(harabe)test->observe_harabe(game,interface,media);
@@ -1643,7 +1679,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         refresh_game_size();
         if (drawable_width <= 0 || drawable_height <= 0) continue;
         renderer.resize(drawable_width, drawable_height);
+        stall.mark("settings");
         const auto scene = game.frame();
+        stall.mark("frame");
         // Simulation includes the update following the checkpoint and the capture update.
         if(test && test->walking && test->capture.empty()) {
             if(!test->first_update_tick)test->first_update_tick=scene.tick_milliseconds;
@@ -1665,6 +1703,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         const auto trace_render_start = CameraProbe::Clock::now();
         renderer.render(scene, interface.draw_data());
         const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);
+        stall.mark("render");
         if (!script_shots.empty() && (!renderer.vulkan() || renderer.vulkan()->frame_ready())) {
             const auto shot = screenshot(window, renderer.vulkan());
             std::filesystem::copy_file(shot, script->directory / (script_shots.front() + ".png"), std::filesystem::copy_options::overwrite_existing);
@@ -1686,7 +1725,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             else { test->internal_width=drawable_width; test->internal_height=drawable_height; }
         }
         if (frame_dump && camera_probe.driving) frame_dump.capture(window, renderer.vulkan(), camera_probe.phase, scene);
+        stall.mark("capture");
         const bool presented = renderer.present();
+        stall.mark("present");
         // 0042f3f0/0042edf0 restart the frame clock when loading ends. Our first frame after a
         // load can still be long (Vulkan pipelines and acceleration structures for the new scene,
         // drawn while the last loading picture stays on screen); that is loading too, so the next
@@ -1716,6 +1757,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                                    renderer.vulkan() ? renderer.vulkan()->generated_present_ns() : 0,
                                    renderer.vulkan() ? renderer.vulkan()->paced_midpoint_ready_ns() : 0,
                                    renderer.vulkan() ? renderer.vulkan()->paced_native_present_ns() : 0);
+        stall.mark("frame_log");
         camera_probe.pace();
         if (presented) {
             if (timing && !timing->presented) {
@@ -1724,7 +1766,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             }
             if(test && renderer.vulkan())test->counts=renderer.vulkan()->frame_counts();
             interface.console_presented(scene.tick_milliseconds);
+            stall.mark("probe");
             renderer.after_present(scene, interface.draw_data());
+            stall.mark("after_present");
             if (test) {
                 test->presented(game,scene,interface,media);
                 if((test->finale || harabe) && !evidence.empty()){
