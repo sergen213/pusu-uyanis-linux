@@ -16,7 +16,11 @@
 #include <system_error>
 #include <vector>
 #include <sys/stat.h>
+#ifdef _WIN32 // platform: Win32 file calls; no fork/exec/waitpid
+#include "platform.hpp"
+#else
 #include <sys/wait.h>
+#endif
 #include <thread>
 #include <unistd.h>
 
@@ -192,6 +196,7 @@ void transfer(std::string url, Sink& sink, bool metadata) {
     }
     throw std::runtime_error("Too many GitHub download redirects.");
 }
+#ifndef _WIN32 // platform: AppImage extraction is Linux-only
 void extract_image(const fs::path& image, const fs::path& workspace) {
     Descriptor null(open("/dev/null", O_WRONLY | O_CLOEXEC));
     int pipe[2];
@@ -240,6 +245,7 @@ void extract_image(const fs::path& image, const fs::path& workspace) {
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
         throw std::runtime_error("Verified AppImage extraction failed (wait status " + std::to_string(status) + ").\n" + diagnostic);
 }
+#endif
 } // namespace
 
 ReleaseVersion release_version(std::string_view tag) {
@@ -310,11 +316,19 @@ Release latest_release() {
     return parse_release(sink.metadata);
 }
 void verify_update_image(const fs::path& image, const Release& release) {
+#ifdef _WIN32 // platform: no O_NOFOLLOW or st_nlink; is_plain_file refuses reparse points
+    std::error_code size_error;
+    const auto size = platform::is_plain_file(image) ? fs::file_size(image, size_error) : 0;
+    Descriptor file(platform::open_file(image, _O_RDONLY));
+    if (file.value < 0 || size_error || size != release.size)
+        throw std::runtime_error("Downloaded AppImage size or regular-file identity does not match the GitHub release.");
+#else
     Descriptor file(open(image.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
     struct stat info{};
     if (file.value < 0 || fstat(file.value, &info) || !S_ISREG(info.st_mode) || info.st_nlink != 1 ||
         info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) != release.size)
         throw std::runtime_error("Downloaded AppImage size or regular-file identity does not match the GitHub release.");
+#endif
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);
     if (!hash || EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1) throw std::runtime_error("Cannot initialize update SHA256.");
     char buffer[65536];
@@ -337,6 +351,16 @@ UpdateRuntime::~UpdateRuntime() {
     std::error_code ignored;
     if (!workspace.empty()) fs::remove_all(workspace, ignored);
 }
+#ifdef _WIN32 // platform: the Windows update (ZIP download + restart) is docs/WINDOWS_PORT.md P6.
+// UpdateClient only offers updates for an owned installation, which Windows builds do not create yet.
+std::unique_ptr<UpdateRuntime> download_runtime(const Release&, const ImportProgress&) {
+    throw std::runtime_error("In-game update is not available in this Windows build.");
+}
+void UpdateRuntime::keep() noexcept { workspace.clear(); }
+[[noreturn]] void install_and_restart(UpdateRuntime&, const Release&, const fs::path&, const fs::path&, const fs::path&) {
+    throw std::runtime_error("In-game update is not available in this Windows build.");
+}
+#else
 std::unique_ptr<UpdateRuntime> download_runtime(const Release& release, const ImportProgress& progress) {
     auto runtime = std::make_unique<UpdateRuntime>();
     char directory[] = "/tmp/pusu-update-XXXXXX";
@@ -398,4 +422,5 @@ void UpdateRuntime::keep() noexcept { workspace.clear(); }
         throw;
     }
 }
+#endif
 }

@@ -13,6 +13,9 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef _WIN32 // platform: Win32 file and folder calls
+#include "platform.hpp"
+#endif
 
 namespace pusu::vk_detail {
 
@@ -24,6 +27,12 @@ struct PipelineCache {
     void initialize(VkDevice device,const VkPhysicalDeviceProperties& properties) noexcept {
         std::vector<unsigned char> blob;
         try {
+#ifdef _WIN32 // platform: XDG_CACHE_HOME override or %LOCALAPPDATA%\pusu\cache
+            char file[64];
+            std::snprintf(file,sizeof file,"pipelines-v1-%08x-%08x.bin",properties.vendorID,properties.deviceID);
+            path=platform::pusu_directory("XDG_CACHE_HOME")/file;
+            blob=read_blob(properties);
+#else
             const char* root=std::getenv("XDG_CACHE_HOME");
             const char* home=std::getenv("HOME");
             if(root&&*root=='/')path=root;
@@ -35,6 +44,7 @@ struct PipelineCache {
                 path/=file;
                 blob=read_blob(properties);
             }
+#endif
         } catch(...) {
             path.clear(); // In-memory caching remains useful on a read-only profile.
         }
@@ -69,6 +79,10 @@ struct PipelineCache {
                 return;
             }
             std::filesystem::create_directories(path.parent_path());
+#ifdef _WIN32 // platform: temporary + flush + MoveFileExW
+            platform::replace_file(path,std::string_view(reinterpret_cast<const char*>(blob.data()),blob.size()));
+            log("saved",size);
+#else
             auto temporary=path.string()+".XXXXXX";
             const int fd=::mkstemp(temporary.data());
             if(fd<0)return;
@@ -77,6 +91,7 @@ struct PipelineCache {
             if(::close(fd)!=0||written!=static_cast<ssize_t>(bytes)||::rename(temporary.c_str(),path.c_str())!=0)
                 ::unlink(temporary.c_str());
             else log("saved",size);
+#endif
         } catch(...) {
             // Optional persistence must not interrupt device teardown.
         }
@@ -100,6 +115,23 @@ private:
             !std::memcmp(header.pipelineCacheUUID,p.pipelineCacheUUID,VK_UUID_SIZE);
     }
     std::vector<unsigned char> read_blob(const VkPhysicalDeviceProperties& properties) {
+#ifdef _WIN32 // platform: whole-file read without links
+        std::vector<unsigned char> bytes;
+        switch(platform::read_file(path,limit+initial.size(),bytes)) {
+        case platform::ReadResult::missing: return {};
+        case platform::ReadResult::not_regular: path.clear(); return {};
+        case platform::ReadResult::too_large: return {};
+        case platform::ReadResult::ok: break;
+        }
+        if(bytes.size()<sizeof(VkPipelineCacheHeaderVersionOne)+initial.size())return {};
+        decltype(initial) stored{},digest{};
+        std::memcpy(stored.data(),bytes.data()+bytes.size()-stored.size(),stored.size());
+        bytes.resize(bytes.size()-stored.size());
+        if(!compatible(bytes.data(),bytes.size(),properties)||
+           !SHA256(bytes.data(),bytes.size(),digest.data())||digest!=stored)return {};
+        initial=digest;
+        return bytes;
+#else
         const int fd=::open(path.c_str(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
         if(fd<0) {
             if(errno!=ENOENT)path.clear();
@@ -123,6 +155,7 @@ private:
            !SHA256(blob.data(),blob.size(),digest.data())||digest!=stored)return {};
         initial=digest;
         return blob;
+#endif
     }
 };
 } // namespace pusu::vk_detail

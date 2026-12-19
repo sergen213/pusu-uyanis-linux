@@ -26,6 +26,9 @@
 #include <mutex>
 #include <thread>
 #include <fcntl.h>
+#ifdef _WIN32 // platform: Win32 file calls
+#include "platform.hpp"
+#endif
 #include <openssl/sha.h>
 #ifdef PUSU_GAME_SAVE_CHECK
 #include <SDL_mixer.h>
@@ -184,6 +187,9 @@ void atomic_output(const std::filesystem::path& destination,std::string_view byt
     if(destination.filename().empty())throw std::runtime_error("Save destination has no filename");
     const auto directory=destination.has_parent_path()?destination.parent_path():std::filesystem::path(".");
     std::filesystem::create_directories(directory);
+#ifdef _WIN32 // platform: Windows rename() cannot replace; temporary + flush + MoveFileExW
+    platform::replace_file(destination,bytes,trailing);
+#else
     auto temporary=(directory/(destination.filename().string()+".tmp.XXXXXX")).string();
     const int fd=::mkstemp(temporary.data());
     if(fd<0)throw std::system_error(errno,std::generic_category(),"Create save temporary");
@@ -208,6 +214,7 @@ void atomic_output(const std::filesystem::path& destination,std::string_view byt
     if(parent<0)throw std::system_error(errno,std::generic_category(),"Open save directory");
     const int synced=::fsync(parent);const int error=errno;::close(parent);
     if(synced!=0)throw std::system_error(error,std::generic_category(),"Flush save directory");
+#endif
 }
 
 // Checkpoint files are written here, off the main loop, so a slow or busy disk never

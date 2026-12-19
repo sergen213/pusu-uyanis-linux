@@ -40,7 +40,11 @@
 #include <locale>
 #include <vector>
 #include <fcntl.h>
+#ifdef _WIN32 // platform: Win32 file, folder and process calls
+#include "platform.hpp"
+#else
 #include <sys/file.h>
+#endif
 #include <unistd.h>
 
 namespace {
@@ -92,10 +96,17 @@ Options options(int argc, char** argv) {
     return result;
 }
 void isolate_chapter(const std::string& chapter) {
+#ifdef _WIN32 // platform: private temporary profile
+    const auto root = pusu::platform::make_temporary_directory(
+        std::filesystem::absolute(std::filesystem::temp_directory_path() / "pusu-chapter-")).string();
+    for (const char* name : {"XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"})
+        pusu::platform::set_environment(name, root);
+#else
     auto root = std::filesystem::absolute(std::filesystem::temp_directory_path() / "pusu-chapter-XXXXXX").string();
     if (!::mkdtemp(root.data()) || ::setenv("XDG_DATA_HOME", root.c_str(), 1) ||
         ::setenv("XDG_CONFIG_HOME", root.c_str(), 1) || ::setenv("XDG_CACHE_HOME", root.c_str(), 1))
         throw std::runtime_error("Cannot isolate chapter profile");
+#endif
     std::cerr << "Diagnostic chapter " << chapter << " (excluded from campaign progress). Private profile: "
               << root << '\n';
 }
@@ -430,7 +441,11 @@ std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulk
     const auto timestamp = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     const auto path = directory / ("pusu-" + std::to_string(timestamp) + ".png");
+#ifdef _WIN32 // platform: SDL takes UTF-8 file names
+    if (IMG_SavePNG(image.get(), path.string().c_str()) != 0)
+#else
     if (IMG_SavePNG(image.get(), path.c_str()) != 0)
+#endif
         throw std::runtime_error(std::string("Saving screenshot: ") + IMG_GetError());
     std::cerr << "Screenshot: " << path << '\n';
     return path;
@@ -619,12 +634,22 @@ struct SelfTest {
     double elapsed() const { return std::chrono::duration<double,std::milli>(Clock::now()-start).count(); }
 
     void open(const std::filesystem::path& path) {
+#ifdef _WIN32 // platform: wide-path fopen, private profile beside the report
+        file.reset(::_wfopen(path.c_str(), L"wx"));
+        if (!file) throw std::runtime_error("Self-test requires a new writable report file");
+        auto data = std::filesystem::absolute(path).string() + ".data";
+        if (!std::filesystem::create_directory(data))
+            throw std::runtime_error("Cannot isolate self-test profile beside report");
+        pusu::platform::set_environment("XDG_DATA_HOME", data);
+        pusu::platform::set_environment("XDG_CONFIG_HOME", data);
+#else
         file.reset(std::fopen(path.c_str(), "wx"));
         if (!file) throw std::runtime_error("Self-test requires a new writable report file");
         auto data = std::filesystem::absolute(path).string() + ".data";
         if (::mkdir(data.c_str(),0700) || ::setenv("XDG_DATA_HOME",data.c_str(),1) ||
             ::setenv("XDG_CONFIG_HOME",data.c_str(),1))
             throw std::runtime_error("Cannot isolate self-test profile beside report");
+#endif
     }
     static void push(SDL_Event event) {
         if (SDL_PushEvent(&event)!=1) throw std::runtime_error("SDL rejected self-test input");
@@ -1702,8 +1727,13 @@ public:
     explicit InstalledActivity(const std::filesystem::path& root) {
         if (!std::filesystem::exists(std::filesystem::symlink_status(root / ".pusu-native-owned"))) return;
         // ponytail: match the importer's parent-wide lock; split by root if parallel installs matter.
+#ifdef _WIN32 // platform: Windows cannot lock a directory; a lock file in the parent stands in for it
+        fd_ = pusu::platform::open_file(root.parent_path() / ".pusu-native-activity.lock", _O_RDWR | _O_CREAT);
+        if (fd_ < 0 || !pusu::platform::try_lock(fd_, false)) {
+#else
         fd_ = ::open(root.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
         if (fd_ < 0 || ::flock(fd_, LOCK_SH | LOCK_NB)) {
+#endif
             if (fd_ >= 0) ::close(fd_);
             fd_ = -1;
             throw std::runtime_error("Native installation update is in progress or its activity lock is unavailable");
@@ -1754,7 +1784,11 @@ int main(int argc, char** argv) {
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
         if (request.version) { std::cout << "pusu-game " PUSU_VERSION "\n"; return 0; }
+#ifdef _WIN32 // platform: GetModuleFileNameW
+        const auto runtime_root = std::filesystem::canonical(pusu::platform::executable_path()).parent_path().parent_path();
+#else
         const auto runtime_root = std::filesystem::canonical("/proc/self/exe").parent_path().parent_path();
+#endif
         const InstalledActivity activity(runtime_root);
         if (request.capabilities) { capabilities(); return 0; }
         if (!request.report.empty()) {

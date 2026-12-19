@@ -3,6 +3,9 @@ project(pusu_linux VERSION 0.2.1 LANGUAGES CXX)
 # The version the game reports and the updater compares. Update checks build a second
 # copy with a higher value to stand in for the next release.
 set(PUSU_VERSION "${PROJECT_VERSION}" CACHE STRING "Version reported by the game and updater")
+if(WIN32)
+    include(cmake/windows.cmake)
+endif()
 
 find_package(PkgConfig REQUIRED)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
@@ -10,7 +13,9 @@ find_package(ZLIB REQUIRED)
 find_package(Threads REQUIRED)
 pkg_check_modules(ARCHIVE REQUIRED IMPORTED_TARGET libarchive)
 pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-2.0)
+if(NOT WIN32) # Windows has no GTK launcher/installer (docs/WINDOWS_PORT.md).
 pkg_check_modules(GTK REQUIRED IMPORTED_TARGET gtk+-3.0)
+endif()
 pkg_check_modules(JSON REQUIRED IMPORTED_TARGET json-c)
 pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl>=7.85)
 
@@ -27,6 +32,14 @@ add_library(pusu_settings STATIC src/settings.cpp src/settings_saver.cpp)
 target_compile_features(pusu_settings PUBLIC cxx_std_20)
 target_link_libraries(pusu_settings PUBLIC Threads::Threads)
 target_include_directories(pusu_settings PUBLIC src)
+if(WIN32) # Win32 replacements for the POSIX file, folder and process calls (src/platform.hpp).
+    add_library(pusu_platform STATIC src/platform_win32.cpp)
+    target_compile_features(pusu_platform PUBLIC cxx_std_20)
+    target_include_directories(pusu_platform PUBLIC src)
+    target_link_libraries(pusu_platform PUBLIC shell32 ole32)
+    target_link_libraries(pusu_core PUBLIC pusu_platform)
+    target_link_libraries(pusu_settings PUBLIC pusu_platform)
+endif()
 
 find_package(OpenGL REQUIRED)
 find_package(GLEW REQUIRED)
@@ -37,6 +50,9 @@ find_library(PUSU_SQUISH_LIBRARY NAMES squish REQUIRED)
 add_library(pusu_squish SHARED IMPORTED)
 set_target_properties(pusu_squish PROPERTIES IMPORTED_LOCATION "${PUSU_SQUISH_LIBRARY}"
     INTERFACE_INCLUDE_DIRECTORIES "${PUSU_SQUISH_INCLUDE}")
+if(WIN32)
+    set_target_properties(pusu_squish PROPERTIES IMPORTED_IMPLIB "${PUSU_SQUISH_LIBRARY}")
+endif()
 
 # Actual build-time SPIR-V, embedded into the ELF; no runtime compiler/source lookup.
 set(PUSU_SHADER_SOURCE "${CMAKE_SOURCE_DIR}/src/shaders/vulkan")
@@ -172,12 +188,20 @@ if(PUSU_FSR3)
         "${ffx}/framegeneration/fsr3/internal/ffx_opticalflow.cpp")
     target_compile_definitions(pusu_fsr3 PRIVATE PUSU_FSR3=1)
     target_include_directories(pusu_fsr3 SYSTEM PRIVATE "${ffx}" "${PUSU_SHADER_BINARY}")
+    if(WIN32) # MinGW has __declspec, _countof and wcscpy_s, but the SDK still needs the C headers.
+    target_compile_options(pusu_fsr3 PRIVATE -include "${ffx}/mingw.hpp")
+    else()
     target_compile_options(pusu_fsr3 PRIVATE -include "${ffx}/linux.hpp")
+    endif()
     target_link_libraries(pusu_fsr3 PRIVATE ZLIB::ZLIB)
     install(FILES "${ffx}/LICENSE.txt" DESTINATION share/doc/pusu RENAME FidelityFX-LICENSE.txt)
 endif()
 add_executable(pusu-game src/game_main.cpp)
 target_link_libraries(pusu-game PRIVATE pusu_runtime)
+if(WIN32)
+    target_sources(pusu_runtime PRIVATE src/renderer_cube_cache_win32.cpp)
+    pusu_windows_app(pusu-game "Pusu Uyanis")
+endif()
 set(PUSU_REVISION "")
 # An unpacked source tree may sit inside a different checkout.
 if(EXISTS "${CMAKE_SOURCE_DIR}/.git")
@@ -237,6 +261,8 @@ add_custom_command(OUTPUT "${PUSU_ACTIVITY_LOCK_MARKER}"
 add_custom_target(pusu_activity_lock_marker ALL DEPENDS "${PUSU_ACTIVITY_LOCK_MARKER}")
 install(FILES "${PUSU_ACTIVITY_LOCK_MARKER}" DESTINATION share/pusu)
 
+# The disc importer and installer are not ported to Windows yet (docs/WINDOWS_PORT.md P4-P5).
+if(NOT WIN32)
 set(PUSU_MSI_ROOT "${CMAKE_SOURCE_DIR}/.work/disc/tools/usr" CACHE PATH "Native libmsi development prefix")
 find_path(PUSU_MSI_INCLUDE libmsi.h HINTS "${PUSU_MSI_ROOT}/include/libmsi-1.0" REQUIRED)
 find_library(PUSU_MSI_LIBRARY NAMES msi-1.0 HINTS "${PUSU_MSI_ROOT}/lib" REQUIRED)
@@ -263,12 +289,18 @@ if(EXISTS "${PUSU_MSI_ROOT}/lib/libmsi-1.0.so.0.0.0")
     install(FILES "${CMAKE_BINARY_DIR}/lib/libmsi-1.0.so.0"
         "${CMAKE_BINARY_DIR}/lib/libgcab-1.0.so.0" DESTINATION lib)
 endif()
+endif()
 
 # Download and verification only; installing a release is the installer's job.
+# The game's update menu links it, so it builds on Windows too.
 add_library(pusu_updater STATIC src/updater.cpp src/update_client.cpp)
 target_include_directories(pusu_updater PUBLIC src)
 target_link_libraries(pusu_updater PUBLIC OpenSSL::Crypto PkgConfig::CURL PkgConfig::JSON Threads::Threads)
 target_compile_definitions(pusu_updater PUBLIC PUSU_VERSION="${PUSU_VERSION}")
+if(WIN32)
+    target_link_libraries(pusu_updater PUBLIC pusu_platform)
+endif()
+if(NOT WIN32)
 add_executable(pusu-installer src/installer_main.cpp)
 target_link_libraries(pusu-installer PRIVATE pusu_importer pusu_updater PkgConfig::GTK Threads::Threads)
 add_dependencies(pusu-installer pusu_activity_lock_marker)
@@ -278,6 +310,7 @@ foreach(art installer.png pusu.png)
     install(FILES "${PUSU_SETUP_ART_DIR}/${art}" DESTINATION share/pusu)
 endforeach()
 install(TARGETS pusu-installer RUNTIME DESTINATION bin)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
