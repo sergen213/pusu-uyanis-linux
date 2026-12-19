@@ -457,7 +457,7 @@ void VulkanRenderer::State::record_present_dump(VkCommandBuffer cmd,vk_detail::I
     auto& dump=present_dumps[frame_index];
     constexpr auto w=present_dump_width,h=present_dump_height;
     if(!dump.image.handle) {
-        dump.image=create_image({w,h},VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        dump.image=create_image({w,h},VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
         dump.buffer=create_buffer(VkDeviceSize(w)*h*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     }
     const auto previous=source.layout;

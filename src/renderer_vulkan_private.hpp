@@ -280,9 +280,11 @@ struct VulkanRenderer::State {
     struct PacedPresent {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
         bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
-        bool keep{};std::chrono::nanoseconds gap{}; // presentation keepalive of this image
+        bool keep{};std::chrono::nanoseconds gap{};std::uint64_t copy_value{}; // presentation keepalive of this image
     };
     std::mutex queue_mutex,pacer_mutex;
+    std::mutex swapchain_mutex; // every acquire and present (presents take queue_mutex too)
+    std::mutex hold_queue_mutex; // the keepalive's own queue (device idle waits take it too)
     std::condition_variable pacer_signal;
     std::thread pacer;
     PacedPresent paced;
@@ -305,19 +307,31 @@ struct VulkanRenderer::State {
         VkResult result{VK_SUCCESS};
         vk_detail::Image image;bool valid{};
         std::chrono::nanoseconds max_gap{};std::chrono::steady_clock::time_point last{};std::uint64_t presents{};
+        std::uint64_t copy_value{}; // hold_copied_timeline value the held image needs
         VkCommandPool pool{};
         std::array<VkCommandBuffer,3> commands{};std::array<VkFence,3> fences{};std::array<VkSemaphore,3> acquired{};
         std::array<bool,3> submitted{};unsigned next{};
         std::uint32_t source_seq{}; // diagnostic: PUSU_PRESENT_DUMP sequence of the held picture
     } hold;
     bool hold_supported{};
+    // Keepalive queue: a compute family that can present, so repeats run beside long graphics work
+    // (uploads, cube capture, a slow frame). Swapchain and hold.image are then shared concurrently;
+    // timeline semaphores order the copies: main's copy into hold.image signals hold_copied_value,
+    // a repeat waits for the value of the image it repeats and signals hold_read_value, and main's
+    // next copy waits for every repeat issued so far. Without such a family repeats use the graphics
+    // queue and need neither.
+    std::uint32_t hold_family{vk_detail::invalid_id};VkQueue hold_queue{};
+    VkSemaphore hold_copied_timeline{},hold_read_timeline{};
+    std::uint64_t hold_copied_value{};std::atomic<std::uint64_t> hold_read_value{};
+    bool hold_copy_recorded{}; // the recording frame copies into hold.image (submit_frame signals it)
+    bool hold_separate() const noexcept { return hold_family!=vk_detail::invalid_id&&hold_family!=graphics_family; }
     bool output_holds_frame{}; // output_target still holds the last composed native image
     bool render_held_frame();
     std::chrono::nanoseconds keepalive{},hold_gap{}; // requested; in effect for the last composed image
     bool hold_copied{};                              // the last composed image was copied to hold.image
     std::atomic<bool> hold_running{};
-    void ensure_hold_objects();void note_present(std::optional<bool> copied,std::chrono::nanoseconds gap) noexcept;
-    void pause_hold() noexcept;void take_hold_result() noexcept;void wait_hold_submissions() noexcept;void hold_loop();VkResult present_hold();
+    void ensure_hold_objects();void note_present(std::optional<bool> copied,std::chrono::nanoseconds gap,std::uint64_t copy_value=0) noexcept;
+    void pause_hold() noexcept;void take_hold_result() noexcept;void wait_hold_submissions() noexcept;void hold_loop();VkResult present_hold(std::uint64_t copy_value);
     void record_hold_copy(VkCommandBuffer);
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
@@ -465,7 +479,8 @@ struct VulkanRenderer::State {
     vk_detail::BufferRange upload_bytes(std::span<const std::byte>,VkDeviceSize alignment,VkBufferUsageFlags);
     void flush_buffer(const vk_detail::Buffer&,VkDeviceSize offset,VkDeviceSize size);
     vk_detail::Image create_image(VkExtent2D,VkFormat,VkImageUsageFlags,VkSampleCountFlagBits=VK_SAMPLE_COUNT_1_BIT,
-                                 std::uint32_t layers=1,std::uint32_t mip_levels=1,bool cube=false);
+                                 std::uint32_t layers=1,std::uint32_t mip_levels=1,bool cube=false,
+                                 std::span<const std::uint32_t> shared_families={});
     void destroy_image(vk_detail::Image&) noexcept;
     void transition_image(VkCommandBuffer,vk_detail::Image&,VkImageLayout,VkPipelineStageFlags,VkAccessFlags,VkPipelineStageFlags,VkAccessFlags);
     void readback(std::span<std::uint8_t>,std::size_t row_pitch,bool ao=false,bool generated=false);

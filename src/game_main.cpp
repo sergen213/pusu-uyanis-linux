@@ -308,11 +308,11 @@ pusu::VulkanCapabilities opengl_capabilities(SDL_Window* window) {
     result.bloom=result.gamma=result.available=true;
     return result;
 }
-// OpenGL loading hold, the counterpart of VulkanRenderer's (see renderer_vulkan_private.hpp): a
-// synchronous load swaps its picture only at progress steps and then blocks, and with adaptive sync
-// the refresh falls far below the display's range and the still picture flickers. After each loading
-// swap a second context, shared with the game's and current on its own thread with the window,
-// swaps a copy of that picture once per refresh. Meanwhile the game's context stays current on the
+// OpenGL presentation keepalive, the counterpart of VulkanRenderer's (see renderer_vulkan_private.hpp):
+// with adaptive sync a refresh rate below the display's range flickers, and a synchronous load swaps
+// its picture only at progress steps and then blocks. After a swap with a keepalive, a second context,
+// shared with the game's and current on its own thread with the window, swaps a copy of that image
+// every max_gap until the main thread draws again. Meanwhile the game's context stays current on the
 // main thread with a hidden 1x1 window (a context without any surface is not usable through SDL
 // here): level loading only uploads and renders offscreen. pause() returns the window to the main
 // thread before anything draws to it or swaps.
@@ -383,6 +383,7 @@ public:
     }
     // Main thread: the frame on screen was not copied.
     void forget() noexcept { valid_=false; }
+    bool holding() { std::lock_guard lock(mutex_); return held_; }
     // Main thread, after the swap (or with the copy of the frame on screen): hand the window over.
     // Swaps run every max_gap with swap interval 0, paced by the clock: the compositor shows the
     // newest image at each refresh (swap-interval pacing followed its frame callbacks late under load).
@@ -458,7 +459,13 @@ public:
     }
     // Loading work and per-frame state (prepare*, settings, size) runs while the OpenGL loading hold owns
     // the window: none of it touches the default framebuffer. Drawing and swapping take the window back.
-    void take_window(){if(gl_hold_)gl_hold_->pause();}
+    void take_window(){
+        if(!gl_hold_||!gl_hold_->holding())return;
+        // Let queued offscreen work (level uploads) finish while the keepalive still presents:
+        // drawing to the window would otherwise wait for it with nothing on screen refreshed.
+        glFinish();
+        gl_hold_->pause();
+    }
     void resize(int width,int height){if(vulkan_)vulkan_->resize(width,height);else gl_->resize(width,height);}
     void apply_settings(const pusu::Settings& settings){
         if((settings.renderer=="vulkan")!=window_.vulkan())throw std::runtime_error("Renderer changes require a new launch");
@@ -1544,9 +1551,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         // frame stays on screen. Keep it: no clear and no new picture, only that frame presented
         // again at the display rate (the loading hold).
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
-        // The load blocks between progress steps: keep the display at its refresh rate meanwhile.
-        // Half a refresh: a repeat that has to wait for a free swapchain image still lands in time.
-        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/(2*state.renderer.display_refresh_hz())));
+        // The load blocks between progress steps: keep the display at its refresh rate meanwhile
+        // (not faster: a full swapchain queue would leave the next frame no image to acquire).
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/state.renderer.display_refresh_hz()));
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
