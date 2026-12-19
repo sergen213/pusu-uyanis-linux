@@ -383,6 +383,7 @@ public:
     }
     // Main thread: the frame on screen was not copied.
     void forget() noexcept { valid_=false; }
+    bool holding() { std::lock_guard lock(mutex_); return held_; }
     // Main thread, after the swap (or with the copy of the frame on screen): hand the window over.
     // Swaps run every max_gap with swap interval 0, paced by the clock: the compositor shows the
     // newest image at each refresh (swap-interval pacing followed its frame callbacks late under load).
@@ -458,7 +459,13 @@ public:
     }
     // Loading work and per-frame state (prepare*, settings, size) runs while the OpenGL loading hold owns
     // the window: none of it touches the default framebuffer. Drawing and swapping take the window back.
-    void take_window(){if(gl_hold_)gl_hold_->pause();}
+    void take_window(){
+        if(!gl_hold_||!gl_hold_->holding())return;
+        // Let queued offscreen work (level uploads) finish while the keepalive still presents:
+        // drawing to the window would otherwise wait for it with nothing on screen refreshed.
+        glFinish();
+        gl_hold_->pause();
+    }
     void resize(int width,int height){if(vulkan_)vulkan_->resize(width,height);else gl_->resize(width,height);}
     void apply_settings(const pusu::Settings& settings){
         if((settings.renderer=="vulkan")!=window_.vulkan())throw std::runtime_error("Renderer changes require a new launch");
