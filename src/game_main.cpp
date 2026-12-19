@@ -1050,6 +1050,29 @@ std::string process_memory() {
 }
 // --live-script: drives settings changes, captures and saves at fixed frames for
 // checks/live_settings.py. The simulation then advances a fixed 1/30 s per frame.
+// "pad BUTTON down|up" presses a button of an SDL virtual gamepad (needs gamepad=1), whose events
+// reach the game through the same queue and Gamepad as a real one.
+struct VirtualPad {
+    SDL_Joystick* device{};
+    int index{-1};
+    void set(const std::string& name, bool down) {
+        if (!SDL_WasInit(SDL_INIT_GAMECONTROLLER)) throw std::runtime_error("Live script pad needs gamepad=1");
+        const auto button = SDL_GameControllerGetButtonFromString(name.c_str());
+        if (button == SDL_CONTROLLER_BUTTON_INVALID) throw std::runtime_error("Unknown gamepad button " + name);
+        if (!device) {
+            index = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+            device = index >= 0 ? SDL_JoystickOpen(index) : nullptr;
+            if (!device) throw std::runtime_error(std::string("Virtual gamepad: ") + SDL_GetError());
+        }
+        if (SDL_JoystickSetVirtualButton(device, button, down) != 0)
+            throw std::runtime_error(std::string("Virtual gamepad button: ") + SDL_GetError());
+    }
+    ~VirtualPad() {
+        if (!device) return;
+        SDL_JoystickClose(device);
+        SDL_JoystickDetachVirtual(index);
+    }
+};
 struct LiveScript {
     struct Step { std::uint64_t frame{}; std::string command, key, value; };
     std::vector<Step> steps;
@@ -1071,7 +1094,7 @@ struct LiveScript {
             if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit" &&
                 step.command != "menu" && step.command != "reset" && step.command != "press" && step.command != "await" &&
                 step.command != "memory" && step.command != "key" && step.command != "slowest" &&
-                step.command != "hold" && step.command != "release")
+                step.command != "hold" && step.command != "release" && step.command != "pad")
                 throw std::runtime_error("Unknown live settings script command " + step.command);
             script.steps.push_back(std::move(step));
         }
@@ -1192,6 +1215,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     SDL_ShowCursor(SDL_DISABLE);
     std::optional<pusu::Gamepad> gamepad;
     if (!test && settings.gamepad) gamepad.emplace();
+    VirtualPad virtual_pad; // Live script "pad"; detached before the Gamepad closes.
     // Opt-in developer controls never change the profile saved by the menus.
     const char* keys_env=std::getenv("PUSU_LIGHTING_KEYS");
     const bool light_keys=renderer.vulkan()&&settings.ray_tracing&&settings.rt_quality&&
@@ -1379,6 +1403,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 }
                 else if (step.command == "press") { if (!live->action({step.key, {}, -1})) game.action({step.key, {}, -1}); }
                 else if (step.command == "await") {}
+                else if (step.command == "pad") virtual_pad.set(step.key, step.value == "down");
                 else if (step.command == "reset") { if (auto* vulkan = renderer.vulkan()) vulkan->restart_history(); }
                 else {
                     std::string error;

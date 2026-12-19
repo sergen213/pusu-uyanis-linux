@@ -10,7 +10,8 @@ in the running game, and the game's own frames (live-script "shot" every few fra
 
 Plans: walk (every menu element: original page lists and labels, left column, GELİŞMİŞ tabs, rows,
 keep prompt, YENİ SÜRÜM; tab results in result.json), walkA/walkB (its two halves), keys (keyboard
-walk), pages (every menu page with the pointer parked at --park), hud (two gameplay frames).
+walk), pad (gamepad walk through an SDL virtual gamepad, live script "pad"; sets gamepad=1),
+pages (every menu page with the pointer parked at --park), hud (two gameplay frames).
 The pointer mapping is measured from the game's drawn cursor (pixels per logical point in
 result.json, 1.4 at desktop scale 1.4). key=value arguments override --settings.
 """
@@ -110,9 +111,22 @@ def start_game(args, out, settings, script):
 
 
 def pages(args, out, settings, pointer, what):
-    """Every menu page (or, plan hud, two gameplay frames) with the pointer parked at --park."""
-    hud = args.plan == "hud"
-    if hud:
+    """Every menu page (or plan hud: two gameplay frames; plan pad: the gamepad walk) with the pointer
+    parked at --park."""
+    hud = args.plan in ("hud", "pad")
+    expected = ["hud1", "hud2"]
+    if args.plan == "pad":
+        # Shoulders switch tabs, the d-pad walks the focus over the tabs and rows, right on Pencere kipi
+        # opens the keep prompt, B answers No, B again goes back. A first release attaches the pad.
+        seq = ["rightshoulder", "rightshoulder", "leftshoulder"] + ["dpdown"] * 9 + ["dpright", "b", "b"]
+        script = ["300 menu gs_hazir", "305 pad back up", "320 shot p00_start"]
+        frame = 360
+        for i, b in enumerate(seq, 1):
+            script += [f"{frame} pad {b} down", f"{frame + 4} pad {b} up", f"{frame + 20} shot p{i:02d}_{b}"]
+            frame += 40
+        script.append(f"{frame} quit")
+        expected = [line.split()[-1] for line in script if " shot " in line]
+    elif hud:
         script = ["300 shot hud1", "420 shot hud2", "430 quit"]
     else:
         # The pointer moves once a menu is up: during play SDL holds it in relative mode.
@@ -137,7 +151,7 @@ def pages(args, out, settings, pointer, what):
         game.wait(150)
     finally:
         if game.poll() is None: game.kill()
-    missing = [p for p in (["hud1", "hud2"] if hud else PAGES) if not (out / f"{p}.png").exists()]
+    missing = [p for p in (expected if hud else PAGES) if not (out / f"{p}.png").exists()]
     if missing: raise SystemExit(f"{out}: missing {missing}")
 
 
@@ -146,7 +160,7 @@ def main():
     parser.add_argument("--game", required=True)
     parser.add_argument("--data", required=True)
     parser.add_argument("--settings", type=Path, help="base settings.ini (key=value arguments override it)")
-    parser.add_argument("--plan", default="walk", choices=[*PLANS, "pages", "hud"])
+    parser.add_argument("--plan", default="walk", choices=[*PLANS, "pages", "hud", "pad"])
     parser.add_argument("--width", type=int, required=True, help="private KWin output width in pixels")
     parser.add_argument("--height", type=int, required=True)
     parser.add_argument("--scale", type=float, default=1.0, help="its desktop scale")
@@ -168,7 +182,8 @@ def main():
     what = f"menu_pointer {args.plan} {out.name} out {kw_w}x{kw_h}@{kw_s} win {settings['width']}x{settings['height']} fs={settings['fullscreen']} {settings['renderer']} rt={settings['ray_tracing']} ui={settings.get('enhanced_ui', '0')}"
     pointer = build_pointer(Path(tempfile.mkdtemp(dir=out)))
     log_gpu(args, "start", what)
-    if args.plan in ("pages", "hud"):
+    if args.plan == "pad": settings["gamepad"] = "1"
+    if args.plan in ("pages", "hud", "pad"):
         try: pages(args, out, settings, pointer, what)
         finally: log_gpu(args, "end", what)
         return
