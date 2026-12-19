@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <memory>
@@ -199,7 +200,12 @@ void swap_owned(const fs::path& root, const fs::path& stage, const Owned& old_fi
             step("Setting the previous files aside");
         }
         if (fs::exists(root / manifest_name)) platform::move_path(root / manifest_name, backup / manifest_name);
+        // Checks only: PUSU_TEST_SWAP_FAIL_AFTER=N fails after N new files moved in (rollback test).
+        const char* fail_after = std::getenv("PUSU_TEST_SWAP_FAIL_AFTER");
+        std::size_t moved = 0;
         for (const auto& [name, hash] : new_files) {
+            if (fail_after && moved++ == std::size_t(std::strtoul(fail_after, nullptr, 10)))
+                fail("Test failure in the middle of the swap (PUSU_TEST_SWAP_FAIL_AFTER)");
             const auto target = root / relative_name(name);
             if (fs::exists(fs::symlink_status(target))) fail("A file appeared during installation: " + target.string());
             fs::create_directories(target.parent_path());

@@ -1,6 +1,8 @@
 # Windows x64 dependency pins for packaging/windows/sysroot.sh: kind sha256 file url
 # source: the same upstream archives (and hashes) as the AppImage recipes.
 # msys2: MSYS2 UCRT64 package closure, written by `sysroot.sh --resolve` from the repository database.
+# tool: MSYS2 build tools unpacked to ROOT/tools, not linked (makensis.exe builds the Setup.exe under Wine).
+# msys2src: MSYS2 source packages of the LGPL libraries the Windows release ships (source companion).
 source bda602e66efa78163a8c6d3280b984f75e680d6fe4d521761fa8d72c816e2e08 ffmpeg-6.1.7.tar.xz https://ffmpeg.org/releases/ffmpeg-6.1.7.tar.xz
 source 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165 SDL2-2.32.10.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz
 source 8f9058eda5d74235d98a96be0cdf64576063fb2eafa59eae1fdb1ed44ed4d171 libsdl2-image_2.8.2+dfsg.orig.tar.gz http://archive.ubuntu.com/ubuntu/pool/universe/libs/libsdl2-image/libsdl2-image_2.8.2+dfsg.orig.tar.gz
@@ -52,3 +54,12 @@ msys2 b07b34de1669e16cfd6743691914f5a66ad4013500bbf0e4c7a7644046ae7b1c mingw-w64
 msys2 7e4c5483916e2e8419c0804a570ddc1cf1e437f4ec88e245d8c4ebad8e30102d mingw-w64-ucrt-x86_64-xz-5.8.5-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-xz-5.8.5-1-any.pkg.tar.zst
 msys2 6fdf77245cf360cb487e5494178092fc6108fdc6271f8c058af84cf679be9356 mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-zlib-1.4-3-any.pkg.tar.zst
 msys2 d3595d9ea9f2f8dc40c497c7386a4a666479833d9b46cc3a4ea8b70cf524e0e5 mingw-w64-ucrt-x86_64-zstd-1.6.0-1-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-zstd-1.6.0-1-any.pkg.tar.zst
+tool d3a37a8df98b8da0369d501d30e434696e7bfdc36651cc5c006f1d7e3749636b mingw-w64-ucrt-x86_64-nsis-3.13-3-any.pkg.tar.zst https://repo.msys2.org/mingw/ucrt64/mingw-w64-ucrt-x86_64-nsis-3.13-3-any.pkg.tar.zst
+msys2src 9274d4857b4affb514160d96e7eef78008ded97986314dbfb6140a16d9ae6a3d mingw-w64-gcab-1.6-3.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-gcab-1.6-3.src.tar.zst
+msys2src cca0d0c8f60353faccc5ad40405240014e4a7ccc8b1c6ca9f4626aef3097d26e mingw-w64-gettext-1.0-1.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-gettext-1.0-1.src.tar.zst
+msys2src 027c3c5d2d4c60c78c06cd853a2b42f80881981ba4d2a08e1950f82e0524fe63 mingw-w64-glib2-2.90.2-2.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-glib2-2.90.2-2.src.tar.zst
+msys2src 6d02c275cdf7499071dd04ee4eaf26f1e96b1cb859def88ae35f9d5f0e14934e mingw-w64-libgsf-1.14.61-1.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libgsf-1.14.61-1.src.tar.zst
+msys2src ed46bb1b524ad9bd9d843091bf7b18ab23e5cd21fef6de743c8c943bdc11dabe mingw-w64-libiconv-1.19.1-1.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libiconv-1.19.1-1.src.tar.zst
+msys2src 0d8c964fc0a203bd982070c736e0fad9ca53db409c95e215b907f8a384d2e3ec mingw-w64-libidn2-2.3.8-5.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libidn2-2.3.8-5.src.tar.zst
+msys2src fb3b29814966cc85ae2e44a4e66f59336d38fa597f3262de960d20e3984756ea mingw-w64-libunistring-1.5-1.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-libunistring-1.5-1.src.tar.zst
+msys2src ce16d806d9795a1a64fddabb76519dad25239455cdb55965adf2ecc63f35a769 mingw-w64-msitools-0.106-4.src.tar.zst https://repo.msys2.org/mingw/sources/mingw-w64-msitools-0.106-4.src.tar.zst

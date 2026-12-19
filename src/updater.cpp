@@ -33,10 +33,13 @@
 namespace pusu {
 namespace {
 namespace fs = std::filesystem;
-#ifdef _WIN32 // platform: the portable ZIP is also the update payload
-constexpr std::string_view asset_name = "Pusu-Uyanis-Windows-x64.zip";
+#ifdef _WIN32 // platform: the portable ZIP Pusu-Windows-VERSION-x64.zip of the same release is the update payload
+std::string asset_name(const ReleaseVersion& version) {
+    return "Pusu-Windows-" + std::to_string(version[0]) + "." + std::to_string(version[1]) + "." +
+           std::to_string(version[2]) + "-x64.zip";
+}
 #else
-constexpr std::string_view asset_name = "Pusu-Uyanis-Linux-x86_64.AppImage";
+std::string asset_name(const ReleaseVersion&) { return "Pusu-Uyanis-Linux-x86_64.AppImage"; }
 #endif
 constexpr std::string_view repository_url = "https://github.com/sergen213/pusu-uyanis-linux/releases/download/";
 constexpr std::string_view metadata_url = "https://api.github.com/repos/sergen213/pusu-uyanis-linux/releases/latest";
@@ -299,7 +302,7 @@ Release parse_release(std::string_view json) {
     if (json_object_array_length(assets) > 1000) throw std::runtime_error("Too many GitHub release assets.");
     for (std::size_t i = 0; i < json_object_array_length(assets); ++i) {
         auto* asset = json_object_array_get_idx(assets, i);
-        if (text(member(asset, "name", json_type_string)) != asset_name) continue;
+        if (text(member(asset, "name", json_type_string)) != asset_name(result.version)) continue;
         if (found) throw std::runtime_error("Duplicate native AppImage release asset.");
         found = true;
         const auto size = json_object_get_int64(member(asset, "size", json_type_int));
@@ -312,7 +315,7 @@ Release parse_release(std::string_view json) {
             throw std::runtime_error("Release AppImage has no valid GitHub SHA256 digest.");
         result.sha256.erase(0, 7);
         result.url = text(member(asset, "browser_download_url", json_type_string));
-        if (result.url != download_base() + result.tag + "/" + std::string(asset_name))
+        if (result.url != download_base() + result.tag + "/" + asset_name(result.version))
             throw std::runtime_error("Release AppImage URL does not match the fixed public repository, tag and asset.");
         validate_url(result.url, false);
     }

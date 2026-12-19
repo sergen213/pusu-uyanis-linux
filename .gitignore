@@ -141,6 +141,11 @@
 !/packaging/windows/app.rc.in
 !/packaging/windows/pusu.manifest
 !/packaging/windows/make_zip.py
+!/packaging/windows/notices.py
+!/packaging/windows/release.sh
+!/packaging/windows/setup.nsi
+!/packaging/windows/Containerfile
+!/packaging/windows/README.txt
 
 # Never admit private work, caches or compiled Python, even inside source trees.
 **/.work/

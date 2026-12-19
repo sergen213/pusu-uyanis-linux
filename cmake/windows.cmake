@@ -2,6 +2,8 @@
 enable_language(RC)
 # <windows.h> without min/max macros or rarely used headers; Windows 10 API level.
 add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
+# Reproducible PE files: no link time stamp in the headers.
+add_link_options(-Wl,--no-insert-timestamp)
 # The exe icon: the packaged 256 px game icon (packaging/art/pusu.png) at the sizes Explorer uses.
 find_program(PUSU_MAGICK NAMES magick REQUIRED)
 set(PUSU_WIN_ICON "${CMAKE_BINARY_DIR}/pusu.ico")

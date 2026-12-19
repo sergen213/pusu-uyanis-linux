@@ -83,6 +83,18 @@ if [[ $(cat "$S/ucrt64.stamp" 2>/dev/null) != "$stamp" ]]; then
     echo "$stamp" > "$S/ucrt64.stamp"
 fi
 
+# Build tools (makensis.exe for the Setup.exe), kept apart from the link prefix.
+tools_stamp=$(grep '^tool ' "$lock" | sha256sum | cut -d' ' -f1)
+if [[ $(cat "$S/tools.stamp" 2>/dev/null) != "$tools_stamp" ]]; then
+    rm -rf "$S/tools"; mkdir -p "$S/tools"
+    while read -r kind sha file url; do
+        [[ $kind == tool ]] || continue
+        bsdtar -xf "$S/cache/$file" -C "$S/tools" --exclude .PKGINFO --exclude .BUILDINFO --exclude .MTREE \
+            --exclude .INSTALL --exclude 'usr/*'
+    done < "$lock"
+    echo "$tools_stamp" > "$S/tools.stamp"
+fi
+
 done_stamp() { # name inputs... -> true if already built from these exact inputs
     local name=$1; shift
     [[ $(cat "$S/pusu/.$name.done" 2>/dev/null) == "$(cat "$0" "$@" | sha256sum)" ]]

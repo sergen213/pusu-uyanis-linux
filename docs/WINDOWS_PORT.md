@@ -191,7 +191,7 @@ Windows-only code lives in `src/platform.hpp`, `src/platform_win32.cpp` and
 7. Settings file: `%APPDATA%\pusu\settings.ini`. Saves and caches:
    `%LOCALAPPDATA%\pusu\`. `XDG_*` variables still override both.
 8. **In-game update** (YENİ SÜRÜM, `src/updater.cpp`): the Windows ZIP
-   `Pusu-Uyanis-Windows-x64.zip` is an asset of the same GitHub release as the
+   `Pusu-Windows-VERSION-x64.zip` is an asset of the same GitHub release as the
    AppImage (tags stay `vX.Y.Z-linux`, so older Linux games keep updating). The
    game checks size and the SHA-256 GitHub publishes, unpacks `bin\` and
    `share\` into `%TEMP%\pusu-update-*`, starts the new `pusu-installer.exe
