@@ -860,6 +860,20 @@ void ParticleRuntime::State::rebuild() {
 ParticleRuntime::ParticleRuntime(AssetStore& assets, const MaterialLibrary& materials)
     : state_(std::make_unique<State>(assets, materials)) {}
 ParticleRuntime::~ParticleRuntime() = default;
+std::vector<std::string> ParticleRuntime::group_shaders(std::string_view definition) const {
+    std::vector<std::string> result;
+    const auto group = asset_name(definition, "particle/group/", ".txt");
+    if (!state_->assets.contains_optional_game_file(group)) return result;
+    authored_lines(state_->assets.text(group), [&](std::span<const std::string_view> words) {
+        auto member = identity(words[0]);
+        if (const auto extension = member.find(".txt"); extension != member.npos) member.resize(extension);
+        const auto path = asset_name(member, "particle/system/", ".txt");
+        if (!state_->assets.contains(path)) return;
+        for (const auto& construction : parse_definition(state_->assets.text(path)).constructions)
+            if (!construction.object && construction.name != "no_shader") result.push_back(construction.name);
+    });
+    return result;
+}
 void ParticleRuntime::create(std::string_view name, std::string_view definition, bool active,
                              Vec3 position, Vec3 emitter_size) {
     create(name, definition, active, position, emitter_size, {}, {});

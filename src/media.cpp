@@ -1,4 +1,6 @@
 #include "media.hpp"
+#include "loading_trace.hpp"
+#include <chrono>
 #include "resources.hpp"
 #include <SDL.h>
 #include <SDL_mixer.h>
@@ -892,6 +894,9 @@ struct Media::Impl {
     }
     auto chunk(std::string_view path){
         auto found=chunks.find(path);if(found!=chunks.end())return found;
+        const auto trace_start=std::chrono::steady_clock::now();
+        struct Trace { std::string_view path; std::chrono::steady_clock::time_point start;
+            ~Trace(){ if(pusu::loading_trace_enabled())pusu::loading_trace("sound decode %.*s %.1f ms",int(path.size()),path.data(),std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count()); } } trace{path,trace_start};
         auto bytes=assets.bytes(path);if(bytes.size()>static_cast<std::size_t>(std::numeric_limits<int>::max()))throw std::runtime_error("Sound is too large");
         auto* rw=SDL_RWFromConstMem(bytes.data(),static_cast<int>(bytes.size()));if(!rw)throw std::runtime_error(SDL_GetError());
         std::unique_ptr<Mix_Chunk,ChunkDeleter> loaded(Mix_LoadWAV_RW(rw,1));if(!loaded)throw std::runtime_error("Sound "+std::string(path)+": "+Mix_GetError());

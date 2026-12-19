@@ -1619,7 +1619,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             pusu::loading_trace("scene_preparer prepared");
             // Everything play can show later (the level's constructed materials: effects, decals, props;
             // every HUD panel, hit mask, crosshair, scope and font) loads now, under the picture.
-            state.renderer.preload(state.materials.constructed_instances(), state.interface.preload_quads());
+            if (!std::getenv("PUSU_AB_NOPRELOAD")) // temporary A/B switch for the hitch measurement
+                state.renderer.preload(state.game.preload_materials(), state.interface.preload_quads());
             pusu::loading_trace("scene_preparer preloaded");
             state.renderer.prepare_reflections(scene, bsp_path);
             pusu::loading_trace("scene_preparer end");

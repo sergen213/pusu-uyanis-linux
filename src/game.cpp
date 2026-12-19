@@ -1,4 +1,5 @@
 #include "game.hpp"
+#include <unordered_set>
 #include "interface.hpp"
 #include "media.hpp"
 #include "resources.hpp"
@@ -991,3 +992,19 @@ void Game::configure_corpse(Entity& e) {
     e.model.frustum_cull=false;refresh_membership(e); // 0041b010: BSP relink.
 }
 } // namespace pusu
+
+namespace pusu {
+std::vector<const Material*> Game::preload_materials() const {
+    auto result = materials_.constructed_instances();
+    std::unordered_set<const Material*> seen(result.begin(), result.end());
+    auto add = [&](std::string_view name, bool object_context) {
+        if (const auto* m = &materials_.resolve(name, object_context); seen.insert(m).second) result.push_back(m);
+    };
+    std::vector<std::string> decals, groups;
+    physical_materials_.visual_effects(decals, groups);
+    for (const auto& name : decals) add(name, true);
+    std::sort(groups.begin(), groups.end()); groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
+    for (const auto& group : groups) for (const auto& name : effects_.group_shaders(group)) add(name, false);
+    return result;
+}
+}
