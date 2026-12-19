@@ -107,6 +107,10 @@ public:
         std::string obstacle;
         float requested{}, travelled{};
     };
+    // A level or save load is queued for the next update.
+    bool load_pending() const noexcept { return !pending_level_.empty(); }
+    // Diagnostic (PUSU_LOADING_QUEUE): the script hosts' level queue.
+    void debug_queue_level(std::string name, bool image, bool checkpoint) { queue_level(std::move(name), image, checkpoint); }
     void begin_movement_trace() { movement_trace_.emplace(); }
     MovementTrace end_movement_trace() {
         auto trace=std::move(movement_trace_.value());

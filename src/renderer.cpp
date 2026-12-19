@@ -219,7 +219,10 @@ struct Renderer::State {
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);return t;
     }
-    static void check_framebuffer() {if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)throw std::runtime_error("OpenGL framebuffer incomplete");}
+    static void check_framebuffer() {
+        if(const auto status=glCheckFramebufferStatus(GL_FRAMEBUFFER);status!=GL_FRAMEBUFFER_COMPLETE)
+            throw std::runtime_error("OpenGL framebuffer incomplete (status 0x"+[&]{char text[16];std::snprintf(text,sizeof text,"%04x",status);return std::string(text);}()+")");
+    }
     void resize(int w,int h) {
         if(w<=0||h<=0)return;if(w==width&&h==height&&scene_fbo)return;
         release_targets();width=w;height=h;GLint maximum=1;glGetIntegerv(GL_MAX_SAMPLES,&maximum);samples=std::clamp(settings.msaa,1,maximum);
@@ -540,6 +543,10 @@ void Renderer::State::begin_generation(std::uint64_t next,const Level* next_leve
 }
 void Renderer::prepare_level(const Level& level,std::uint64_t generation,LevelProgress progress,void* context) {
     auto& s=*state_;s.begin_generation(generation,&level);s.world(&level,progress,context);
+}
+void Renderer::prepare_loading(std::span<const InterfaceQuad> interface) {
+    auto& s=*state_;
+    for(const auto& q:interface){if(q.font_atlas)s.preload_font(q.shader);else s.preload_material(q.shader,q.shader.find("textures")!=std::string_view::npos);}
 }
 void Renderer::render_loading(std::span<const InterfaceQuad> interface) {
     auto& s=*state_;if(s.width<=0||s.height<=0)return;

@@ -136,6 +136,8 @@ public:
     // bsp_path is the original world PL path; only its final .pl suffix is removed.
     void prepare_reflections(const RenderScene& scene,std::string_view bsp_path);
     void render_loading(std::span<const InterfaceQuad> interface);
+    // Loads the loading picture's textures without drawing (the loading hold may own the window).
+    void prepare_loading(std::span<const InterfaceQuad> interface);
     void after_present(const RenderScene& scene,std::span<const InterfaceQuad> interface={});
 private:
     struct State;

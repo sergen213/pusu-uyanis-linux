@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <cstdio>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <functional>
@@ -19,6 +20,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "present_dump.hpp"
 namespace pusu {
 namespace {
 std::FILE* loading_trace_file() noexcept {
@@ -35,9 +37,43 @@ void loading_trace(const char* format,...) {
     if(!file)return;
     static const auto origin=std::chrono::steady_clock::now();
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-origin).count();
+    flockfile(file); // the frame-generation pacing thread logs too
     std::fprintf(file,"%10.3f ",ms);
     va_list args;va_start(args,format);std::vfprintf(file,format,args);va_end(args);
     std::fputc('\n',file);std::fflush(file);
+    funlockfile(file);
+}
+namespace {
+std::FILE* present_dump_file() noexcept {
+    static std::FILE* file=[]{
+        const char* path=std::getenv("PUSU_PRESENT_DUMP");
+        return path&&*path?std::fopen(path,"wb"):nullptr;
+    }();
+    return file;
+}
+}
+bool present_dump_enabled() noexcept { return present_dump_file()!=nullptr; }
+std::uint32_t present_dump_next() noexcept { static std::atomic<std::uint32_t> seq{}; return ++seq; }
+void present_dump_write(std::uint32_t seq,PresentKind kind,const std::uint8_t* rgba,std::size_t row_pitch,bool bottom_up) {
+    auto* file=present_dump_file();
+    if(!file)return;
+    constexpr auto w=present_dump_width,h=present_dump_height;
+    std::vector<std::uint8_t> rgb(std::size_t(w)*h*3);
+    double sum{};
+    for(std::uint32_t y=0;y<h;++y) {
+        const auto* row=rgba+std::size_t(bottom_up?h-1-y:y)*row_pitch;
+        for(std::uint32_t x=0;x<w;++x) {
+            auto* out=&rgb[(std::size_t(y)*w+x)*3];
+            out[0]=row[x*4];out[1]=row[x*4+1];out[2]=row[x*4+2];
+            sum+=.299*out[0]+.587*out[1]+.114*out[2];
+        }
+    }
+    const std::uint32_t header[5]{0x504d4450u,seq,std::uint32_t(kind),w,h};
+    flockfile(file);
+    std::fwrite(header,sizeof header,1,file);std::fwrite(rgb.data(),rgb.size(),1,file);std::fflush(file);
+    funlockfile(file);
+    static constexpr const char* names[]{"loading","native","generated"};
+    loading_trace("dump seq=%u kind=%s luma=%.2f",seq,names[std::uint32_t(kind)],sum/(double(w)*h));
 }
 namespace {
 char ascii_lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + ('a'-'A')) : c; }
