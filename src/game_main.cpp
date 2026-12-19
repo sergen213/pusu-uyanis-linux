@@ -29,6 +29,7 @@
 #include <iterator>
 #include <iostream>
 #include <map>
+#include <set>
 #include <memory>
 #include <optional>
 #include <span>
@@ -1068,7 +1069,8 @@ struct LiveScript {
             words >> step.key >> step.value;
             if (step.command != "set" && step.command != "shot" && step.command != "save" && step.command != "quit" &&
                 step.command != "menu" && step.command != "reset" && step.command != "press" && step.command != "await" &&
-                step.command != "memory" && step.command != "key" && step.command != "slowest")
+                step.command != "memory" && step.command != "key" && step.command != "slowest" &&
+                step.command != "hold" && step.command != "release")
                 throw std::runtime_error("Unknown live settings script command " + step.command);
             script.steps.push_back(std::move(step));
         }
@@ -1241,6 +1243,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     std::optional<SwitchTiming> timing;
     std::deque<double> recent_ms;
     double slowest_ms = 0; // Live scripts: slowest frame since the last "slowest" command.
+    std::set<std::string> held_actions; // Live scripts: game actions held down ("hold"/"release").
     Uint64 frame_counter = SDL_GetPerformanceCounter();
     previous = SDL_GetPerformanceCounter();
     const auto frequency = SDL_GetPerformanceFrequency();
@@ -1372,6 +1375,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                     std::cerr << "Live slowest " << step.key << ": " << slowest_ms << " ms; retry checkpoint '" << game.retry_checkpoint() << "'\n";
                     slowest_ms = 0;
                 }
+                else if (step.command == "hold") held_actions.insert(step.key);
+                else if (step.command == "release") held_actions.erase(step.key);
                 else if (step.command == "key") { // Press and release a key (SDL scancode name), as the player would.
                     const auto code = SDL_GetScancodeFromName(step.key.c_str());
                     if (code == SDL_SCANCODE_UNKNOWN) throw std::runtime_error("Unknown key " + step.key);
@@ -1424,7 +1429,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (forward==SDL_SCANCODE_UNKNOWN) throw std::runtime_error("No forward key");
                 replay.at(forward)=1;
             }
-            const auto keyboard=test ? std::span<const Uint8>(replay) : std::span<const Uint8>(keys, std::size_t(count));
+            if (!test && !held_actions.empty()) { // Live script: keys held like a player would.
+                std::copy_n(keys, std::min<std::size_t>(std::size_t(count), replay.size()), replay.begin());
+                for (const auto& action : held_actions)
+                    if (const auto key = interface.binding(action); key != SDL_SCANCODE_UNKNOWN) replay.at(key) = 1;
+            }
+            const auto keyboard=test || !held_actions.empty() ? std::span<const Uint8>(replay) : std::span<const Uint8>(keys, std::size_t(count));
             const auto down = [&](std::string_view action) { return interface.action_down(action, keyboard, buttons); };
             input.forward_down = down("forward"); input.backward_down = down("back");
             input.right_down = down("right"); input.left_down = down("left");

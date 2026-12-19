@@ -249,6 +249,10 @@ For the tested import, replace `--opening-audio` with `--restored-dialogue` in t
 
 After the death animation finishes, release Return, keypad Enter or the active controller’s Back (Select) button to reload the last ordinary checkpoint saved or loaded this session. Escape opens the menu. Continue resumes the current scene when a level is already active.
 
+### Checkpoint files
+
+A checkpoint's snapshot is taken at the moment the level script saves it, exactly as before; the file itself (temporary file, fsync, rename, folder fsync) is written by a background thread (`CheckpointWriter` in `src/game_save.cpp`), so a slow or busy disk never stalls a frame. Files are written one after another in the order they were saved. Every load (death retry, OYUN YÜKLE, OYUNA DEVAM), the saved-game list and quitting first wait for pending writes (`wait_for_save_writes`). A failed write stops the game with the same error as before, one frame later, without the "Oyun kaydedildi..." line and with the previous retry checkpoint. `PUSU_TEST_SAVE_DELAY_MS=N` delays every checkpoint write by N ms for tests; `build/bin/check_interface "$ASSET_ROOT"` measures it (600 ms writes: no frame waits, a load right after the save reads the new file, the bytes equal the old synchronous path, two saves land in order, death retry during a pending write works).
+
 ### Display and input options
 
 AYARLAR › GELİŞMİŞ › Ekran lists displays and fullscreen modes from SDL and applies them at once, with a 15-second confirmation.

@@ -2483,7 +2483,13 @@ std::pair<std::string,std::string> Game::save_bytes(SnapshotPurpose purpose) con
     writer.bytes(reinterpret_cast<const char*>(digest.data()),digest.size());
     return {std::move(output).str(),std::move(payload).str()};
 }
-void wait_for_save_writes() { checkpoint_writer().wait(); }
+void wait_for_save_writes() {
+    auto& writer=checkpoint_writer();
+    const auto began=std::chrono::steady_clock::now();
+    writer.wait();
+    const double waited=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+    if(writer.delay.count()>0&&waited>1)std::cerr<<"Waited "<<waited<<" ms for pending checkpoint writes (test delay)\n";
+}
 void Game::report_save_failure() {
     // A failed checkpoint write ends the game with the same error the synchronous
     // write threw from the checkpoint_save host; the retry point stays the previous one.
