@@ -907,7 +907,9 @@ struct VrrKeeper {
         last = now;
         const int hz = forced_hz > 0 ? forced_hz : display_hz;
         // On below 64 fps, off again above 75 fps: no copies while the frame rate is far from the floor.
+        const bool was = on;
         on = !disabled && hz >= 120 && interval_ms > (on ? 1000.0 / 75 : 1000.0 / 64);
+        if (on != was) pusu::loading_trace("gameplay keepalive %s: display %d Hz, frame %.1f ms", on ? "on" : "off", hz, interval_ms);
         if (!on) return std::chrono::nanoseconds{0};
         // One repeat halfway between frames (evenly spaced), never more often than the display refreshes
         // and never a gap longer than 1/56 s.
