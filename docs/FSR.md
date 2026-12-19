@@ -47,30 +47,33 @@ The [AMD source](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree
 
 ## Video memory
 
-Measured 2026-12-18 on RX 7900 XTX (RADV, Mesa 26.3.2), chapter 2, owner settings, each run alone on the GPU. MiB of this process's video memory (kernel DRM accounting), steady state; VSync off / on. FSR uses the Performance preset; "off" renders at 100 %.
+Measured on RX 7900 XTX (RADV, Mesa 26.3.2), chapter 2, owner settings, each run alone on the GPU. MiB of this process's video memory (kernel DRM accounting), steady state; VSync off / on. FSR uses the Performance preset; "off" renders at 100 %.
 
-| Output | Ray tracing | FSR off | Upscaling | Upscaling + frame generation |
-|---|---|---|---|---|
-| 1920 × 1080 | off | 215 / 215 | 1283 / 1283 | 2343 / 2340 |
-| 1920 × 1080 | on | 507 / 507 | 1519 / 1519 | 2569 / 2571 |
-| 3840 × 2160 | off | 507 / 508 | 1738 / 1740 | 2952 / 2955 |
-| 3840 × 2160 | on | 1053 / 1053 | 2037 / 2045 | 3238 / 3246 |
+| Output | Ray tracing | FSR off | Upscaling | Upscaling + frame generation | Before the pool fix (VSync on): upscaling / + frame generation |
+|---|---|---|---|---|---|
+| 1920 × 1080 | off | 219 / 215 | 294 / 284 | 337 / 344 | 1283 / 2340 |
+| 1920 × 1080 | on | 509 / 507 | 520 / 520 | 566 / 573 | 1519 / 2571 |
+| 3840 × 2160 | off | 507 / 508 | 749 / 742 | 952 / 957 | 1740 / 2955 |
+| 3840 × 2160 | on | 1053 / 1053 | 1038 / 1046 | 1248 / 1248 | 2045 / 3246 |
 
-One object explains almost all of the extra memory: the descriptor pool that AMD's Vulkan backend (`third_party/fidelityfx/backend/vk/ffx_vk.cpp`, `CreateBackendContextVK`) creates for the shared backend. It reserves 512 resources × 200 passes × 4 queued frames × 10 uses per pass for every effect context, for six descriptor types: 16 384 000 descriptors per type with frame generation (4 contexts), half that for upscaling alone (2 contexts). RADV backs a pool with video memory, 128 bytes per row of the six types, so the pool takes **2000 MiB** with frame generation and **1000 MiB** with upscaling alone, at every resolution. The effects actually take 1160 descriptor sets holding 11 160 descriptors from it (440 sets and 4440 descriptors without generation), about 0.3 MiB. Upstream SDK 1.1.4 used 50 passes; the value went to 200 for ML frame interpolation, which Pusu does not build.
+AMD's Vulkan backend (`third_party/fidelityfx/backend/vk/ffx_vk.cpp`, `CreateBackendContextVK`) used to create its shared descriptor pool for 512 resources × 200 passes × 4 queued frames × 10 uses per pass for every effect context. RADV backs a pool with video memory, so that pool took **2000 MiB** with frame generation (4 contexts) and **1000 MiB** with upscaling alone (2 contexts), at every resolution, while the effects take 1160 descriptor sets holding 11 160 descriptors from it (440 sets and 4440 descriptors without generation). The pool is now sized for the effects Pusu builds (see [changes to AMD source](FSR_SDK.md#changes-to-amd-source)): 640 sets and 5120 descriptors of each type per context, 2.2 MiB with frame generation. That is 2.2× the sets and at least 5× every descriptor type the effects use. The peak is the same in every option the game offers: all quality modes, HDR and SDR, ray tracing on and off, ray-tracing debug views, live frame-generation and resolution changes, because every pass's sets are taken when its pipeline is created. A pool that is too small fails FSR context creation and the game stops with `FSR 3.1.6 upscaler creation failed (-2147483635)`, at start and on a live change (tested with a build sized for one pipeline per context).
 
 The rest matches what AMD documents for the Performance preset (Radeon RX 7900 XTX, DirectX 12: 120 MB at 1080p, 427 MB at 2160p for upscaling plus generation):
 
 | Resource | 1920 × 1080 | 3840 × 2160 |
 |---|---|---|
 | AMD upscaler, optical flow and interpolation images | 95 MiB (61 without generation) | 347 MiB (227) |
+| AMD descriptor pool | 2.2 MiB (1.1) | 2.2 MiB (1.1) |
 | Pusu inputs at world size (depth, motion, reactive) | 6 MiB | 20 MiB |
 | Pusu FP16 upscaler output and composition image | 32 MiB | 128 MiB |
 | Pusu HUD-free image, interpolated image, generated image with UI (frame generation only) | 25 MiB | 96 MiB |
 | AMD constant ring (host memory, not video memory) | 12.5 MiB (6.3) | 12.5 MiB (6.3) |
 
-Upscaling also shrinks the world targets to the internal size, which is why the 2160p ray-traced row grows less than the pool alone. VSync changes nothing: the swapchain has four images in both modes (40 MiB at 1080p, 136 MiB at 2160p). Twenty live frame-generation off/on cycles and twenty 1920 × 1080 ↔ 1280 × 720 window changes return to the same figure every time (2571 / 1519 MiB; 2571 / 2425 MiB); the old pool is freed before the new one is made, so a switch never holds both.
+All of these are at the exact internal or output size, one copy each, and freed when frame generation or FSR is turned off. Upscaling also shrinks the world targets to the internal size, so at 2160p with ray tracing upscaling uses less memory than native rendering. VSync changes nothing: the swapchain has four images in both modes (40 MiB at 1080p, 136 MiB at 2160p). Twenty live frame-generation off/on cycles and twenty 1920 × 1080 ↔ 1280 × 720 window changes return to the same figure every time (572 / 520 MiB; 572 / 426 MiB).
 
-Repeat with `checks/fsr_vram.py run build/bin/pusu-game "$ASSET_ROOT" OUT` (24 cases, each in its own private KWin, one at a time). It preloads `checks/vram_trace.c`, which logs every Vulkan memory allocation, image, buffer, descriptor pool and swapchain with sizes and callers; nothing changes in the game binary. `checks/fsr_vram.py report OUT/CASE/trace.txt --binary build/bin/pusu-game` prints the table for one run.
+`ctest -R fsr_vram` creates the effects without a window for 1080p and 2160p, with and without frame generation, and fails when video memory grows by more than AMD's documented figure plus 32 MiB (for the descriptor pool, compiled shaders and allocation rounding). With the old pool it reports 1061 to 2350 MiB against bounds of 93 to 439 MiB.
+
+Repeat the table with `checks/fsr_vram.py run build/bin/pusu-game "$ASSET_ROOT" OUT` (24 cases, each in its own private KWin, one at a time). It preloads `checks/vram_trace.c`, which logs every Vulkan memory allocation, image, buffer, descriptor pool (with the descriptors actually handed out) and swapchain with sizes and callers; nothing changes in the game binary. `checks/fsr_vram.py report OUT/CASE/trace.txt --binary build/bin/pusu-game` prints the table for one run.
 
 ## Reproduction
 
