@@ -885,36 +885,26 @@ struct FrameDump {
     }
 };
 
-// Adaptive-sync floor in play. With VRR (KWin's default for fullscreen) a panel shows each image until
-// the next one; below its range (48 Hz on the owner's monitor) it switches to frame multiplication,
-// and a frame rate hovering at that line flickers in brightness (4K owner settings: ~47 fps at the
-// Mahzen lamp). Near the line, ask the renderer to present every frame again so no gap between
-// presentations exceeds 1/56 s; frame content, game logic and input are untouched. Only on displays
-// fast enough for the doubled rate (>= 120 Hz; PUSU_DISPLAY_HZ overrides for tests, PUSU_VRR_KEEPALIVE=0
-// turns it off).
-struct VrrKeeper {
-    std::chrono::steady_clock::time_point last{};
-    double interval_ms{};
-    bool on{};
-    int forced_hz = [] { const char* value = std::getenv("PUSU_DISPLAY_HZ"); return value && *value ? std::atoi(value) : 0; }();
-    bool disabled = [] { const char* value = std::getenv("PUSU_VRR_KEEPALIVE"); return value && std::string_view(value) == "0"; }();
-    std::chrono::nanoseconds gap(int display_hz) {
-        const auto now = std::chrono::steady_clock::now();
-        if (last != std::chrono::steady_clock::time_point{}) {
-            const double ms = std::chrono::duration<double, std::milli>(now - last).count();
-            interval_ms = interval_ms <= 0 || ms > 250 ? std::min(ms, 250.0) : interval_ms * 0.9 + ms * 0.1;
-        }
-        last = now;
-        const int hz = forced_hz > 0 ? forced_hz : display_hz;
-        // On below 64 fps, off again above 75 fps: no copies while the frame rate is far from the floor.
-        const bool was = on;
-        on = !disabled && hz >= 120 && interval_ms > (on ? 1000.0 / 75 : 1000.0 / 64);
-        if (on != was) pusu::loading_trace("gameplay keepalive %s: display %d Hz, frame %.1f ms", on ? "on" : "off", hz, interval_ms);
-        if (!on) return std::chrono::nanoseconds{0};
-        // One repeat halfway between frames (evenly spaced), never more often than the display refreshes
-        // and never a gap longer than 1/56 s.
-        const double gap_ms = std::clamp(interval_ms / 2, 1000.0 / hz, 1000.0 / 56);
-        return std::chrono::nanoseconds(std::int64_t(gap_ms * 1e6));
+// Frame-rate cap ("Kare sınırı", settings frame_rate_cap). With adaptive sync a panel shows each image
+// until the next one; a frame rate swinging across the panel's floor (48 Hz on the owner's monitor:
+// ~47 fps at the Mahzen lamp) flickers in brightness, a steady rate does not - the driver's own frame
+// multiplication handles a steady rate below the floor. Each native frame is presented on a fixed
+// clock: sleep to just before its slot, then wait out the rest precisely. With frame generation this
+// caps the rendered rate; the generated midpoints fall in between. A frame later than its slot goes at
+// once and the clock restarts from it.
+struct FrameCap {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point next{};
+    void wait(int hz) {
+        if (hz <= 0) { next = {}; return; }
+        const auto period = std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(1.0 / hz));
+        const auto now = Clock::now();
+        if (next == Clock::time_point{} || now > next + period / 2) next = now;
+        // The scheduler may oversleep by up to a millisecond or so: sleep short, then yield to the slot.
+        const auto margin = std::chrono::microseconds(1500);
+        if (next - now > margin) std::this_thread::sleep_until(next - margin);
+        while (Clock::now() < next) std::this_thread::yield();
+        next += period;
     }
 };
 // PUSU_STALL_LOG=<ms>: print where the time went in every main-loop pass longer than <ms>.
@@ -1696,7 +1686,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
     StallTrace stall;
-    VrrKeeper vrr_keeper;
+    FrameCap frame_cap;
     while (!closing && !game.wants_quit()) {
         stall.finish();
         stall.begin();
@@ -1916,6 +1906,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         } else capture_screen = false;
         input.pause = pause;
         stall.mark("input");
+        if (pusu::loading_trace_enabled()) pusu::loading_trace("frame input"); // input-to-screen latency
         refresh_game_size();
         // Completion callbacks may replace scene/UI storage; finish them before borrowing draw data.
         const auto media_start = CameraProbe::Clock::now();
@@ -1974,13 +1965,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         const auto trace_render_start = CameraProbe::Clock::now();
-        // Presentation keepalive in play (see VrrKeeper). A queued load may keep this frame on screen
-        // (private checkpoints): OpenGL keeps a copy then.
-        // PUSU_FRAME_DELAY_MS=<ms>: diagnostic, stretch each frame on the CPU (keepalive checks on a fast GPU).
-        static const int frame_delay_ms = [] { const char* value = std::getenv("PUSU_FRAME_DELAY_MS"); return value && *value ? std::atoi(value) : 0; }();
-        if (frame_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(frame_delay_ms));
-        // OpenGL can only repeat while the window is free, which play never leaves it: Vulkan only.
-        renderer.set_present_keepalive(renderer.vulkan() ? vrr_keeper.gap(renderer.display_refresh_hz()) : std::chrono::nanoseconds{0});
+        // Presentation keepalive is for loads only: off in play (no copies, no repeats). A queued
+        // load may keep this frame on screen (private checkpoints): OpenGL keeps a copy then.
+        renderer.set_present_keepalive(std::chrono::nanoseconds{0});
         renderer.keep_presented_copy(game.load_pending());
         renderer.render(scene, interface.draw_data());
         const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);
@@ -2007,6 +1994,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
         if (frame_dump && camera_probe.driving) frame_dump.capture(window, renderer.vulkan(), camera_probe.phase, scene);
         stall.mark("capture");
+        frame_cap.wait(settings.frame_rate_cap);
         const bool presented = renderer.present();
         stall.mark("present");
         // 0042f3f0/0042edf0 restart the frame clock when loading ends. Our first frame after a
