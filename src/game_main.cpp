@@ -481,6 +481,7 @@ public:
         if(copy&&!gl_hold_)gl_hold_.emplace(window_.get(),window_.context(),gl_vsync_);
         if(copy)gl_hold_->capture(width,height);else if(gl_hold_)gl_hold_->forget();
         SDL_GL_SwapWindow(window_.get());
+        pusu::log_present('g');
         if(pusu::loading_trace_enabled())pusu::loading_trace("present gl");
         if(copy&&gl_keepalive_.count()>0)gl_hold_->start(gl_vsync_,gl_keepalive_);
         return true;
@@ -878,6 +879,32 @@ struct FrameDump {
     }
 };
 
+// Adaptive-sync floor in play. With VRR (KWin's default for fullscreen) a panel shows each image until
+// the next one; below its range (48 Hz on the owner's monitor) it switches to frame multiplication,
+// and a frame rate hovering at that line flickers in brightness (4K owner settings: ~47 fps at the
+// Mahzen lamp). Near the line, ask the renderer to present every frame again so no gap between
+// presentations exceeds 1/56 s; frame content, game logic and input are untouched. Only on displays
+// fast enough for the doubled rate (>= 120 Hz; PUSU_DISPLAY_HZ overrides for tests, PUSU_VRR_KEEPALIVE=0
+// turns it off).
+struct VrrKeeper {
+    std::chrono::steady_clock::time_point last{};
+    double interval_ms{};
+    bool on{};
+    int forced_hz = [] { const char* value = std::getenv("PUSU_DISPLAY_HZ"); return value && *value ? std::atoi(value) : 0; }();
+    bool disabled = [] { const char* value = std::getenv("PUSU_VRR_KEEPALIVE"); return value && std::string_view(value) == "0"; }();
+    std::chrono::nanoseconds gap(int display_hz) {
+        const auto now = std::chrono::steady_clock::now();
+        if (last != std::chrono::steady_clock::time_point{}) {
+            const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+            interval_ms = interval_ms <= 0 || ms > 250 ? std::min(ms, 250.0) : interval_ms * 0.9 + ms * 0.1;
+        }
+        last = now;
+        const int hz = forced_hz > 0 ? forced_hz : display_hz;
+        // On below 64 fps, off again above 75 fps: no copies while the frame rate is far from the floor.
+        on = !disabled && hz >= 120 && interval_ms > (on ? 1000.0 / 75 : 1000.0 / 64);
+        return on ? std::chrono::nanoseconds(1'000'000'000 / 56) : std::chrono::nanoseconds{0};
+    }
+};
 // PUSU_STALL_LOG=<ms>: print where the time went in every main-loop pass longer than <ms>.
 struct StallTrace {
     using Clock = std::chrono::steady_clock;
@@ -1657,6 +1684,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     const auto frequency = SDL_GetPerformanceFrequency();
     if (!frequency) throw std::runtime_error("SDL performance timer has no frequency");
     StallTrace stall;
+    VrrKeeper vrr_keeper;
     while (!closing && !game.wants_quit()) {
         stall.finish();
         stall.begin();
@@ -1934,9 +1962,13 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         const auto trace_render_start = CameraProbe::Clock::now();
-        // Presentation keepalive in play: off (LightFlicker's gameplay policy goes here). A queued
-        // load may keep this frame on screen (private checkpoints): OpenGL keeps a copy then.
-        renderer.set_present_keepalive(std::chrono::nanoseconds{0});
+        // Presentation keepalive in play (see VrrKeeper). A queued load may keep this frame on screen
+        // (private checkpoints): OpenGL keeps a copy then.
+        // PUSU_FRAME_DELAY_MS=<ms>: diagnostic, stretch each frame on the CPU (keepalive checks on a fast GPU).
+        static const int frame_delay_ms = [] { const char* value = std::getenv("PUSU_FRAME_DELAY_MS"); return value && *value ? std::atoi(value) : 0; }();
+        if (frame_delay_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(frame_delay_ms));
+        // OpenGL can only repeat while the window is free, which play never leaves it: Vulkan only.
+        renderer.set_present_keepalive(renderer.vulkan() ? vrr_keeper.gap(renderer.display_refresh_hz()) : std::chrono::nanoseconds{0});
         renderer.keep_presented_copy(game.load_pending());
         renderer.render(scene, interface.draw_data());
         const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);

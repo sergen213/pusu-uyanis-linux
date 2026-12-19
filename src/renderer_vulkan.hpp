@@ -15,6 +15,8 @@ struct VulkanCapabilities {
     std::string vendor,renderer,version,error;
 };
 VulkanCapabilities query_vulkan_capabilities(SDL_Window* window);
+// Diagnostic present log (PUSU_PRESENT_LOG), shared by every presentation path and OpenGL.
+void log_present(char kind) noexcept;
 // Concrete Vulkan 1.2 backend; never creates a GL context or falls back to GL.
 // The SDL Vulkan window must outlive this renderer. Scene/UI inputs are borrowed
 // only for each synchronous call; submitted buffers/descriptors are backend-owned.
