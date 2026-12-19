@@ -31,6 +31,8 @@ struct Settings {
     bool bloom{true}, ray_tracing{true};
     // Vulkan-only preferences survive OpenGL launches without affecting GL.
     int render_scale{100}; // Percentage of each drawable dimension for the 3D scene.
+    // Steady frame-rate cap ("Kare sınırı"): 0 off, else frames per second (20..360).
+    int frame_rate_cap{};
     bool ray_shadows{true}, ray_reflections{true}, ray_ao{}, ray_gi{}, ray_gi_second_bounce{}, ray_gi_filter{}, ray_contacts{}, ray_area_lights{}, ray_ao_filter{}, hdr_tonemapping{true}, temporal_upscale{};
     // Physical pipeline only (rt_quality 1-5): shadows cast by characters and
     // objects, and light from muzzle flashes and explosions.

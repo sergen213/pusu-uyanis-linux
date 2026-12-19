@@ -271,6 +271,33 @@ bool pusu_ao_tap(ivec2 pixel,ivec2 size,vec3 normal,float depth,out vec4 guide,o
            abs(abs(guide.y)-depth)<=clamp(depth*0.003,0.03,1.0)&&
            dot(normal,pusu_ao_unpack(guide.z))>0.985;
 }
+// The previous frame's estimate at this receiver: bilinear over the matching history texels.
+// False when the pixel is off the previous view, moved too far, or no texel matches.
+bool pusu_ao_history(vec3 position,vec3 normal,out vec3 irradiance,out float visibility,out float age) {
+    irradiance=vec3(0);visibility=0.0;age=0.0;
+    vec4 clip=frame.ao_previous_projection*vec4(position,1);
+    if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||any(greaterThan(abs(clip.xyz),vec3(clip.w))))return false;
+    ivec2 size=textureSize(images[frame.ao.x],0);
+    // Material vertex clip Z is remapped to [0,w]. Vulkan viewport height is negative.
+    vec2 uv=clip.xy/clip.w*vec2(0.5,-0.5)+0.5;
+    if(length(uv-gl_FragCoord.xy/vec2(size))>0.12)return false;
+    vec2 pixel=uv*vec2(size)-0.5;
+    ivec2 base=ivec2(floor(pixel));
+    vec2 phase=fract(pixel);
+    float sum=0.0,weight=0.0;
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
+        vec4 old;vec3 rgb;
+        if(!pusu_ao_tap(base+ivec2(x,y),size,normal,clip.w,old,rgb))continue;
+        float w=(x==0?1.0-phase.x:phase.x)*(y==0?1.0-phase.y:phase.y);
+        irradiance+=w*rgb;
+        sum+=w*fract(old.x)*2.0;
+        age+=w*floor(old.x);
+        weight+=w;
+    }
+    if(weight<0.25)return false;
+    irradiance/=weight;visibility=sum/weight;age=round(age/weight);
+    return true;
+}
 vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     vec3 normal=pusu_ray_unit(face);
     if(dot(normal,normal)==0.0||!pusu_finite(position)||
@@ -294,6 +321,17 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     if(frame.ao.w!=0u&&frame.transport.x<=3u&&
        (instances[draw.instance].metadata.w&16u)==0u)
         receiverSamples=max(1,int(frame.transport.z)/2);
+    // Half the paths: once a pixel's history has settled (8 frames), it traces on alternate frames in a
+    // checkerboard of 8x8 tiles (whole shader waves, so the skipped half really costs nothing) that
+    // flips every frame, and carries its reprojected estimate forward in between. Each pixel still adds
+    // a new path every second frame; the bounce pass was the largest cost of the frame (5 of 21 ms at 4K).
+    if(frame.ao.y!=0u&&frame.ao.w!=0u&&frame.transport.x<=3u&&(instances[draw.instance].metadata.w&16u)==0u&&
+       (((uint(gl_FragCoord.x)>>3)+(uint(gl_FragCoord.y)>>3)+frame.ao.z)&1u)!=0u) {
+        vec3 kept;float visibility,age;
+        if(pusu_ao_history(position,normal,kept,visibility,age)&&age>=8.0)
+            return pusu_encode_receiver(vec4(min(age+1.0,30.0)+0.5*visibility,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
+                                             float(instances[draw.instance].metadata.x+1u)),kept);
+    }
 #endif
     float current=pusu_ray_ambient_visibility(position,face,diffuse);
     vec4 result=vec4(1.0+0.5*current,1.0/gl_FragCoord.w,pusu_ao_pack(normal),
@@ -304,40 +342,20 @@ vec4 pusu_ao_receiver(vec3 position,vec3 face) {
     // Bounce light is the whole ambient term on this path, so its estimate
     // is accumulated over frames below like the legacy signal.
 #endif
-    vec4 clip=frame.ao_previous_projection*vec4(position,1);
-    if(!(clip.w>0.0)||any(isnan(clip))||any(isinf(clip))||any(greaterThan(abs(clip.xyz),vec3(clip.w))))return pusu_encode_receiver(result,diffuse);
-    ivec2 size=textureSize(images[frame.ao.x],0);
-    // Material vertex clip Z is remapped to [0,w]. Vulkan viewport height is negative.
-    vec2 uv=clip.xy/clip.w*vec2(0.5,-0.5)+0.5;
-    if(length(uv-gl_FragCoord.xy/vec2(size))>0.12)return pusu_encode_receiver(result,diffuse);
-    vec2 pixel=uv*vec2(size)-0.5;
-    ivec2 base=ivec2(floor(pixel));
-    vec2 phase=fract(pixel);
-    vec3 irradiance=vec3(0);
-    float sum=0.0,weight=0.0,age=0.0;
-    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
-        vec4 old;vec3 rgb;
-        if(!pusu_ao_tap(base+ivec2(x,y),size,normal,clip.w,old,rgb))continue;
-        float w=(x==0?1.0-phase.x:phase.x)*(y==0?1.0-phase.y:phase.y);
-        irradiance+=w*rgb;
-        sum+=w*fract(old.x)*2.0;
-        age+=w*floor(old.x);
-        weight+=w;
-    }
-    if(weight<0.25)return pusu_encode_receiver(result,diffuse);
-    float previous=sum/weight;
+    vec3 irradiance;float previous,age;
+    if(!pusu_ao_history(position,normal,irradiance,previous,age))return pusu_encode_receiver(result,diffuse);
     // A moving blocker can change visibility even on a stationary receiver.
     float delta=abs(current-previous);
 #ifdef PUSU_PHYSICAL
     // One or two rays per frame differ from their own mean by more than any
     // moving blocker; geometry, depth and normal tests reject stale history.
-    float count=min(round(age/weight)+1.0,30.0);
+    float count=min(age+1.0,30.0);
 #else
     if(delta>0.15)return pusu_encode_receiver(result,diffuse);
-    float count=min(round(age/weight)+1.0,delta>0.075?4.0:24.0);
+    float count=min(age+1.0,delta>0.075?4.0:24.0);
 #endif
     if(frame.ao.w!=0u) {
-        vec3 prior=irradiance/weight;
+        vec3 prior=irradiance;
         float change=length(prior-diffuse);
 #ifdef PUSU_PHYSICAL
         // A single path can return a sunlit wall or nothing. Rejecting on
