@@ -2585,6 +2585,15 @@ void Game::load_checkpoint(const std::filesystem::path& source) {
     const auto name=source.stem().string();
     if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
 }
+void Game::show_save_picture(std::string_view save_name) {
+    loading_shader_.clear();
+    keep_frame_loading_=!save_name.empty()&&save_name.front()=='_';
+    if(!save_name.empty()&&save_name.front()!='_') {
+        auto sequence=actors_.random_state();
+        loading_shader_=std::string(save_name.substr(0,save_name.rfind('_')))+"_"+std::to_string(ActorRuntime::next_random_word(sequence)%20);
+    }
+    if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,0);
+}
 void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     // 0042f65f..0042f974: unless the save is private (`_` prefix), the save name
     // without its trailing `_N` names the level's loading picture `<level>_<rand%20>`,
@@ -2592,16 +2601,10 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     // taken from a copy: a committed save replaces the sequence anyway, and a rejected
     // one must leave the live game untouched.
     const auto save_name=source.stem().string();
-    loading_shader_.clear();
     struct KeepFrame { bool& value; ~KeepFrame(){ value=false; } } keep_frame{keep_frame_loading_};
-    keep_frame_loading_=!save_name.empty()&&save_name.front()=='_';
-    if(!save_name.empty()&&save_name.front()!='_') {
-        auto sequence=actors_.random_state();
-        loading_shader_=save_name.substr(0,save_name.rfind('_'))+"_"+std::to_string(ActorRuntime::next_random_word(sequence)%20);
-    }
+    show_save_picture(save_name);
     loading_trace("save_load begin %s purpose=%s shader='%s'",save_name.c_str(),
         purpose==SnapshotPurpose::checkpoint?"checkpoint":"exact",loading_shader_.c_str());
-    if(loading_presenter_)loading_presenter_(loading_context_,loading_shader_,0);
     // checkpoint-save: never read a file whose write is still pending. Waited for after the
     // loading picture is up, so a slow pending write shows the picture rather than a frozen frame.
     finish_save_writes();

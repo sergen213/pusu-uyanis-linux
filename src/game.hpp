@@ -344,6 +344,8 @@ private:
     WindowServicer window_servicer_{};
     std::string loading_shader_;
     bool keep_frame_loading_{};
+    // 0042f65f: choose and present (at 0) a save load's picture; private `_` saves keep the frame.
+    void show_save_picture(std::string_view save_name);
     void load_language();
     void dispatch_actor_events();
     void release_position_bindings();

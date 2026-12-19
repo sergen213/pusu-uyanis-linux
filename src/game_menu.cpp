@@ -66,6 +66,10 @@ int checkpoint_number(std::string_view name) {
 }
 
 void Game::load_named_checkpoint(const std::string& name) {
+    // Resolving the name can wait for a pending checkpoint write (saved_files): the loading
+    // picture goes up first, as it would for the load itself (same picture, drawn from a copy).
+    struct KeepFrame { bool& value; ~KeepFrame(){ value=false; } } keep_frame{keep_frame_loading_};
+    show_save_picture(name);
     auto path=checkpoint_path(name);
     // Discovery accepts mixed-case extensions. Prefer an exact path on Linux.
     if(!std::filesystem::exists(path)) {
