@@ -1998,6 +1998,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         }
         if (frame_dump && camera_probe.driving) frame_dump.capture(window, renderer.vulkan(), camera_probe.phase, scene);
         stall.mark("capture");
+        renderer.set_present_rate_cap(settings.frame_rate_cap); // loads repeat their picture at the cap too
         frame_cap.wait(settings.frame_rate_cap);
         const bool presented = renderer.present();
         stall.mark("present");
