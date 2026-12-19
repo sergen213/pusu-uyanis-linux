@@ -1345,20 +1345,6 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
                     pause = true;
                 if (interface.retry_released(event)) input.retry = true;
-                // Diagnostic (PUSU_LOADING_QUEUE="name image checkpoint;..."): each F10 queues the next
-                // entry exactly as the load_level / load_level_without_image / checkpoint_load hosts do.
-                if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_F10)
-                    if (const char* queue = std::getenv("PUSU_LOADING_QUEUE"); queue && *queue) {
-                        static std::size_t next{};
-                        std::istringstream entries(queue);
-                        std::string entry;
-                        for (std::size_t i = 0; std::getline(entries, entry, ';'); ++i) if (i == next) {
-                            std::istringstream words(entry);
-                            std::string name; int image{}, checkpoint{};
-                            if (words >> name >> image >> checkpoint) game.debug_queue_level(name, image, checkpoint);
-                        }
-                        ++next;
-                    }
             }
         }
         if (closing || game.wants_quit()) break;

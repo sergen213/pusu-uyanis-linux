@@ -920,8 +920,6 @@ void Game::update_hud(float seconds) {
         hud.scope_angle_degrees=actor->player_camera.scope_rotation_anchor+actor->player_camera.special_rotation;
         hud.crosshair=kind!=0&&!camera_blocked_&&actor->player_camera.special==0;
         hud.death_prompt=actor->combat_state==5;
-        if(static bool traced{};loading_trace_enabled()&&traced!=hud.death_prompt)
-            loading_trace("death_prompt %d",int(traced=hud.death_prompt));
     }
     interface_.update(seconds,hud);
 }
