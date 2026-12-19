@@ -308,6 +308,7 @@ struct VulkanRenderer::State {
         vk_detail::Image image;bool valid{};
         std::chrono::nanoseconds max_gap{};std::chrono::steady_clock::time_point last{};std::uint64_t presents{};
         std::uint64_t copy_value{}; // hold_copied_timeline value the held image needs
+        std::uint64_t dated{};      // `presents` whose deadline is already dated from GPU completion
         VkCommandPool pool{};
         std::array<VkCommandBuffer,3> commands{};std::array<VkFence,3> fences{};std::array<VkSemaphore,3> acquired{};
         std::array<bool,3> submitted{};unsigned next{};
