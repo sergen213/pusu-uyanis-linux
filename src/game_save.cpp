@@ -255,7 +255,7 @@ private:
             if(pause.count()>0)std::this_thread::sleep_for(pause);
             try { atomic_output(job.destination,job.header,job.payload); }
             catch(...) { error=std::current_exception(); }
-            if(pause.count()>0)std::cerr<<"Checkpoint "<<job.name<<" written after "
+            if(pause.count()>0)std::cerr<<"Save "<<job.destination.filename().string()<<" written after "
                 <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count()<<" ms (test delay)\n";
             lock.lock();
             busy_=false;
@@ -1507,6 +1507,17 @@ void game_save_check(Game& game) {
         std::cerr<<"Background checkpoint save (600 ms write): queued in "<<queued<<" ms, slowest frame "<<slowest
                  <<" ms, load right after waited "<<waited<<" ms\n";
         require(file_bytes(Game::checkpoint_path("_async_reference"))==file_bytes(reference));
+        // Player stats go through the same writer: no frame waits, a read right after gets the new bytes.
+        const auto stats_path=user_data_directory()/"save"/"player.psv";
+        std::ostringstream stats(std::ios::binary);game.actors_.save_player_stats(stats,game.player_);
+        start=steady::now();
+        game.save_player_stats();
+        const double stats_queued=ms(steady::now()-start);
+        const auto stats_frame=steady::now();game.update(0,{});
+        if(stats_queued>=100||ms(steady::now()-stats_frame)>=100)throw std::runtime_error("player stats save held a frame");
+        start=steady::now();
+        game.load_player_stats();
+        require(ms(steady::now()-start)>=300 && file_bytes(stats_path)==stats.str());
         // Two checkpoints in quick succession are both written, in order.
         game.save_checkpoint("_order_a");game.save_checkpoint("_order_b");
         wait_for_save_writes();
@@ -2495,8 +2506,10 @@ void Game::report_save_failure() {
     // write threw from the checkpoint_save host; the retry point stays the previous one.
     auto failure=checkpoint_writer().take_failure();
     if(!failure)return;
-    if(retry_checkpoint_==failure->name)retry_checkpoint_=failure->previous_retry;
-    interface_.clear_console(); // No "Oyun kaydedildi..." for a save that did not happen.
+    if(!failure->name.empty()) { // A checkpoint (player.psv has no name, retry point or message).
+        if(retry_checkpoint_==failure->name)retry_checkpoint_=failure->previous_retry;
+        interface_.clear_console(); // No "Oyun kaydedildi..." for a save that did not happen.
+    }
     std::rethrow_exception(failure->error);
 }
 void Game::finish_save_writes() {
@@ -2656,10 +2669,12 @@ void Game::save_checkpoint(std::string_view name) {
     }
 }
 void Game::save_player_stats() {
+    // Bytes now, file in the background after any earlier checkpoint (CheckpointWriter).
     std::ostringstream output(std::ios::binary);actors_.save_player_stats(output,player_);
-    atomic_output(user_data_directory()/"save"/"player.psv",output.view());
+    checkpoint_writer().push(user_data_directory()/"save"/"player.psv",std::move(output).str(),{},{},{});
 }
 void Game::load_player_stats() {
+    finish_save_writes(); // checkpoint-save: never read a player.psv whose write is still pending.
     const auto path=user_data_directory()/"save"/"player.psv";
     if(!std::filesystem::exists(path))return; // Original reader leaves stats unchanged when absent.
     std::ifstream input(path,std::ios::binary|std::ios::ate);
