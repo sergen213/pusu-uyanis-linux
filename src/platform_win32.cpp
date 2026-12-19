@@ -66,12 +66,13 @@ fs::path executable_path() {
     }
 }
 
-void attach_parent_console() {
+bool attach_parent_console() {
     const auto redirected = [](DWORD which) {
         const HANDLE handle = GetStdHandle(which);
         return handle && handle != INVALID_HANDLE_VALUE && GetFileType(handle) != FILE_TYPE_UNKNOWN;
     };
-    if (redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE) || !AttachConsole(ATTACH_PARENT_PROCESS)) return;
+    if (redirected(STD_OUTPUT_HANDLE) || redirected(STD_ERROR_HANDLE)) return true;
+    if (!AttachConsole(ATTACH_PARENT_PROCESS)) return false;
     FILE* ignored{};
     freopen_s(&ignored, "CONOUT$", "w", stdout);
     freopen_s(&ignored, "CONOUT$", "w", stderr);
@@ -79,6 +80,7 @@ void attach_parent_console() {
     // The prompt has already printed its next prompt line; start on a fresh line.
     std::fputs("\n", stdout);
     std::fflush(stdout);
+    return true;
 }
 
 void set_environment(const char* name, const fs::path& value) {
@@ -232,6 +234,131 @@ void touch(int descriptor) {
     GetSystemTimeAsFileTime(&now);
     if (!SetFileTime(reinterpret_cast<HANDLE>(_get_osfhandle(descriptor)), nullptr, nullptr, &now))
         fail(GetLastError(), "Cannot set a file time");
+}
+
+void set_write_time(const fs::path& path, std::int64_t seconds, long nanos) {
+    Handle file(CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                            FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (file.value == INVALID_HANDLE_VALUE) fail(GetLastError(), "Cannot open " + path.string());
+    // FILETIME counts 100 ns since 1601-01-01; Unix time starts 11644473600 s later.
+    const std::uint64_t ticks = std::uint64_t(seconds + 11644473600LL) * 10000000ULL + std::uint64_t(nanos / 100);
+    const FILETIME time{DWORD(ticks), DWORD(ticks >> 32)};
+    if (!SetFileTime(file.value, nullptr, nullptr, &time)) fail(GetLastError(), "Cannot set the time of " + path.string());
+}
+
+void move_path(const fs::path& from, const fs::path& to) {
+    for (unsigned attempt = 0;; ++attempt) {
+        if (MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_WRITE_THROUGH)) return;
+        const DWORD error = GetLastError();
+        if (attempt >= 20 || (error != ERROR_SHARING_VIOLATION && error != ERROR_ACCESS_DENIED))
+            fail(error, "Cannot move " + from.string() + " to " + to.string());
+        Sleep(100);
+    }
+}
+
+fs::path start_menu_programs() { return known_folder(FOLDERID_Programs); }
+fs::path desktop_folder() { return known_folder(FOLDERID_Desktop); }
+fs::path local_app_data() { return known_folder(FOLDERID_LocalAppData); }
+
+std::wstring wide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), int(utf8.size()), nullptr, 0);
+    if (size <= 0) throw std::runtime_error("Invalid UTF-8 text");
+    std::wstring result(std::size_t(size), L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), int(utf8.size()), result.data(), size);
+    return result;
+}
+
+std::string narrow(std::wstring_view utf16) {
+    if (utf16.empty()) return {};
+    const int size = WideCharToMultiByte(CP_UTF8, 0, utf16.data(), int(utf16.size()), nullptr, 0, nullptr, nullptr);
+    if (size <= 0) throw std::runtime_error("Invalid UTF-16 text");
+    std::string result(std::size_t(size), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, utf16.data(), int(utf16.size()), result.data(), size, nullptr, nullptr);
+    return result;
+}
+
+namespace {
+// One argument as CommandLineToArgvW reads it back: quotes around, backslashes doubled only
+// before a quote.
+void append_argument(std::wstring& line, std::wstring_view argument) {
+    if (!line.empty()) line += L' ';
+    if (!argument.empty() && argument.find_first_of(L" \t\n\v\"") == std::wstring_view::npos) { line += argument; return; }
+    line += L'"';
+    std::size_t backslashes = 0;
+    for (const wchar_t c : argument) {
+        if (c == L'\\') { ++backslashes; continue; }
+        if (c == L'"') line.append(backslashes * 2 + 1, L'\\');
+        else line.append(backslashes, L'\\');
+        backslashes = 0;
+        line += c;
+    }
+    line.append(backslashes * 2, L'\\');
+    line += L'"';
+}
+} // namespace
+
+void start_process(const fs::path& program, const std::vector<std::string>& arguments) {
+    std::wstring line;
+    append_argument(line, program.native());
+    for (const auto& argument : arguments) append_argument(line, wide(argument));
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process{};
+    const auto directory = program.parent_path();
+    if (!CreateProcessW(program.c_str(), line.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        directory.empty() ? nullptr : directory.c_str(), &startup, &process))
+        fail(GetLastError(), "Cannot start " + program.string());
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
+std::uint32_t process_id() { return GetCurrentProcessId(); }
+
+bool wait_for_exit(std::uint32_t process, unsigned milliseconds) {
+    const HANDLE handle = OpenProcess(SYNCHRONIZE, FALSE, process);
+    if (!handle) return GetLastError() == ERROR_INVALID_PARAMETER; // No such process: it has exited.
+    const DWORD result = WaitForSingleObject(handle, milliseconds);
+    CloseHandle(handle);
+    return result == WAIT_OBJECT_0;
+}
+
+void remove_after_exit(const std::vector<fs::path>& files, const std::vector<fs::path>& trees,
+                       const std::vector<fs::path>& folders) {
+    // A running program cannot delete its own exe and DLLs; a short-lived command prompt does it
+    // once this process has gone (UTF-8 script: chcp 65001).
+    const auto quoted = [](const fs::path& path) {
+        const auto text = path.string();
+        if (text.find_first_of("\"%\r\n") != std::string::npos) throw std::runtime_error("Unsupported character in " + text);
+        return "\"" + text + "\"";
+    };
+    std::string script = "@echo off\r\nchcp 65001 >nul\r\nping -n 4 127.0.0.1 >nul\r\n";
+    for (const auto& file : files) script += "del /f /q " + quoted(file) + " >nul 2>&1\r\n";
+    for (const auto& tree : trees) script += "rmdir /s /q " + quoted(tree) + " >nul 2>&1\r\n";
+    for (const auto& folder : folders) script += "rmdir " + quoted(folder) + " >nul 2>&1\r\n";
+    script += "del /f /q \"%~f0\" >nul 2>&1\r\n";
+    wchar_t temporary[MAX_PATH + 1]{};
+    if (!GetTempPathW(MAX_PATH + 1, temporary)) fail(GetLastError(), "Cannot find the temporary folder");
+    const auto file = fs::path(temporary) / (L"pusu-cleanup-" + std::to_wstring(GetCurrentProcessId()) + L".cmd");
+    replace_file(file, script);
+    wchar_t system[MAX_PATH + 1]{};
+    if (!GetSystemDirectoryW(system, MAX_PATH + 1)) fail(GetLastError(), "Cannot find the system folder");
+    std::wstring line;
+    append_argument(line, (fs::path(system) / L"cmd.exe").native());
+    line += L" /d /c ";
+    append_argument(line, file.native());
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW((fs::path(system) / L"cmd.exe").c_str(), line.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, temporary, &startup, &process))
+        fail(GetLastError(), "Cannot start the cleanup command");
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+}
+
+void message_box(const std::string& title, const std::string& text, bool error) {
+    MessageBoxW(nullptr, wide(text).c_str(), wide(title).c_str(), MB_OK | (error ? MB_ICONERROR : MB_ICONINFORMATION));
 }
 
 } // namespace pusu::platform

@@ -261,7 +261,7 @@ add_custom_command(OUTPUT "${PUSU_ACTIVITY_LOCK_MARKER}"
 add_custom_target(pusu_activity_lock_marker ALL DEPENDS "${PUSU_ACTIVITY_LOCK_MARKER}")
 install(FILES "${PUSU_ACTIVITY_LOCK_MARKER}" DESTINATION share/pusu)
 
-# The disc importer and installer are not ported to Windows yet (docs/WINDOWS_PORT.md P4-P5).
+# The disc importer (both systems) and the GTK installer (Linux; Windows: installer_win32_main.cpp).
 if(NOT WIN32)
 set(PUSU_MSI_ROOT "${CMAKE_SOURCE_DIR}/.work/disc/tools/usr" CACHE PATH "Native libmsi development prefix")
 find_path(PUSU_MSI_INCLUDE libmsi.h HINTS "${PUSU_MSI_ROOT}/include/libmsi-1.0" REQUIRED)
@@ -289,6 +289,15 @@ if(EXISTS "${PUSU_MSI_ROOT}/lib/libmsi-1.0.so.0.0.0")
     install(FILES "${CMAKE_BINARY_DIR}/lib/libmsi-1.0.so.0"
         "${CMAKE_BINARY_DIR}/lib/libgcab-1.0.so.0" DESTINATION lib)
 endif()
+else()
+    # The same libmsi/GCab versions from the pinned MSYS2 sysroot; publication in importer_win32.cpp.
+    pkg_check_modules(MSI REQUIRED IMPORTED_TARGET libmsi-1.0 libgcab-1.0)
+    add_library(pusu_importer STATIC src/importer.cpp src/importer_win32.cpp)
+    target_link_libraries(pusu_importer PUBLIC pusu_settings pusu_platform OpenSSL::Crypto
+        PkgConfig::ARCHIVE PkgConfig::GIO PkgConfig::MSI ole32 uuid shell32 advapi32)
+    target_compile_definitions(pusu_importer PRIVATE PUSU_VERSION="${PUSU_VERSION}")
+    # Portable ZIP: pusu-game.exe --import SOURCE.
+    target_link_libraries(pusu-game PRIVATE pusu_importer)
 endif()
 
 # Download and verification only; installing a release is the installer's job.
@@ -324,6 +333,13 @@ if(BUILD_TESTING)
     target_link_libraries(check_settings PRIVATE pusu_settings)
     add_executable(check_importer checks/importer.cpp)
     target_link_libraries(check_importer PRIVATE pusu_importer)
+    # Installed-game and ZIP sources against the imported data (PUSU_ASSET_ROOT).
+    add_executable(check_import_sources checks/import_sources.cpp)
+    target_link_libraries(check_import_sources PRIVATE pusu_importer PkgConfig::ARCHIVE)
+    target_compile_options(check_import_sources PRIVATE -UNDEBUG)
+    add_test(NAME import_sources COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\"" "$<TARGET_FILE:check_import_sources>")
+    set_tests_properties(import_sources PROPERTIES SKIP_RETURN_CODE 77)
     add_executable(check_updater checks/updater.cpp)
     target_link_libraries(check_updater PRIVATE pusu_updater)
     # In-game update against a loopback test release: checks/update_flow.py drives it.

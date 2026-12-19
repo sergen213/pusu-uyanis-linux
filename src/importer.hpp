@@ -3,17 +3,25 @@
 #include <filesystem>
 #include <functional>
 #include <string_view>
+#include <vector>
 
 namespace pusu {
 
 using ImportProgress = std::function<void(double fraction, std::string_view message)>;
+// `source` is an original disc image (CUE, BIN, ISO) or its MSI, a ZIP of those or of an
+// installed original game, or the folder of an installed original game. Installed games are
+// accepted only when every genuine original file matches its recorded size and SHA-256.
 struct InstallRequest {
     std::filesystem::path source;
     std::filesystem::path destination;
     std::filesystem::path runtime_directory; // Native distribution: bin siblings, lib/, share/.
-    std::filesystem::path applications_directory;
+    std::filesystem::path applications_directory; // Windows: the Start Menu Programs folder.
     std::filesystem::path desktop_directory; // Empty disables the optional desktop copy.
 };
+// Installed copies of the original Windows game on this computer: Windows Installer
+// registration, its uninstall entry and the default Program Files folders (Linux: the same
+// folders in the default Wine prefix). Importing one still runs the genuine-file check.
+std::vector<std::filesystem::path> find_original_games();
 
 // Both operations publish only after complete validated extraction. Existing
 // unrelated destinations are refused; owned reinstall must preserve user data.
@@ -41,5 +49,11 @@ void update_runtime(const std::filesystem::path& destination,
                     const std::filesystem::path& runtime_directory,
                     const ImportProgress& progress = {});
 std::filesystem::path executable_directory();
+#ifdef _WIN32 // platform: "Apps & features" uninstall entry
+// Removes an owned installation: its program files and imported data, the shortcuts and
+// the uninstall entry it created. Saves and settings (in the user profile) and files the
+// player added to the folder are kept. Refuses while the game is running.
+void uninstall(const std::filesystem::path& root, const ImportProgress& progress = {});
+#endif
 
 } // namespace pusu

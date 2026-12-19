@@ -42,6 +42,7 @@
 #include <fcntl.h>
 #ifdef _WIN32 // platform: Win32 file, folder and process calls
 #include "platform.hpp"
+#include "importer.hpp"
 #else
 #include <sys/file.h>
 #endif
@@ -61,6 +62,9 @@ struct Options {
     std::filesystem::path report, live_script;
     std::string renderer, chapter, updated, update_failed;
     bool list{}, capabilities{}, help{}, version{};
+#ifdef _WIN32 // platform: the portable ZIP imports the original game itself
+    std::filesystem::path import, import_destination;
+#endif
 };
 Options options(int argc, char** argv) {
     Options result;
@@ -91,6 +95,10 @@ Options options(int argc, char** argv) {
         else if (argument == "--list-renderers") result.list = true;
         else if (argument == "--capabilities") result.capabilities = true;
         else if (argument == "--help" || argument == "-h") result.help = true;
+#ifdef _WIN32 // platform: portable ZIP import
+        else if (argument == "--import") result.import = std::filesystem::path(pusu::platform::wide(value()));
+        else if (argument == "--destination") result.import_destination = std::filesystem::path(pusu::platform::wide(value()));
+#endif
         else throw std::runtime_error("Unknown argument: " + std::string(argument));
     }
     if (int(result.list) + int(result.capabilities) + int(result.help) +
@@ -1756,7 +1764,7 @@ private:
 
 int main(int argc, char** argv) {
 #ifdef _WIN32 // platform: a GUI exe started from a command prompt prints --help/--version there
-    pusu::platform::attach_parent_console();
+    const bool console = pusu::platform::attach_parent_console();
 #endif
     SelfTest test;
     try {
@@ -1794,6 +1802,21 @@ int main(int argc, char** argv) {
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
         if (request.version) { std::cout << "pusu-game " PUSU_VERSION "\n"; return 0; }
+#ifdef _WIN32 // platform: portable ZIP: import the original game into the default data folder
+        if (!request.import.empty()) {
+            const auto destination = request.import_destination.empty() ? pusu::user_data_directory() / "data"
+                                                                         : request.import_destination;
+            std::cout << "Importing " << request.import.string() << " into " << destination.string() << '\n';
+            int shown = -1;
+            pusu::extract_source(request.import, destination, [&](double fraction, std::string_view message) {
+                const int percent = int(std::clamp(fraction, 0.0, 1.0) * 100);
+                if (percent != shown) { shown = percent; std::cout << percent << "% " << message << std::endl; }
+            });
+            std::cout << "Done. " << (request.import_destination.empty() ? "Start pusu-game.exe to play.\n"
+                : "Start pusu-game.exe --data \"" + destination.string() + "\" to play.\n");
+            return 0;
+        }
+#endif
 #ifdef _WIN32 // platform: GetModuleFileNameW
         const auto runtime_root = std::filesystem::canonical(pusu::platform::executable_path()).parent_path().parent_path();
 #else
@@ -1932,6 +1955,18 @@ int main(int argc, char** argv) {
             catch (const std::exception& write_error) { std::cerr << write_error.what() << '\n'; }
         }
         std::cerr << "pusu-game: " << error.what() << '\n';
+#ifdef _WIN32 // platform: started from Explorer there is no console to read the reason in
+        if (!test.file && !console) {
+            std::error_code missing;
+            const bool no_data = !std::filesystem::exists(pusu::user_data_directory() / "data" / "font", missing);
+            pusu::platform::message_box("Pusu: Uyanış", no_data ?
+                "Pusu needs the original game data.\n\nRun the Pusu setup program, or open a command prompt in this folder and run one of:\n\n"
+                "  pusu-game.exe --import \"D:\\\"   (the original disc)\n"
+                "  pusu-game.exe --import \"C:\\Program Files (x86)\\Pusu\"   (installed original game)\n"
+                "  pusu-game.exe --import Pusu.zip   (a ZIP of the game or disc files)\n\n"
+                "Details: " + std::string(error.what()) : std::string(error.what()), true);
+        }
+#endif
         return 1;
     }
 }

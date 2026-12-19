@@ -47,6 +47,7 @@
 !/src/**/*.cpp
 !/src/**/*.hpp
 !/src/enhanced_ui_files.inc
+!/src/genuine_files.inc
 !/src/shaders/vulkan/*.vert
 !/src/shaders/vulkan/*.frag
 !/src/shaders/vulkan/*.glsl
