@@ -414,12 +414,15 @@ GE-Proton 11-17):
 | P7 packaging: portable ZIP, Setup.exe, licences, LGPL source companion, checksums | done (`packaging/windows/release.sh`, section 6) |
 | P9 release script and docs | done; publication (upload to the GitHub release) is Main's step |
 
+Two clean container builds of one commit give byte-identical ZIP, source tar and Setup.exe.
+
 P8 checks of the release artifacts (Wine 11.23 in a prefix whose Windows user is `Kullanıcı Şğü`, so every
 profile path has Turkish letters and a space; GE-Proton 11-17 for a second Windows layer):
 
 | Check | Result |
 | --- | --- |
-| Setup.exe, command line, from a CUE/BIN image into a deep Turkish folder | installed; 9488 data files identical to the Linux import; shortcuts, uninstall entry |
+| Setup.exe, command line, from a CUE/BIN image into a nested Turkish folder | installed; 9488 data files identical to the Linux import; shortcuts, uninstall entry |
+| Folder whose files would pass 259 characters | refused before anything is copied, with the reason ("choose a shorter folder"); Windows allows longer paths only with LongPathsEnabled, and then the check steps aside |
 | Setup.exe, command line, from a ZIP of the installed original | installed; 9486 asset files identical |
 | Setup.exe wizard (real pointer clicks): detected installed original -> Install -> Play | installed, the game starts at the main menu |
 | Portable ZIP: `--import` of the installed original | 59 s alone; then the game starts and plays |
@@ -430,8 +433,8 @@ profile path has Turkish letters and a space; GE-Proton 11-17 for a second Windo
 | GE-Proton: Setup.exe install from a ZIP, then the game | installed; main menu -> chapter 1 |
 
 Not verifiable without a Windows PC: NVIDIA/Intel Windows drivers (Wine used RADV through winevulkan), SmartScreen
-and antivirus behaviour, real Windows MAX_PATH handling (Wine has no 260-character limit; the manifest declares
-long-path awareness, which Windows honours only when LongPathsEnabled is set), Windows Installer detection on a
+and antivirus behaviour, real Windows MAX_PATH handling (Wine is more lenient than Windows; installs refuse folders
+that would need more than 259 characters unless RtlAreLongPathsEnabled reports long paths on), Windows Installer detection on a
 real install (Wine's msiexec registration was used), a real disc drive, and HiDPI scaling of the wizard on a real
 140 % desktop.
 
