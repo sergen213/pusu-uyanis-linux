@@ -281,27 +281,15 @@ struct VulkanRenderer::State {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
         bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
         bool keep{};std::chrono::nanoseconds gap{}; // presentation keepalive of this image
-        // Keepalive repeats queued behind `image` (copies of the held picture), spaced evenly over
-        // the smoothed native interval: item k of n shows at ready + period*(k+1)/(n+1).
-        std::array<std::uint32_t,2> repeat_images{};std::array<VkSemaphore,2> repeat_waits{};unsigned repeats{};
     };
     std::mutex queue_mutex,pacer_mutex;
     std::condition_variable pacer_signal;
     std::thread pacer;
     PacedPresent paced;
     bool pacer_stop{};
-    bool pacer_hurry{}; // main needs the paced images out now (its next frame is ready or it lacks an image)
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
     std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
     void flush_paced();void pacer_loop();
-    // Gameplay keepalive: a frame slower than the keepalive gap gets copies of its picture submitted
-    // right behind it (a copy submitted later would wait behind the next frame on the one queue) and
-    // presented by the pacing thread between it and the next frame.
-    std::chrono::steady_clock::time_point repeat_clock{};double frame_interval_ms{};
-    struct RepeatSlot { VkCommandBuffer command{};VkFence fence{};VkSemaphore acquired{};bool submitted{}; };
-    std::array<RepeatSlot,2> repeat_slots{};VkCommandPool repeat_pool{};
-    unsigned planned_repeats(bool interpolated);bool queue_repeat(unsigned slot,bool append);void post_paced();
-    void record_held_picture(VkCommandBuffer,vk_detail::SwapImage&); // hold.image -> swapchain image, presentable
     // Presentation keepalive. With adaptive sync (KWin turns VRR on for fullscreen windows) a refresh
     // rate below the panel's range (48 Hz on the owner's) shows as brightness flicker. Loads present
     // their picture only at progress steps and then block for seconds; slow gameplay can sit at the

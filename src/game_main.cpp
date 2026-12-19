@@ -481,7 +481,6 @@ public:
         if(copy&&!gl_hold_)gl_hold_.emplace(window_.get(),window_.context(),gl_vsync_);
         if(copy)gl_hold_->capture(width,height);else if(gl_hold_)gl_hold_->forget();
         SDL_GL_SwapWindow(window_.get());
-        pusu::log_present('g');
         if(pusu::loading_trace_enabled())pusu::loading_trace("present gl");
         if(copy&&gl_keepalive_.count()>0)gl_hold_->start(gl_vsync_,gl_keepalive_);
         return true;
