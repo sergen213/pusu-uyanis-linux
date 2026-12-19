@@ -308,11 +308,11 @@ pusu::VulkanCapabilities opengl_capabilities(SDL_Window* window) {
     result.bloom=result.gamma=result.available=true;
     return result;
 }
-// OpenGL loading hold, the counterpart of VulkanRenderer's (see renderer_vulkan_private.hpp): a
-// synchronous load swaps its picture only at progress steps and then blocks, and with adaptive sync
-// the refresh falls far below the display's range and the still picture flickers. After each loading
-// swap a second context, shared with the game's and current on its own thread with the window,
-// swaps a copy of that picture once per refresh. Meanwhile the game's context stays current on the
+// OpenGL presentation keepalive, the counterpart of VulkanRenderer's (see renderer_vulkan_private.hpp):
+// with adaptive sync a refresh rate below the display's range flickers, and a synchronous load swaps
+// its picture only at progress steps and then blocks. After a swap with a keepalive, a second context,
+// shared with the game's and current on its own thread with the window, swaps a copy of that image
+// every max_gap until the main thread draws again. Meanwhile the game's context stays current on the
 // main thread with a hidden 1x1 window (a context without any surface is not usable through SDL
 // here): level loading only uploads and renders offscreen. pause() returns the window to the main
 // thread before anything draws to it or swaps.
