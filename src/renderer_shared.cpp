@@ -592,6 +592,30 @@ void renderer_math_check() {
     rejects_cube([&]{validate_cube_cache_geometry(invalid_geometry);});
     invalid_geometry=geometry_cache;invalid_geometry.rgb.resize(18);
     rejects_cube([&]{validate_cube_cache_geometry(invalid_geometry);});
+    // Private cache: several registries of one shape (a level's opening, its saves, the opening
+    // after the first update) each keep their capture; a fifth evicts the least recently used.
+    const auto root=std::filesystem::temp_directory_path()/("pusu-cube-slots-"+std::to_string(::getpid()));
+    struct RemoveRoot{std::filesystem::path path;~RemoveRoot(){std::error_code ec;std::filesystem::remove_all(path,ec);}} remove_root{root};
+    std::filesystem::create_directories(root);
+    const auto write=[&](float x){
+        PrivateCubeCache cache(root,"level/pl/test","shape/s1x1");
+        const std::array<std::pair<Vec3,int>,1> registry{{{{x,0,0},1}}};
+        require_cube(!cache.read_registry(1,registry),"A new registry must miss");
+        auto output=cache.begin_output();output.begin_cube({x,0,0});
+        for(unsigned face=0;face<6;++face){const std::array<std::uint8_t,3> rgb{std::uint8_t(x),std::uint8_t(face),7};output.face(rgb);}
+        output.commit(1);
+    };
+    const auto hit=[&](float x){
+        PrivateCubeCache cache(root,"level/pl/test","shape/s1x1");
+        const std::array<std::pair<Vec3,int>,1> registry{{{{x,0,0},1}}};
+        auto read=cache.read_registry(1,registry);
+        return read&&read->rgb.size()==18&&read->rgb[0]==std::uint8_t(x);
+    };
+    for(float x:{1.f,2.f,3.f,4.f})write(x);
+    for(float x:{1.f,2.f,3.f,4.f})require_cube(hit(x),"Four registries of one shape must all stay cached");
+    require_cube(hit(2)&&hit(3)&&hit(4),"Alternating registries must keep hitting");
+    write(5); // Evicts 1: least recently used.
+    require_cube(hit(5)&&hit(2)&&hit(3)&&hit(4)&&!hit(1),"A fifth registry must evict only the least recently used");
 }
 #endif
 } // namespace pusu
