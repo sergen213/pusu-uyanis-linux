@@ -788,6 +788,18 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "level %s\n", std::string(game.level_name()).c_str());
     if (std::string_view(argv[3]) == "--sites") { Probe::sites(game, label); return 0; }
     if (std::string_view(argv[3]) == "--edges") { Probe::edges(game, label); return 0; }
+    if (std::string_view(argv[3]) == "--profile" && argc >= 7) {
+        // --profile x,y,z dx,dy LENGTH: ground every 8 units along the line, as the mover and the
+        // ragdolls see it (mask 0x200) and as rounds see it (mask 0x400: what is drawn solid).
+        pusu::Vec3 p{}; float dx = 0, dy = 0;
+        std::sscanf(argv[4], "%f,%f,%f", &p.x, &p.y, &p.z); std::sscanf(argv[5], "%f,%f", &dx, &dy);
+        for (float s = 0; s <= std::stof(argv[6]); s += 8) {
+            const pusu::Vec3 q{p.x + dx * s, p.y + dy * s, p.z};
+            const auto down = [&](std::uint32_t mask) { const auto t = game.collision_->trace({q.x, q.y, q.z + 200}, {q.x, q.y, q.z - 600}, pusu::Bounds{}, mask); return t.hit ? t.end.z : NAN; };
+            std::printf("profile %.0f %.0f,%.0f collision %.1f impact %.1f\n", s, q.x, q.y, down(0x200), down(0x400));
+        }
+        return 0;
+    }
     const bool fighting = std::string_view(argv[3]) == "--fight";
     if (!fighting && std::string_view(argv[3]) != "--kill") { std::cerr << "unknown mode\n"; return 2; }
     float fight_seconds = 40, approach = 250;

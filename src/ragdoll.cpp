@@ -105,14 +105,16 @@ constexpr float shot_jolt = 150, jolt_rate = 600;
 constexpr float brace_depth = 110, brace_frequency = 2.0f, brace_force = 1.5f;
 constexpr float brace_lookahead = .35f, brace_reach = 60, brace_margin = 24;
 
-// PUSU_RAGDOLL_TRY=nobrace,friction=G/F (diagnosis only, never set in play): turns the ledge
-// brace off and/or sets the ground and foot friction, to measure what they hold back.
-struct Trying { bool brace = true; float ground = ground_friction, foot = foot_friction; };
+// PUSU_RAGDOLL_TRY=nobrace,nocap,friction=G/F (diagnosis only, never set in play): turns the
+// ledge brace off, gives rounds their whole push (no shot_jolt / shot_carry caps) and/or sets
+// the ground and foot friction, to measure what each holds back.
+struct Trying { bool brace = true, cap = true; float ground = ground_friction, foot = foot_friction; };
 const Trying& trying() {
     static const Trying value = [] {
         Trying t;
         if (const char* text = std::getenv("PUSU_RAGDOLL_TRY")) {
             if (std::strstr(text, "nobrace")) t.brace = false;
+            if (std::strstr(text, "nocap")) t.cap = false;
             if (const char* f = std::strstr(text, "friction=")) std::sscanf(f + 9, "%f/%f", &t.ground, &t.foot);
         }
         return t;
@@ -1630,11 +1632,12 @@ bool RagdollWorld::shot(pusu::Vec3 origin, pusu::Vec3 direction, float distance,
     Corpse* corpse = s.find(static_cast<std::uint32_t>(interface.GetUserData(hit.mBodyID)));
     if (!corpse || !corpse->simulated) return false;
     s.wake(*corpse);
-    const float given = std::min(impulse * (corpse->powered ? dying_hit : 1.0f), std::max(0.0f, corpse->jolt) * corpse->mass / 75.0f);
+    float given = std::min(impulse * (corpse->powered ? dying_hit : 1.0f), std::max(0.0f, corpse->jolt) * corpse->mass / 75.0f);
+    if (!trying().cap) given = impulse * (corpse->powered ? dying_hit : 1.0f);
     corpse->jolt -= given * 75.0f / corpse->mass;
     const V3 push = along * given;
     interface.AddImpulse(hit.mBodyID, push, ray.GetPointOnRay(hit.mFraction));
-    {
+    if (trying().cap) {
         // The part takes the whole round; the body keeps only a small, level or downward push.
         // The rest is taken back evenly from every part (at its centre of mass), which
         // leaves the turn and the jerk of the hit part as they are.
