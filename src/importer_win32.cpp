@@ -390,8 +390,9 @@ std::vector<fs::path> find_original_games() {
     std::set<std::string> seen;
     for (auto& candidate : candidates) {
         std::error_code error;
-        const auto path = fs::absolute(candidate, error).lexically_normal();
-        if (error || !original_game_folder(path) || !seen.insert(lower(path.string())).second) continue;
+        auto path = fs::absolute(candidate, error).lexically_normal();
+        if (!error && path.has_relative_path() && path.filename().empty()) path = path.parent_path(); // "...\Pusu\"
+        if (error || !original_game_folder(path) || !seen.insert(lower(platform::narrow(path.native()))).second) continue;
         found.push_back(path);
     }
     return found;
