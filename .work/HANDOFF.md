@@ -78,13 +78,22 @@ loads and play; LightFlicker (agent/light-flicker) builds the gameplay policy on
   times from "shown" lines when traced, else present calls, else progress steps). 67f0b61: FAIL (Vulkan 3.3/4.0 s
   gaps, OpenGL 117-383 ms). Fix: PASS (Vulkan 18.5-20.4 ms, OpenGL 17 ms at the check's 60 Hz output).
 
-### Results
-- Content: matrices m3/m4/m5 (27 runs each: Vulkan FG / no FG / no FSR, OpenGL x new game, continue, slot, retry,
-  chapter, private, + deaths, owner saves): ~87k presented images, 0 flicker frames, all rc 0.
-- Timing, alone, 160 Hz output like the owner's, trace on tmpfs (a7, 41dde17): see report. With traces on disk,
-  fsyncs of other threads (texture/cube cache) blocked the tracing keepalive thread ~70 ms: measurement artifact.
-- Validation (v3, compute-queue build): layer loaded, 0 VUID/Validation errors, keepalive active (1.7k repeats).
-- ctest 35/35 (GPU checks skipped without PUSU_GPU_CHECKS), spirv-val 19/19, check_packaging rc 0.
-- Outside loads: menu no stalls; cutscene starts max 30 ms (GL) / 82 ms (Vulkan); gameplay hitches 300-640 ms from
-  lazy texture admission (take_hit_all.tga on the first hit 389 ms) and GL hitches — gameplay keepalive territory.
-- Tools: .work/lf/{batch.sh (KHZ=160, TRACE_DIR=/dev/shm/...), gaps.py, stalls.py, analyze.py}.
+### Results (final build 2fffaa6)
+- Play fps vs 67f0b61 (LightFlicker recipe: Mahzen Kayit_3, 1920x1080, private KWin 160 Hz, rt_quality 3, 8 samples,
+  8 s still, frame log, run alone; harness .work/lf/lfp): no FSR 52.0/s p50 19.2 ms vs 52.2/s p50 19.2 ms;
+  FG 50.4/s vs 48.3/s. Regression found and removed: the extra swapchain image (76a7104) made play 31.5/s.
+  Keepalive is off in play (no copies, no repeats); loads follow set_present_rate_cap (LightFlicker's frame cap).
+- Content (m6, 27 load-path runs + 3 validation, up to 12 in parallel): 32.7k presented images, 554 loading
+  pictures, 0 flicker frames; Vulkan validation: layer loaded, 0 VUID/Validation errors (1.2-1.6k repeats each).
+- Load present intervals, alone, 160 Hz output, traces on tmpfs: Vulkan first loads max 7-8 ms (call times);
+  in-game loads one 23-35 ms call gap at the start (held last frame waits behind the last game frame's GPU work).
+  With LightFlicker's present_wait "shown" tracing (display feedback of the virtual KWin): 19/39 loads <= 20.8 ms,
+  the rest mostly 21-26 ms, worst 58 ms (GL, call times); long runs at ~21-28 ms follow the private KWin's own
+  repaint rate under machine load. Before: 2.3-6.8 s (Vulkan), 0.3-0.8 s (OpenGL).
+- checks/loading_flicker.py: 67f0b61 FAIL (Vulkan gaps 3.3/4.0 s, OpenGL 117-383 ms); fix PASS (Vulkan 19.2 ms,
+  OpenGL 17.3 ms longest gap at its 60 Hz output). ctest 35/35, spirv-val 19/19, check_packaging rc 0.
+- Measurement traps: PUSU_LOADING_LOG on disk stalls the tracing thread ~70 ms on other threads' fsyncs (use
+  /dev/shm); call times are not display times in GPU-bound play.
+- Outside loads: menu no stalls; gameplay hitches 300-640 ms from lazy texture admission (first hit overlay) and
+  GL hitches (not addressed: play is LightFlicker's frame cap).
+- Tools: .work/lf/{batch.sh (KHZ=160, TRACE_DIR=, TIMING=), gaps.py (prefers shown lines), stalls.py, analyze.py, lfp/}.
