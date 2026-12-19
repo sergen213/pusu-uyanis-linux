@@ -218,8 +218,10 @@ bool fit_capabilities(Settings& s, const VulkanCapabilities& b) {
     return s != before;
 }
 
-LiveSettings::LiveSettings(Settings& live, Interface& ui, std::filesystem::path file, bool ui_pack)
-    : live_(live), ui_(ui), file_(std::move(file)), ui_pack_(ui_pack), saved_(live) {
+LiveSettings::LiveSettings(Settings& live, Interface& ui, std::filesystem::path file, bool ui_pack,
+                           SettingsSaver::Write write)
+    : live_(live), ui_(ui), file_(std::move(file)), ui_pack_(ui_pack), saved_(live),
+      on_disk_(std::filesystem::exists(file_)), saver_(std::make_unique<SettingsSaver>(file_, std::move(write))) {
     build_rows();
     build_pages();
     ui_.set_settings_writer([this] { persist(); });
@@ -736,14 +738,33 @@ void LiveSettings::persist() {
         out.display_index = prompt_->before.display_index; out.fullscreen = prompt_->before.fullscreen;
         out.refresh_hz = prompt_->before.refresh_hz; out.width = prompt_->before.width; out.height = prompt_->before.height;
     }
-    if (out == saved_ && std::filesystem::exists(file_)) return;
-    try {
-        write_settings(file_, out);
-        saved_ = out;
-    } catch (const std::exception& error) {
+    if (out == saved_ && on_disk_) return;
+    // Validate here so a refused value is reported at once; the disk write runs on
+    // the saver's thread and never holds up a frame. Queueing replaces any older
+    // queued settings, so after a "HAYIR" the reverted values are what ends up on disk.
+    try { validate_settings(out); }
+    catch (const std::exception& error) {
         std::cerr << "Settings not saved: " << error.what() << '\n';
         status("Ayarlar kaydedilemedi.");
+        return;
     }
+    saver_->save(out);
+    saved_ = out;
+    on_disk_ = true;
+}
+
+void LiveSettings::saver_errors() {
+    if (const auto error = saver_->take_error()) {
+        std::cerr << "Settings not saved: " << *error << '\n';
+        status("Ayarlar kaydedilemedi.");
+        on_disk_ = std::filesystem::exists(file_);
+        saved_ = Settings{}; // Unknown what is on disk: the next change writes everything again.
+    }
+}
+
+void LiveSettings::flush() {
+    saver_->flush();
+    saver_errors();
 }
 
 bool LiveSettings::commit(Settings c, bool ask) {
@@ -832,6 +853,7 @@ void LiveSettings::refresh_update() {
 }
 
 void LiveSettings::update(float seconds) {
+    saver_errors();
     if (updates_ && (ui_.active_page() == "gs_surum" || updates_->busy())) refresh_update();
     if (!prompt_) return;
     prompt_->left -= seconds;

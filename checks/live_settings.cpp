@@ -16,6 +16,8 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <atomic>
+#include <thread>
 #include <set>
 
 namespace {
@@ -139,6 +141,8 @@ int main(int argc, char** argv) {
     ui.set_action_handler([&](const pusu::MenuAction& action) { if (!owner->action(action)) game_actions.push_back(action.name); });
     pusu::LiveSettings live(settings, ui, file, true);
     owner = &live;
+    // Saving runs in the background: wait for it before reading the file back.
+    const auto on_disk = [&] { live.flush(); return pusu::read_settings(file); };
     pusu::VulkanCapabilities caps;
     caps.available = caps.hardware_ray_tracing = caps.msaa = caps.anisotropy = caps.bloom = caps.gamma = caps.vsync = true;
     caps.ray_shadows = caps.ray_reflections = caps.ray_ao = caps.ray_gi = caps.ray_contacts = caps.ray_area_lights = true;
@@ -251,13 +255,13 @@ int main(int argc, char** argv) {
         if (prompt) {
             // Escape answers No: the display goes back and nothing was saved.
             assert(ui.active_page() == "gs_onay");
-            assert(pusu::read_settings(file).width == before.width && pusu::read_settings(file).fullscreen == before.fullscreen);
+            assert(on_disk().width == before.width && on_disk().fullscreen == before.fullscreen);
             drive.press(SDL_SCANCODE_ESCAPE);
             assert(!live.prompt_open() && ui.active_page() == row.page);
             assert(settings == before);
         } else if (!rebuild) {
             // Saved at once, and the file reads back as the live settings.
-            assert(pusu::read_settings(file) == settings);
+            assert(on_disk() == settings);
         }
         ++method;
     }
@@ -273,13 +277,13 @@ int main(int argc, char** argv) {
     live.update(14.5f);
     assert(live.prompt_open());
     live.update(1);
-    assert(!live.prompt_open() && !settings.fullscreen && !pusu::read_settings(file).fullscreen);
+    assert(!live.prompt_open() && !settings.fullscreen && !on_disk().fullscreen);
     ui.show_menu("gs_ekran");
     assert(drive.focus("list_gs_kip"));
     drive.press(SDL_SCANCODE_RIGHT);
     assert(drive.focus("gs_onay_evet"));
     drive.press(SDL_SCANCODE_RETURN);
-    assert(!live.prompt_open() && settings.fullscreen && pusu::read_settings(file).fullscreen);
+    assert(!live.prompt_open() && settings.fullscreen && on_disk().fullscreen);
     // The original Ekran Boyutu row goes through the same prompt.
     settings = base;
     live.set_backend(caps);
@@ -320,6 +324,62 @@ int main(int argc, char** argv) {
     // Menu actions the settings pages do not own still reach the game.
     ui.show_menu("ana_sayfa");
     assert(!game_actions.empty());
+    // A slow disk never holds up a frame: every write takes 800 ms here.
+    {
+        using clock = std::chrono::steady_clock;
+        const auto delay = std::chrono::milliseconds(800);
+        const auto slow_file = scratch / "slow.ini";
+        Settings slow_settings = base;
+        pusu::write_settings(slow_file, slow_settings);
+        pusu::Interface slow_ui(assets, slow_settings, materials);
+        slow_ui.set_settings_file(slow_file);
+        std::atomic<int> writes{0};
+        double worst = 0;
+        {
+            pusu::LiveSettings slow(slow_settings, slow_ui, slow_file, true, [&](const fs::path& path, const Settings& value) {
+                std::this_thread::sleep_for(delay);
+                pusu::write_settings(path, value);
+                ++writes;
+            });
+            slow_ui.set_action_handler([&](const pusu::MenuAction& action) { slow.action(action); });
+            slow.set_backend(caps);
+            Driver slow_drive{slow_ui};
+            // 40 frames, each changing a setting: no frame waits for the disk.
+            for (int frame = 0; frame < 40; ++frame) {
+                const auto start = clock::now();
+                assert(slow.set("reference_fov", std::to_string(60 + frame)));
+                slow.update(1.0f / 60);
+                worst = std::max(worst, std::chrono::duration<double, std::milli>(clock::now() - start).count());
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            assert(slow.save_pending());
+            if (worst >= 50) { std::cerr << "a frame took " << worst << " ms while a settings save was pending\n"; return 1; }
+            // Read-after-write: after a flush the file holds the newest settings, and the
+            // 40 changes were coalesced into a few writes.
+            slow.flush();
+            assert(pusu::read_settings(slow_file) == slow_settings && slow_settings.reference_fov == 99);
+            assert(slow.settings_writes() <= 3);
+            // Revert wins: a display change waits for EVET; a change made meanwhile is
+            // queued with the old display values, and HAYIR (here the countdown) keeps those.
+            const auto before = slow_settings;
+            assert(slow.set("bloom", before.bloom ? "0" : "1")); // A write is now in progress.
+            slow_ui.show_menu("gs_ekran");
+            assert(slow_drive.focus("list_gs_kip"));
+            slow_drive.press(SDL_SCANCODE_RIGHT);
+            assert(slow.prompt_open() && slow_settings.fullscreen != before.fullscreen);
+            assert(slow.set("reference_fov", "70"));
+            slow.update(16);
+            assert(!slow.prompt_open() && slow_settings.fullscreen == before.fullscreen);
+            slow.flush();
+            const auto reverted = pusu::read_settings(slow_file);
+            assert(reverted.fullscreen == before.fullscreen && reverted.width == before.width);
+            assert(reverted.bloom != before.bloom && reverted.reference_fov == 70);
+            // Quit with a write pending: the last change still reaches the file.
+            assert(slow.set("reference_fov", "75"));
+        }
+        assert(pusu::read_settings(slow_file).reference_fov == 75);
+        std::cout << "Slow settings saves (800 ms each): slowest frame " << worst << " ms, " << writes << " writes\n";
+    }
     std::cout << "In-game settings: " << live.rows().size() << " rows reachable and live\n";
     return 0;
 }

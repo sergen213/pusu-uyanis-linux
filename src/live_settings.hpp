@@ -2,8 +2,10 @@
 // In-game settings (docs/IN_GAME_SETTINGS.md): the added GELİŞMİŞ pages in the
 // original menu style, and the one place that changes the running Settings.
 #include "settings.hpp"
+#include "settings_saver.hpp"
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,8 +26,10 @@ bool fit_capabilities(Settings& settings, const VulkanCapabilities& backend);
 
 class LiveSettings {
 public:
-    // `live` is the object the game applies every frame. `file` is settings.ini.
-    LiveSettings(Settings& live, Interface& ui, std::filesystem::path file, bool ui_pack);
+    // `live` is the object the game applies every frame. `file` is settings.ini, saved
+    // in the background (`write` replaces write_settings in checks).
+    LiveSettings(Settings& live, Interface& ui, std::filesystem::path file, bool ui_pack,
+                 SettingsSaver::Write write = {});
     LiveSettings(const LiveSettings&) = delete;
     LiveSettings& operator=(const LiveSettings&) = delete;
     // Capabilities of the renderer now in use (after start and every rebuild).
@@ -51,6 +55,11 @@ public:
     // One plain line on the main menu, e.g. a start-up fallback.
     void notice(std::string_view utf8);
     const Settings& saved() const noexcept { return saved_; }
+    // Wait until settings.ini holds every saved change (before a renderer rebuild,
+    // an update restart, a re-read, and on quit).
+    void flush();
+    bool save_pending() const { return saver_->pending(); }
+    std::size_t settings_writes() const { return saver_->writes(); }
     bool prompt_open() const noexcept { return prompt_.has_value(); }
 
     struct Row {
@@ -69,7 +78,9 @@ private:
     Interface& ui_;
     std::filesystem::path file_;
     bool ui_pack_{};
-    Settings saved_;
+    Settings saved_;     // Last settings queued for settings.ini.
+    bool on_disk_{};     // settings.ini exists or a write of it is queued.
+    std::unique_ptr<SettingsSaver> saver_;
     std::vector<Row> rows_;
     const VulkanCapabilities* backend_{};
     std::optional<Settings> rebuild_;
@@ -85,6 +96,7 @@ private:
     void refresh();
     void status(std::string_view utf8);
     void persist();
+    void saver_errors();
     bool commit(Settings candidate, bool ask);
     void close_prompt(bool keep);
     void preset(Settings& candidate, std::string_view name) const;

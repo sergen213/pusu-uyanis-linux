@@ -1205,6 +1205,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     const auto rebuild_renderer = [&](pusu::Settings next) {
         const auto before = settings;
         const bool ui_changed = next.enhanced_ui != before.enhanced_ui;
+        live->flush(); // settings.ini is complete before the device goes away (it is re-read if the rebuild crashes).
         if (relative) { SDL_SetRelativeMouseMode(SDL_FALSE); relative = false; }
         try {
             if (ui_changed) {
@@ -1383,7 +1384,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (closing) break;
         }
         if (auto next = live->take_rebuild()) rebuild_renderer(std::move(*next));
-        if (live->install_requested()) { install = true; break; }
+        if (live->install_requested()) { live->flush(); install = true; break; } // The new version reads settings.ini.
         game.switch_ragdolls(settings.ragdolls);
         if (!test && settings.gamepad != gamepad.has_value()) {
             if (settings.gamepad) gamepad.emplace(); else gamepad.reset();
@@ -1534,6 +1535,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
     if(test && renderer.vulkan())test->gpu_times=renderer.vulkan()->take_gpu_times();
     if (relative) SDL_SetRelativeMouseMode(SDL_FALSE);
     SDL_ShowCursor(SDL_ENABLE);
+    live->flush(); // Quit: the last change reaches settings.ini before the game exits.
     return 0;
 }
 void capabilities() {

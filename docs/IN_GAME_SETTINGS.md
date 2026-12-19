@@ -95,6 +95,15 @@ What does not apply in the very next frame, by design:
 `settings.ini` keeps the same file, keys and atomic writer (`settings.cpp`). Like the original menu rows, every
 change is saved at once; display changes are saved only after "EVET" (the countdown or "HAYIR" puts them back).
 
+The write runs on a background thread (`src/settings_saver.cpp`), with the same crash-safe steps (temporary file,
+fsync, rename, directory fsync), so a slow or busy disk never stalls a frame; on a nearly full btrfs disk one
+synchronous save took 2–25 s. Changes made while a write runs are coalesced: only the newest settings are written
+next, so after "HAYIR" the reverted values are what ends up in the file. The game waits for the pending write
+before a renderer rebuild, before an update restart and when it quits. `check_live_settings` slows every write to
+800 ms and asserts that no frame waits for it (slowest frame 0.2 ms), that 40 quick changes become a few writes,
+that the file then holds the newest settings, that a reverted display change stays reverted on disk, and that a
+change made just before quitting is written.
+
 ### Start-up without a launcher
 
 Today a bad saved value (for example an MSAA count a new GPU lacks, or Vulkan on a machine without it) makes
