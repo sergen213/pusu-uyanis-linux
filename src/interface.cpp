@@ -699,7 +699,13 @@ void Interface::rebuild(const HudState& hud) {
     }
     if(fullscreen_visible_&&!fullscreen_shader_.empty())quads_.push_back({{0,0,1024,768},{0,0,1,1},{1,1,1,1},fullscreen_shader_,0,{},false,true});
     const bool credits=menu_visible_&&active_page_=="emegi_gecenler";const float camera_age=static_cast<float>(hud.game_tick-hud.camera_transition_tick)*.001f;const float bar_fraction=credits?1:std::clamp(hud.camera_blocked?camera_age:1-camera_age,0.0f,1.0f);const float bar_height=std::trunc((768-1024*.5404999852180481f)*.5f*bar_fraction);
-    if(bar_fraction>0){quads_.push_back({{0,0,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;quads_.push_back({{0,768-bar_height,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;}
+    if(const auto canvas=menu_canvas();credits&&canvas.active){
+        // The credits' bars reach the canvas edges, from the screen's top and bottom.
+        const auto first=quads_.size();
+        quads_.push_back({{0,0,canvas.width,canvas.top+bar_height},{0,0,1,1},{0,0,0,1},{}});
+        quads_.push_back({{0,canvas.top+768-bar_height,canvas.width,canvas.height-canvas.top-768+bar_height},{0,0,1,1},{0,0,0,1},{}});
+        place(first,{},canvas);
+    }else if(bar_fraction>0){quads_.push_back({{0,0,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;quads_.push_back({{0,768-bar_height,1024,bar_height},{0,0,1,1},{0,0,0,1},{}});if(!credits)quads_.back().native_bar_fraction=bar_fraction;}
     // Original 00426ba0 stores its shader, but 0042a220 renders subtitle text only.
     if(subtitle_visible_)for(unsigned row=0;row<4&&row<=subtitle_row_;++row){const std::string_view value=subtitle_lines_[row];text("menu_secenekler",row<subtitle_row_?value:value.substr(0,std::min<std::size_t>(value.size(),subtitle_character_+1)),{10,672+18.0f*row},{1,1,1,1},Vec2{1,1},true);}
     if(fading_&&!menu_visible_){quads_.push_back({{0,0,1024,768},{0,0,1,1},{0,0,0,fade_alpha_},{},0,{},false,true});quads_.back().history_capture_visible=true;}

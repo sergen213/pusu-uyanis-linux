@@ -48,25 +48,29 @@ PROBE = r"""
                 click.button.button=SDL_BUTTON_LEFT;
                 click.button.x=x;
                 click.button.y=y;
-                const auto mouse=menu_mouse(window,x,y);
+                const auto mouse=menu_mouse(window,click);
                 action.clear();
-                interface.input(click,mouse.point,mouse.outside);
+                interface.input(click,mouse.point,mouse.outside,mouse.off_screen);
                 const bool outside=x<c.left || x>=c.right || y<c.top || y>=c.bottom;
-                if(mouse.outside!=outside || (outside && !action.empty()))
+                // The Enhanced UI canvas uses the margins; the 4:3 box leaves them dead.
+                if(mouse.outside!=outside || (outside && !@CANVAS@ && !action.empty()))
                     throw std::runtime_error("Menu margin mismatch at "+std::to_string(x)+","+std::to_string(y));
                 return action=="yeni_oyun";
             };
-            const int x=c.left+90*(c.right-c.left)/1024, y=c.top+400*(c.bottom-c.top)/768;
+            const auto point=[&](int x,int y){SDL_Event motion{};motion.type=SDL_MOUSEMOTION;motion.motion.x=x;motion.motion.y=y;return menu_mouse(window,motion);};
+            // The canvas keeps the left column's distance to the window's left edge.
+            const int left=@CANVAS@?0:c.left;
+            const int x=left+90*(c.right-c.left)/1024, y=c.top+400*(c.bottom-c.top)/768;
             if(!release(x,y))throw std::runtime_error("New Game missed inside its control");
             if(c.left>0)release(c.left-1,y);
             if(c.right<w)release(c.right,y);
             if(c.top>0)release(x,c.top-1);
             if(c.bottom<h)release(x,c.bottom);
-            if(menu_mouse(window,c.left,c.top).outside || menu_mouse(window,c.right-1,c.bottom-1).outside)
+            if(point(c.left,c.top).outside || point(c.right-1,c.bottom-1).outside)
                 throw std::runtime_error("Menu safe area clipped");
             if(w==1281 && h==721)
                 for(int row=361;row<=400;++row)
-                    if(release(244,row)!=(row>=362 && row<=399))
+                    if(release(left+84,row)!=(row>=362 && row<=399))
                         throw std::runtime_error("Unexpected New Game hit at row "+std::to_string(row));
 
             if(++index==std::size(cases))break;
@@ -109,7 +113,9 @@ def check(args):
     cases = ",".join('{%d,%d,%d,%d,%d,%d,"%s"}' % (*size, *safe_area(*size), name)
                      for size, name in files.items())
     enhanced = args.enhanced_ui is not None
-    probe = PROBE.replace("@CASES@", cases).replace("@ENHANCED@", str(enhanced).lower())
+    # The pack's menu panorama lays the menu out on the whole window (docs/IN_GAME_SETTINGS.md).
+    canvas = enhanced and (args.enhanced_ui / "textures/3te_panorama/menu_background.jpg").is_file()
+    probe = PROBE.replace("@CASES@", cases).replace("@ENHANCED@", str(enhanced).lower()).replace("@CANVAS@", str(canvas).lower())
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         # AssetStore rejects symlinked pack roots. Stage once beside bin/probe.
         if enhanced:
@@ -149,7 +155,7 @@ def check(args):
             images.append(crop)
             if size == SHAPES[0]:
                 baseline[mode] = crop
-            elif size in SHAPES:
+            elif size in SHAPES and not canvas:  # The canvas moves pieces with the window's shape.
                 alignment(baseline[mode], crop, 0, 1, f"{mode} {name} vs 4:3 rows")
                 alignment(baseline[mode], crop, 1, 0, f"{mode} {name} vs 4:3 columns")
         gl, vk = images
