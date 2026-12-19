@@ -95,6 +95,8 @@ find "$WINEPREFIX" -lname "$HOME*" -print0 | while IFS= read -r -d '' l; do rm "
 if find "$WINEPREFIX" -lname "$HOME*" | grep -q .; then echo "Wine prefix links into the home folder" >&2; exit 1; fi
 z() { echo "Z:$(tr / '\\' <<<"$1")"; }
 stage="$link/dist/stage/Pusu-Windows-$version-x64"
+# NSIS stores file times: give the staged tree the fixed release time so the Setup.exe is reproducible too.
+find "$out/dist/stage" -exec touch -h -d @1767225600 {} +
 wine "$out/w64/tools/ucrt64/bin/makensis.exe" -V2 -INPUTCHARSET UTF8 "-DVERSION=$version" "-DSTAGE=$(z "$stage")" \
     "-DICON=$(z "$link/dist/pusu.ico")" "-DOUTFILE=$(z "$link/dist")\\Pusu-Setup-$version-x64.exe" \
     "$(z "$link/src/packaging/windows/setup.nsi")"
