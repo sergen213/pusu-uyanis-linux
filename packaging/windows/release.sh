@@ -18,6 +18,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && git rev-parse --show-toplevel)
+# Machine-local inputs live in the main checkout's .work (also when run from a worktree).
+main=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)/.." && pwd)
 commit=HEAD out='' enhanced='' jolt='' dxc=''
 while (($#)); do
     case $1 in
@@ -33,8 +35,8 @@ rev=$(git -C "$repo" rev-parse --verify "$commit^{commit}")
 version=$(git -C "$repo" show "$rev:CMakeLists.txt" | sed -n 's/^project(pusu_linux VERSION \([0-9.]*\).*/\1/p')
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "cannot read the version at $rev" >&2; exit 1; }
 out=$(realpath -m "${out:-$repo/.work/windows-release/$version-${rev:0:10}}")
-jolt=$(realpath "${jolt:-$repo/.work/v020.RfS62V/jolt/JoltPhysics-5.3.0.tar.gz}")
-dxc=$(realpath "${dxc:-$repo/.work/parity-1214/fsr-sdk/dxc}")
+jolt=$(realpath "${jolt:-$main/.work/v020.RfS62V/jolt/JoltPhysics-5.3.0.tar.gz}")
+dxc=$(realpath "${dxc:-$main/.work/parity-1214/fsr-sdk/dxc}")
 cache=$(realpath "${PUSU_W64_CACHE:-$HOME/.cache/pusu-w64/cache}")
 engine=$(command -v docker || command -v podman)
 image=pusu-w64-toolchain:20261218
