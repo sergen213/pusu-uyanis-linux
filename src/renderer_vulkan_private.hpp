@@ -283,6 +283,9 @@ struct VulkanRenderer::State {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
         bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
         bool keep{};std::chrono::nanoseconds gap{};std::uint64_t copy_value{}; // presentation keepalive of this image
+        // Gameplay keepalive repeats queued behind `image`, spaced evenly to the next frame:
+        // item k of n shows at ready + period*(k+1)/(n+1).
+        std::array<std::uint32_t,2> repeat_images{};std::array<VkSemaphore,2> repeat_waits{};unsigned repeats{};
     };
     std::mutex queue_mutex,pacer_mutex;
     std::mutex swapchain_mutex; // every acquire and present (presents take queue_mutex too)
@@ -294,6 +297,14 @@ struct VulkanRenderer::State {
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
     std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
     void flush_paced();void pacer_loop();
+    bool pacer_hurry{}; // main needs the queued images out now (its next frame is ready or it lacks an image)
+    // Gameplay keepalive. Presents reach the display in call order and main queues frame N+1 about when
+    // N finishes, so a repeat of N must be queued between them at present(N): copies of the held picture
+    // are submitted right behind the frame and presented by the pacing thread halfway to the next one.
+    std::chrono::steady_clock::time_point repeat_clock{};double frame_interval_ms{};
+    struct RepeatSlot { VkCommandBuffer command{};VkFence fence{};VkSemaphore acquired{};bool submitted{}; };
+    std::array<RepeatSlot,2> repeat_slots{};VkCommandPool repeat_pool{};
+    unsigned planned_repeats(bool interpolated);bool queue_repeat(unsigned slot,bool append);void post_paced();
     // Diagnostic (PUSU_LOADING_LOG with VK_KHR_present_id/present_wait): every presentation carries an
     // id; a waiter thread traces "shown id=N kind=K" when vkWaitForPresentKHR reports it on screen.
     struct PresentWaiter {
