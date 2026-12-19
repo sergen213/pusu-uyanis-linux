@@ -5,6 +5,8 @@
 #include <chrono>
 #include <atomic>
 #include <condition_variable>
+#include <deque>
+#include <tuple>
 #include <optional>
 #include <mutex>
 #include <thread>
@@ -292,6 +294,18 @@ struct VulkanRenderer::State {
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
     std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
     void flush_paced();void pacer_loop();
+    // Diagnostic (PUSU_LOADING_LOG with VK_KHR_present_id/present_wait): every presentation carries an
+    // id; a waiter thread traces "shown id=N kind=K" when vkWaitForPresentKHR reports it on screen.
+    struct PresentWaiter {
+        bool enabled{};PFN_vkWaitForPresentKHR wait{};std::uint64_t next{};
+        std::thread thread;std::mutex mutex;std::condition_variable signal;bool stop{};
+        std::deque<std::tuple<VkSwapchainKHR,std::uint64_t,char>> queue;VkSwapchainKHR waiting{};
+    } shown;
+    struct PresentTag { VkPresentIdKHR info{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};std::uint64_t id{}; };
+    void tag_present(VkPresentInfoKHR&,PresentTag&);         // before vkQueuePresentKHR
+    void note_shown(VkSwapchainKHR,const PresentTag&,char kind); // after a successful one
+    void forget_shown(VkSwapchainKHR) noexcept;               // before that swapchain is destroyed
+    void shown_loop();
     // Presentation keepalive. With adaptive sync (KWin turns VRR on for fullscreen windows) a refresh
     // rate below the panel's range (48 Hz on the owner's) shows as brightness flicker. Loads present
     // their picture only at progress steps and then block for seconds; slow gameplay can sit at the

@@ -58,6 +58,7 @@ void validate(const Settings& s) {
     if (std::ranges::find(fsr_modes, s.fsr_quality) == fsr_modes.end())
         throw std::runtime_error("Unknown FSR quality: " + s.fsr_quality);
     range(s.render_scale, 50, 100, "render_scale");
+    if (s.frame_rate_cap != 0) range(s.frame_rate_cap, 20, 360, "frame_rate_cap");
     range(s.reference_fov, 45.0f, 130.0f, "reference_fov");
     range(s.mouse_sensitivity, -100.0f, 100.0f, "mouse_sensitivity");
     if (s.msaa != 0 && s.msaa != 2 && s.msaa != 4 && s.msaa != 8 && s.msaa != 16)
@@ -98,6 +99,7 @@ void assign(Settings& s, std::string_view key, std::string_view value) {
     else if (key == "mouse_sensitivity") s.mouse_sensitivity = number<float>(value, key);
     else if (key == "msaa") s.msaa = number<int>(value, key);
     else if (key == "render_scale") s.render_scale = number<int>(value, key);
+    else if (key == "frame_rate_cap") s.frame_rate_cap = number<int>(value, key);
     else if (key == "anisotropy") s.anisotropy = number<int>(value, key);
     else if (key == "gamma") s.gamma = number<float>(value, key);
     else if (key == "bloom") s.bloom = boolean();
@@ -317,6 +319,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("reference_fov", settings.reference_fov); field("mouse_sensitivity", settings.mouse_sensitivity);
     field("msaa", settings.msaa); field("anisotropy", settings.anisotropy);
     field("render_scale", settings.render_scale);
+    field("frame_rate_cap", settings.frame_rate_cap);
     field("gamma", settings.gamma); field("bloom", settings.bloom); field("ray_tracing", settings.ray_tracing);
     field("ray_shadows", settings.ray_shadows); field("ray_reflections", settings.ray_reflections);
     field("ray_ao", settings.ray_ao);

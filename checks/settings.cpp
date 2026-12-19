@@ -62,6 +62,7 @@ int main() {
     expected.lighting_bounce = 1.625f;
     expected.temporal_upscale = true;
     expected.rt_quality = 3; expected.rt_debug = 14; expected.rt_samples = 7;
+    expected.frame_rate_cap = 45;
     expected.rt_max_height = 720;
     expected.rt_radius = 37.23456f; expected.sun_angle = 1.123456f;
     expected.sky_strength = 1.8125f; expected.rt_volume = true;
@@ -280,7 +281,8 @@ int main() {
     for (const auto& range : {IntRange{"water_quality", &pusu::Settings::water_quality, 0, 1},
                               IntRange{"rt_quality", &pusu::Settings::rt_quality, 0, 5},
                               IntRange{"rt_debug", &pusu::Settings::rt_debug, 0, 22},
-                              IntRange{"rt_samples", &pusu::Settings::rt_samples, 1, 16}}) {
+                              IntRange{"rt_samples", &pusu::Settings::rt_samples, 1, 16},
+                              IntRange{"frame_rate_cap", &pusu::Settings::frame_rate_cap, 20, 360}}) {
         auto config = expected;
         for (int endpoint : {range.low, range.high}) {
             config.*range.field = endpoint;
