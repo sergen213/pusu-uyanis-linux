@@ -868,6 +868,20 @@ void VulkanRenderer::State::hold_loop() {
         hold.busy=false;hold.signal.notify_all();
         hold.signal.wait(lock,[&]{return hold.stop||(hold.valid&&hold.max_gap.count()>0);});
         if(hold.stop)return;
+        // A presentation is queued before its image is rendered; it reaches the display when the
+        // GPU finishes it. Date the deadline from then: wait for the copy taken at its end.
+        if(hold_separate()&&hold.dated!=hold.presents&&hold.copy_value) {
+            const auto seen=hold.presents;const auto value=hold.copy_value;
+            hold.busy=true;lock.unlock();
+            VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};wait.semaphoreCount=1;wait.pSemaphores=&hold_copied_timeline;wait.pValues=&value;
+            const auto waited=vkWaitSemaphores(device,&wait,250'000'000);
+            lock.lock();hold.busy=false;hold.signal.notify_all();
+            if(hold.presents==seen) {
+                hold.dated=seen;
+                if(waited==VK_SUCCESS)hold.last=std::max(hold.last,Clock::now());
+            }
+            continue;
+        }
         // Repeat when no presentation came within max_gap of the last one (ours included).
         const auto seen=hold.presents;
         if(hold.signal.wait_until(lock,hold.last+hold.max_gap,[&]{return hold.stop||!hold.valid||!hold.max_gap.count()||hold.presents!=seen;}))continue;
@@ -877,7 +891,7 @@ void VulkanRenderer::State::hold_loop() {
         VkResult result;
         try{result=present_hold(copy_value);}catch(const std::exception& error){loading_trace("presentation keepalive: %s",error.what());result=VK_ERROR_UNKNOWN;}
         lock.lock();
-        if(result==VK_SUCCESS){hold.last=Clock::now();++hold.presents;}
+        if(result==VK_SUCCESS){hold.last=Clock::now();hold.dated=++hold.presents;}
         else if(result==VK_NOT_READY||result==VK_TIMEOUT)hold.last=Clock::now()-hold.max_gap+std::chrono::milliseconds(1); // no free image yet
         else{hold.result=result;hold.max_gap={};hold_running=false;}
     }
