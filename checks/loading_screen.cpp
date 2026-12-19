@@ -146,6 +146,8 @@ struct LoadingScreenCheck {
         GameInput enter;
         enter.retry = true;
         step(g, enter);
+        require(r.events.empty() && g.pending_level_ == checkpoint && g.pending_checkpoint_, "Enter did not queue the checkpoint");
+        step(g);
         loaded_behind_picture(r, "surlar_2", true, "death retry", materials, ui);
         require(g.actors_.player() && g.actors_.player()->combat_state != 5, "retry did not restore a living player");
         // Script checkpoint_load of a private save: no picture, as 0042f65f.
