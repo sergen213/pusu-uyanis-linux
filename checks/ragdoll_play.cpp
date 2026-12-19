@@ -55,9 +55,15 @@ struct RagdollPlayProbe {
         std::string rate = "60", aim = "chest", from = "any", when = "now";
         WeaponKind weapon = WeaponKind::magnum;
         int after = 2, dir = 0, delay = 1500;
-        // --limit TRAVEL,DROP: fail when the drawn pelvis ends further than TRAVEL from where
-        // the enemy died, or more than DROP below it (it went over an edge), or no kill happened.
-        float max_travel = -1, max_drop = -1;
+        // --expect fall,MIN,MAX,REACH: the drawn pelvis must end MIN..MAX units below where the
+        // enemy died and at most REACH from it sideways (it fell off or down the steps and landed).
+        // --expect stay,TRAVEL: it must end within TRAVEL of where he died.
+        // Either way: a kill happens, the pelvis never rises more than `max_rise` above where
+        // he died, the body comes to rest within `rest_ms` and the pelvis and head do not end
+        // inside a solid brush.
+        std::string expect;
+        float expect_min = 0, expect_max = 0, expect_reach = 0;
+        float max_rise = 30, rest_ms = 10000;
         bool failed = false;
         bool keep_weapon = false; // --weapon own: the weapon the save holds.
         std::optional<Vec3> start; // --at
@@ -287,6 +293,25 @@ struct RagdollPlayProbe {
                             back.x, back.y, std::isnan(hb) ? NAN : hb);
             }
         }
+    }
+
+    // True when `p` lies more than 4 units inside a solid brush the mover collides with
+    // (contents bit 1, mask 0x200) that does not also hold `standing` (the open volumes some
+    // maps wrap whole rooms in).
+    static bool inside_solid(Game& g, Vec3 p, Vec3 standing) {
+        const auto& L = *g.level_;
+        for (std::uint32_t b = 0; b != L.brushes.size(); ++b) {
+            if (!(L.shaders[L.brushes[b].shader].contents & 1u) || !(g.collision_->brush_trace_mask(b) & 0x200u)) continue;
+            const auto in = [&](Vec3 q, float margin) {
+                for (std::uint32_t s = 0; s != L.brushes[b].side_count; ++s) {
+                    const auto& plane = L.planes[L.brush_sides[L.brushes[b].first_side + s].plane];
+                    if (dot(plane.normal, q) - plane.distance > -margin) return false;
+                }
+                return true;
+            };
+            if (in(p, 4) && !in(standing, 0)) return true;
+        }
+        return false;
     }
 
     // A place to shoot from: open, standing room, line of sight to the enemy's chest.
@@ -591,12 +616,7 @@ struct RagdollPlayProbe {
                          source.c_str(), d.bot, e.name.c_str(), o.rate.c_str(), int(weapon), o.aim.c_str(), o.dir, d.hull.x, d.hull.y, d.hull.z,
                          d.slope, std::hypot(d.velocity.x, d.velocity.y), d.state.c_str(), d.clip.c_str(), d.after,
                          int(e.ragdoll.state == State::active), rise, climb, path, length(moved), std::hypot(moved.x, moved.y), moved.z, d.distance);
-            if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop || rise > o.max_drop)) {
-                std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f rose %.0f dropped %.0f\n", d.bot, length(moved), rise, -moved.z);
-                o.failed = true;
-            }
         }
-        if (o.max_travel >= 0 && dead.empty()) { std::fprintf(stderr, "LIMIT EXCEEDED: nobody died\n"); o.failed = true; }
         if (std::getenv("RAGDOLL_DUMP")) dump();
         std::fprintf(stderr, "fight-end %zu deaths, %u ms, target %u\n", dead.size(), g.game_tick_ - begin, target);
     }
@@ -722,7 +742,11 @@ struct RagdollPlayProbe {
             }
         }
         (void)last_magazine_tick;
-        if (!kill_tick) { std::fprintf(stderr, "death-end %u\n", bot); o.failed = o.max_travel >= 0; return; }
+        if (!kill_tick) {
+            std::fprintf(stderr, "death-end %u\n", bot);
+            if (!o.expect.empty()) { std::fprintf(stderr, "EXPECT FAILED: no kill\n"); o.failed = true; }
+            return;
+        }
         // Drawn pelvis: highest rise, fastest climb, travel.
         float rise = 0, climb = 0, path = 0;
         for (std::size_t i = 1; i < trail.size(); ++i) {
@@ -742,10 +766,20 @@ struct RagdollPlayProbe {
                      before, after, g.ragdolls_ ? int(e.ragdoll.state == State::active) : -1, rise, climb, path, length(moved),
                      std::hypot(moved.x, moved.y), moved.z, rest.z - rest_floor, spot.x, spot.y, spot.z, length(hull_last - death_at));
         substitution(g, o);
-        if (o.max_travel >= 0 && (length(moved) > o.max_travel || -moved.z > o.max_drop)) {
-            std::fprintf(stderr, "LIMIT EXCEEDED: bot %u moved %.0f (limit %.0f), dropped %.0f (limit %.0f)\n", bot,
-                         length(moved), o.max_travel, -moved.z, o.max_drop);
-            o.failed = true;
+        if (!o.expect.empty()) {
+            const float side = std::hypot(moved.x, moved.y), drop = -moved.z;
+            const float settled = rest_tick ? float(rest_tick - kill_tick) : INFINITY;
+            Vec3 head{};
+            bone(g, bot, "Bip01 Head", head);
+            const bool buried = inside_solid(g, rest, death_at) || inside_solid(g, head, death_at);
+            std::fprintf(stderr, "expect %s: dropped %.0f, sideways %.0f, travelled %.0f, rose %.1f, at rest %.0f ms after the kill, inside a brush %d\n",
+                         o.expect.c_str(), drop, side, length(moved), rise, settled, int(buried));
+            const bool fell = o.expect == "fall" && drop >= o.expect_min && drop <= o.expect_max && side <= o.expect_reach;
+            const bool stayed = o.expect == "stay" && length(moved) <= o.expect_min;
+            if (!(fell || stayed) || rise > o.max_rise || settled > o.rest_ms || buried) {
+                std::fprintf(stderr, "EXPECT FAILED: bot %u\n", bot);
+                o.failed = true;
+            }
         }
         std::fprintf(stderr, "death-end %u\n", bot);
     }
@@ -913,9 +947,12 @@ int main(int argc, char** argv) {
         }
         else if (a == "--at") { pusu::Vec3 v{}; if (std::sscanf(value().c_str(), "%f,%f,%f", &v.x, &v.y, &v.z) != 3) throw std::runtime_error("--at x,y,z"); o.start = v; }
         else if (a == "--approach") approach = std::stof(value());
-        else if (a == "--limit") {
+        else if (a == "--expect") {
             const auto v = value();
-            if (std::sscanf(v.c_str(), "%f,%f", &o.max_travel, &o.max_drop) != 2) throw std::runtime_error("--limit TRAVEL,DROP");
+            char kind[16]{};
+            const int n = std::sscanf(v.c_str(), "%15[a-z],%f,%f,%f", kind, &o.expect_min, &o.expect_max, &o.expect_reach);
+            o.expect = kind;
+            if (!((o.expect == "fall" && n == 4) || (o.expect == "stay" && n == 2))) throw std::runtime_error("--expect fall,MIN,MAX,REACH | stay,TRAVEL");
         }
         else if (a == "--weapon") {
             const auto w = value();

@@ -91,8 +91,8 @@ constexpr float ground_friction = .65f;
 // A shoe on stone; a planted foot slips a little sooner, so a round in a leg still swings it.
 constexpr float foot_friction = .5f;
 // Parts never move faster than a fall from the deepest drop around the body (plus a metre),
-// and never slower than this (m/s), so a round can still jerk a head or an arm.
-constexpr float min_speed_limit = 10, max_speed_limit = 25;
+// and never slower than this (m/s): a round jerks a head or a hand to up to about 17 m/s.
+constexpr float min_speed_limit = 20, max_speed_limit = 25;
 // Where the ground is looked for around a starting body (game units), and how far down.
 constexpr float drop_reach = 150, floor_search = 3000;
 // The level's invisible helper brushes (clip, shd_invisible_*: no solid contents bit) that
@@ -1043,7 +1043,7 @@ void RagdollWorld::load_level(const Level& level, std::span<const std::uint32_t>
     auto& s = *state_;
     if (s.level.thread.joinable() || !s.level_body.IsInvalid())
         throw std::logic_error("ragdoll world already has a level");
-    s.bottom = level.bounds.minimum.z - 200;
+    if (level.bounds.maximum.z > level.bounds.minimum.z) s.bottom = level.bounds.minimum.z - 200;
     // Copy the planes so the worker never touches the level again.
     std::vector<std::array<double, 4>> planes;
     std::vector<std::uint32_t> first;
