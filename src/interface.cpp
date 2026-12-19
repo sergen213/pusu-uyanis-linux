@@ -369,6 +369,7 @@ void Interface::update_hover() {
     if(focus_!=old&&focus_>=0&&media_){const auto& c=controls[focus_];if(c.enabled&&(!c.target.empty()||c.list||c.name=="yeni_oyun"||c.name=="oyuna_devam"||c.name.ends_with("_evet")||c.name=="default"||c.name=="oyun_yukle_yukle"||c.name.starts_with("gs_")))media_->environment_sound("effect","mouse_over","menu",1,{},false,false);}
 }
 SDL_Scancode Interface::binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.key;return SDL_SCANCODE_UNKNOWN;}
+Uint32 Interface::mouse_binding(std::string_view action)const{for(const auto& [name,b]:bindings_)if(name==action)return b.mouse;return 0;}
 bool Interface::action_pressed(std::string_view action, const SDL_Event& event) const {
     if (event.type == SDL_KEYDOWN)
         return !event.key.repeat && event.key.keysym.scancode != SDL_SCANCODE_UNKNOWN &&

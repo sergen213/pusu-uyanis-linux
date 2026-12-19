@@ -244,6 +244,7 @@ struct Renderer::State {
         auto key=material_image_key(name,original,picmip,compression);
         if(auto it=textures.find(key);it!=textures.end())return it->second;
         DecodedLayout layout;
+        LoadingTraceScope trace_scope{"gl texture load",0}; // diagnostic: first-use hitches
         auto image=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);
         GLint format=GL_RGBA8;
         const auto storage=layout.storage(compression&&original.texture_compression&&GLEW_EXT_texture_compression_s3tc);

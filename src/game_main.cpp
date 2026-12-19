@@ -1893,8 +1893,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             }
             if (!test && !held_actions.empty()) { // Live script: keys held like a player would.
                 std::copy_n(keys, std::min<std::size_t>(std::size_t(count), replay.size()), replay.begin());
-                for (const auto& action : held_actions)
+                for (const auto& action : held_actions) {
                     if (const auto key = interface.binding(action); key != SDL_SCANCODE_UNKNOWN) replay.at(key) = 1;
+                    buttons |= interface.mouse_binding(action); // e.g. fire on the left button
+                }
             }
             const auto keyboard=test || !held_actions.empty() ? std::span<const Uint8>(replay) : std::span<const Uint8>(keys, std::size_t(count));
             const auto down = [&](std::string_view action) { return interface.action_down(action, keyboard, buttons); };

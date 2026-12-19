@@ -78,6 +78,7 @@ public:
     bool wants_relative_mouse() const noexcept { return !captures_input(); }
     void show_hud(bool value) noexcept { hud_visible_=value; }
     SDL_Scancode binding(std::string_view action) const;
+    Uint32 mouse_binding(std::string_view action) const; // SDL button mask, 0 when bound to a key
     static bool retry_released(const SDL_Event& event) {
         if (event.type == SDL_CONTROLLERBUTTONUP) return event.cbutton.button == SDL_CONTROLLER_BUTTON_BACK;
         return event.type == SDL_KEYUP && (event.key.keysym.scancode == SDL_SCANCODE_RETURN ||
