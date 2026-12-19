@@ -21,6 +21,7 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -37,6 +38,7 @@ constexpr const wchar_t* uninstall_key = L"Software\\Microsoft\\Windows\\Current
 constexpr const wchar_t* shortcut_name = L"Pusu Uyan\u0131\u015f.lnk";
 constexpr std::string_view journal_name = ".pusu-swap-journal";
 constexpr std::string_view backup_name = ".pusu-swap-backup";
+constexpr std::string_view lock_name = ".pusu-native-activity.lock";
 constexpr std::string_view journal_header = "PUSU-NATIVE-SWAP-1\n";
 constexpr std::array boot_files{"bin/pusu-game.exe", "data/font/console.fnt", "data/font/fonts.lst",
                                 "data/interface/interface.txt", "data/interface/menu_ana_sayfa.txt",
@@ -50,13 +52,14 @@ struct Scratch {
     Scratch(const Scratch&) = delete;
 };
 
-// The game holds this lock file shared while it runs from an owned installation in the folder
-// (game_main.cpp InstalledActivity); installing, updating and uninstalling take it exclusively.
+// The game holds this lock file (inside the installation, so a portable folder stays
+// self-contained) shared while it runs (game_main.cpp InstalledActivity); installing, updating
+// and uninstalling take it exclusively.
 class ActivityLock {
 public:
-    explicit ActivityLock(const fs::path& parent) {
-        fs::create_directories(parent);
-        fd_ = platform::open_file(parent / ".pusu-native-activity.lock", _O_RDWR | _O_CREAT);
+    explicit ActivityLock(const fs::path& root) {
+        fs::create_directories(root);
+        fd_ = platform::open_file(root / lock_name, _O_RDWR | _O_CREAT);
         if (fd_ < 0 || !platform::try_lock(fd_, true)) {
             if (fd_ >= 0) ::_close(fd_);
             fail("Pusu is running from this folder, or another installation is in progress; close it and try again");
@@ -98,6 +101,12 @@ struct Runtime {
         copy_tree(share, stage / "share");
     }
 };
+
+// Same file-system path, compared as Windows does (case-insensitive, UTF-16).
+bool same_path(const fs::path& a, const fs::path& b) {
+    const auto x = a.lexically_normal().native(), y = b.lexically_normal().native();
+    return !x.empty() && CompareStringOrdinal(x.c_str(), int(x.size()), y.c_str(), int(y.size()), TRUE) == CSTR_EQUAL;
+}
 
 bool runtime_file(std::string_view name) { return name.starts_with("bin/") || name.starts_with("share/"); }
 
@@ -234,7 +243,8 @@ Owned owned_installation(const fs::path& root, bool verify, const ImportProgress
 std::wstring registry_string(HKEY root, const wchar_t* key, const wchar_t* name, REGSAM view = 0) {
     wchar_t buffer[2048]{};
     DWORD size = sizeof buffer - sizeof(wchar_t);
-    if (RegGetValueW(root, key, name, RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | (view == KEY_WOW64_32KEY ? RRF_SUBKEY_WOW6432KEY :
+    // RRF_RT_REG_SZ also returns REG_EXPAND_SZ values, expanded (RRF_RT_REG_EXPAND_SZ alone needs RRF_NOEXPAND).
+    if (RegGetValueW(root, key, name, RRF_RT_REG_SZ | (view == KEY_WOW64_32KEY ? RRF_SUBKEY_WOW6432KEY :
                      view == KEY_WOW64_64KEY ? RRF_SUBKEY_WOW6464KEY : 0), nullptr, buffer, &size) != ERROR_SUCCESS)
         return {};
     return buffer;
@@ -296,7 +306,7 @@ fs::path shortcut_target(const fs::path& link) {
 void create_shortcut(const fs::path& link, const fs::path& root) {
     if (fs::exists(fs::symlink_status(link))) {
         const auto target = shortcut_target(link);
-        if (lower(target.filename().string()) != "pusu-game.exe")
+        if (!same_path(target.filename(), L"pusu-game.exe"))
             fail("Refusing to replace an unrelated shortcut: " + link.string());
     }
     Com com;
@@ -419,14 +429,17 @@ void extract_source(const fs::path& source, const fs::path& destination, const I
 void install_source(const InstallRequest& request, const ImportProgress& progress) {
     const auto root = checked_destination(request.destination);
     const auto parent = root.parent_path();
-    ActivityLock lock(parent);
-    Owned old_owned;
     if (fs::exists(fs::symlink_status(root))) {
         if (!fs::is_directory(fs::symlink_status(root))) fail("The installation folder is a file: " + root.string());
-        rollback_swap(root);
-        if (fs::exists(root / manifest_name)) old_owned = owned_installation(root, true, progress);
-        else if (!fs::is_empty(root)) fail("The folder is not empty and holds no Pusu installation; choose a new or empty folder: " + root.string());
+        if (!fs::exists(root / manifest_name) && !fs::exists(root / journal_name))
+            for (const auto& entry : fs::directory_iterator(root))
+                if (entry.path().filename() != fs::path(lock_name))
+                    fail("The folder is not empty and holds no Pusu installation; choose a new or empty folder: " + root.string());
     }
+    ActivityLock lock(root);
+    rollback_swap(root);
+    Owned old_owned;
+    if (fs::exists(root / manifest_name)) old_owned = owned_installation(root, true, progress);
     const Runtime runtime(request.runtime_directory);
     const auto settings = settings_directory();
     for (const auto& outside : {settings, user_data_directory()}) {
@@ -440,7 +453,7 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
     const auto owned = inventory(stage.path);
     report(progress, 0.97, "Publishing the installation");
     swap_owned(root, stage.path, old_owned, owned, owned, progress, 0.97, 0.99);
-    write_atomic(settings / "install-root", std::string(location_header) + root.string() + '\n');
+    write_atomic(settings / "install-root", std::string(location_header) + platform::narrow(root.native()) + '\n');
     if (!request.applications_directory.empty()) create_shortcut(checked_absolute(request.applications_directory) / shortcut_name, root);
     if (!request.desktop_directory.empty()) create_shortcut(checked_absolute(request.desktop_directory) / shortcut_name, root);
     register_uninstall(root, owned);
@@ -450,7 +463,7 @@ void install_source(const InstallRequest& request, const ImportProgress& progres
 void update_runtime(const fs::path& destination, const fs::path& runtime_directory, const ImportProgress& progress) {
     const auto root = checked_absolute(destination);
     if (!fs::is_directory(root)) fail("Runtime update needs an existing Pusu folder");
-    ActivityLock lock(root.parent_path());
+    ActivityLock lock(root);
     const auto old_owned = owned_installation(root, false);
     if (!old_owned.contains("bin/pusu-game.exe")) fail("The Pusu folder has no owned game program");
     for (const auto& [name, hash] : old_owned)
@@ -469,13 +482,13 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
     swap_owned(root, stage.path, old_runtime, new_runtime, manifest, progress, 0.6, 0.98);
     // An installed copy (not the portable ZIP) shows the new version in "Apps & features".
     if (const auto location = registry_string(HKEY_CURRENT_USER, uninstall_key, L"InstallLocation");
-        !location.empty() && lower(platform::narrow(location)) == lower(root.string()))
+        same_path(location, root))
         register_uninstall(root, manifest);
 }
 
 void uninstall(const fs::path& requested, const ImportProgress& progress) {
     const auto root = checked_absolute(requested);
-    ActivityLock lock(root.parent_path());
+    auto lock = std::make_unique<ActivityLock>(root);
     const auto owned = owned_installation(root, false);
     const auto self = platform::executable_path();
     std::vector<fs::path> later;
@@ -494,16 +507,21 @@ void uninstall(const fs::path& requested, const ImportProgress& progress) {
     std::sort(folders.begin(), folders.end(), [](const auto& a, const auto& b) { return a.native().size() > b.native().size(); });
     folders.erase(std::unique(folders.begin(), folders.end()), folders.end());
     for (const auto& folder : folders) if (fs::is_directory(folder) && fs::is_empty(folder, ignored)) fs::remove(folder, ignored);
-    const auto game = lower((root / "bin" / "pusu-game.exe").string());
+    const auto game = root / "bin" / "pusu-game.exe";
     for (const auto& folder : shortcut_folders()) {
         const auto link = folder / shortcut_name;
-        if (fs::exists(link) && lower(shortcut_target(link).string()) == game) fs::remove(link, ignored);
+        if (fs::exists(link) && same_path(shortcut_target(link), game)) fs::remove(link, ignored);
     }
     if (const auto location = registry_string(HKEY_CURRENT_USER, uninstall_key, L"InstallLocation");
-        lower(platform::narrow(location)) == lower(root.string()))
-        RegDeleteTreeW(HKEY_CURRENT_USER, uninstall_key);
-    try { if (recorded_installation() == root) fs::remove(settings_directory() / "install-root", ignored); }
+        same_path(location, root))
+    {
+        RegDeleteTreeW(HKEY_CURRENT_USER, uninstall_key); // Values and subkeys only,
+        RegDeleteKeyW(HKEY_CURRENT_USER, uninstall_key);  // then the key itself.
+    }
+    try { if (same_path(recorded_installation(), root)) fs::remove(settings_directory() / "install-root", ignored); }
     catch (const std::exception&) {}
+    lock.reset();
+    fs::remove(root / lock_name, ignored);
     report(progress, 1.0, "Pusu is uninstalled; saves and settings were kept");
     if (!later.empty()) {
         folders.push_back(root);

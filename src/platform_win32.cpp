@@ -326,32 +326,42 @@ bool wait_for_exit(std::uint32_t process, unsigned milliseconds) {
 void remove_after_exit(const std::vector<fs::path>& files, const std::vector<fs::path>& trees,
                        const std::vector<fs::path>& folders) {
     // A running program cannot delete its own exe and DLLs; a short-lived command prompt does it
-    // once this process has gone (UTF-8 script: chcp 65001).
-    const auto quoted = [](const fs::path& path) {
-        const auto text = path.string();
-        if (text.find_first_of("\"%\r\n") != std::string::npos) throw std::runtime_error("Unsupported character in " + text);
-        return "\"" + text + "\"";
+    // once this process has gone. cmd reads batch files in the OEM code page, so the script stays
+    // ASCII and the (possibly Turkish) paths reach it through environment variables.
+    std::wstring environment;
+    if (wchar_t* block = GetEnvironmentStringsW()) {
+        for (const wchar_t* entry = block; *entry; entry += wcslen(entry) + 1)
+            if (wcsncmp(entry, L"PUSU_CLEANUP_", 13)) environment.append(entry).push_back(L'\0');
+        FreeEnvironmentStringsW(block);
+    }
+    std::string script = "@echo off\r\nping -n 4 127.0.0.1 >nul\r\n";
+    unsigned index = 0;
+    const auto variable = [&](const fs::path& path) {
+        const auto name = L"PUSU_CLEANUP_" + std::to_wstring(index++);
+        environment.append(name).append(L"=").append(path.native()).push_back(L'\0');
+        return "\"%" + narrow(name) + "%\"";
     };
-    std::string script = "@echo off\r\nchcp 65001 >nul\r\nping -n 4 127.0.0.1 >nul\r\n";
-    for (const auto& file : files) script += "del /f /q " + quoted(file) + " >nul 2>&1\r\n";
-    for (const auto& tree : trees) script += "rmdir /s /q " + quoted(tree) + " >nul 2>&1\r\n";
-    for (const auto& folder : folders) script += "rmdir " + quoted(folder) + " >nul 2>&1\r\n";
+    for (const auto& file : files) script += "del /f /q " + variable(file) + " >nul 2>&1\r\n";
+    for (const auto& tree : trees) script += "rmdir /s /q " + variable(tree) + " >nul 2>&1\r\n";
+    for (const auto& folder : folders) script += "rmdir " + variable(folder) + " >nul 2>&1\r\n";
     script += "del /f /q \"%~f0\" >nul 2>&1\r\n";
+    environment.push_back(L'\0');
     wchar_t temporary[MAX_PATH + 1]{};
     if (!GetTempPathW(MAX_PATH + 1, temporary)) fail(GetLastError(), "Cannot find the temporary folder");
     const auto file = fs::path(temporary) / (L"pusu-cleanup-" + std::to_wstring(GetCurrentProcessId()) + L".cmd");
     replace_file(file, script);
     wchar_t system[MAX_PATH + 1]{};
     if (!GetSystemDirectoryW(system, MAX_PATH + 1)) fail(GetLastError(), "Cannot find the system folder");
+    const auto shell = fs::path(system) / L"cmd.exe";
     std::wstring line;
-    append_argument(line, (fs::path(system) / L"cmd.exe").native());
+    append_argument(line, shell.native());
     line += L" /d /c ";
     append_argument(line, file.native());
     STARTUPINFOW startup{};
     startup.cb = sizeof startup;
     PROCESS_INFORMATION process{};
-    if (!CreateProcessW((fs::path(system) / L"cmd.exe").c_str(), line.data(), nullptr, nullptr, FALSE,
-                        CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr, temporary, &startup, &process))
+    if (!CreateProcessW(shell.c_str(), line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                        environment.data(), temporary, &startup, &process))
         fail(GetLastError(), "Cannot start the cleanup command");
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);

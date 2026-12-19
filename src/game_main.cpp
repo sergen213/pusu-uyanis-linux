@@ -1742,8 +1742,8 @@ public:
     explicit InstalledActivity(const std::filesystem::path& root) {
         if (!std::filesystem::exists(std::filesystem::symlink_status(root / ".pusu-native-owned"))) return;
         // ponytail: match the importer's parent-wide lock; split by root if parallel installs matter.
-#ifdef _WIN32 // platform: Windows cannot lock a directory; a lock file in the parent stands in for it
-        fd_ = pusu::platform::open_file(root.parent_path() / ".pusu-native-activity.lock", _O_RDWR | _O_CREAT);
+#ifdef _WIN32 // platform: Windows cannot lock a directory; a lock file in the installation stands in for it
+        fd_ = pusu::platform::open_file(root / ".pusu-native-activity.lock", _O_RDWR | _O_CREAT);
         if (fd_ < 0 || !pusu::platform::try_lock(fd_, false)) {
 #else
         fd_ = ::open(root.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);

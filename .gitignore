@@ -140,6 +140,7 @@
 !/packaging/windows/dll_closure.py
 !/packaging/windows/app.rc.in
 !/packaging/windows/pusu.manifest
+!/packaging/windows/make_zip.py
 
 # Never admit private work, caches or compiled Python, even inside source trees.
 **/.work/

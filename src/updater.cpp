@@ -18,6 +18,12 @@
 #include <sys/stat.h>
 #ifdef _WIN32 // platform: Win32 file calls; no fork/exec/waitpid
 #include "platform.hpp"
+#include <archive.h>
+#include <archive_entry.h>
+#include <array>
+#include <cctype>
+#include <fstream>
+#include <set>
 #else
 #include <sys/wait.h>
 #endif
@@ -27,7 +33,11 @@
 namespace pusu {
 namespace {
 namespace fs = std::filesystem;
+#ifdef _WIN32 // platform: the portable ZIP is also the update payload
+constexpr std::string_view asset_name = "Pusu-Uyanis-Windows-x64.zip";
+#else
 constexpr std::string_view asset_name = "Pusu-Uyanis-Linux-x86_64.AppImage";
+#endif
 constexpr std::string_view repository_url = "https://github.com/sergen213/pusu-uyanis-linux/releases/download/";
 constexpr std::string_view metadata_url = "https://api.github.com/repos/sergen213/pusu-uyanis-linux/releases/latest";
 // Update checks only: PUSU_UPDATE_TEST_SERVER=http://127.0.0.1:PORT serves the release
@@ -351,14 +361,122 @@ UpdateRuntime::~UpdateRuntime() {
     std::error_code ignored;
     if (!workspace.empty()) fs::remove_all(workspace, ignored);
 }
-#ifdef _WIN32 // platform: the Windows update (ZIP download + restart) is docs/WINDOWS_PORT.md P6.
-// UpdateClient only offers updates for an owned installation, which Windows builds do not create yet.
-std::unique_ptr<UpdateRuntime> download_runtime(const Release&, const ImportProgress&) {
-    throw std::runtime_error("In-game update is not available in this Windows build.");
+#ifdef _WIN32 // platform: Windows update = verified ZIP, unpacked runtime, installer swaps it in after the game exits
+namespace {
+// The release ZIP holds one top folder with bin\, share\ and the runtime manifest. Only bin\ and
+// share\ are unpacked; names are checked component by component and links or special entries refused.
+void extract_release_zip(const fs::path& zip, const fs::path& runtime) {
+    std::unique_ptr<archive, decltype(&archive_read_free)> a(archive_read_new(), archive_read_free);
+    if (!a || archive_read_support_format_zip(a.get()) != ARCHIVE_OK ||
+        archive_read_open_filename_w(a.get(), zip.c_str(), 65536) != ARCHIVE_OK)
+        throw std::runtime_error("Cannot open the verified release ZIP.");
+    archive_entry* entry = nullptr;
+    std::set<std::string> seen;
+    std::uint64_t total = 0;
+    unsigned count = 0;
+    int status;
+    while ((status = archive_read_next_header(a.get(), &entry)) == ARCHIVE_OK) {
+        if (++count > 20000) throw std::runtime_error("Release ZIP has too many entries.");
+        const char* raw = archive_entry_pathname_utf8(entry);
+        if (!raw) raw = archive_entry_pathname(entry);
+        const auto type = archive_entry_filetype(entry);
+        if (!raw || archive_entry_symlink(entry) || archive_entry_hardlink(entry) || (type != AE_IFREG && type != AE_IFDIR))
+            throw std::runtime_error("Release ZIP has a link or special entry.");
+        std::string name(raw);
+        std::replace(name.begin(), name.end(), '\\', '/');
+        while (!name.empty() && name.back() == '/') name.pop_back();
+        // Strip the single top folder.
+        const auto slash = name.find('/');
+        const std::string inner = slash == std::string::npos ? std::string() : name.substr(slash + 1);
+        fs::path relative;
+        std::size_t start = 0;
+        while (!inner.empty() && start <= inner.size()) {
+            const auto end = std::min(inner.find('/', start), inner.size());
+            const auto part = inner.substr(start, end - start);
+            if (part.empty() || part == "." || part == ".." || part.size() > 255 || part.back() == '.' || part.back() == ' ' ||
+                part.find_first_of(":*?\"<>|") != std::string::npos ||
+                std::any_of(part.begin(), part.end(), [](unsigned char c) { return c < 32; }))
+                throw std::runtime_error("Release ZIP has an unsafe path: " + name);
+            relative /= fs::path(platform::wide(part));
+            start = end + 1;
+        }
+        const auto top = relative.empty() ? std::string() : relative.begin()->string();
+        if (type != AE_IFREG || (top != "bin" && top != "share")) { archive_read_data_skip(a.get()); continue; }
+        std::string folded = relative.generic_string();
+        std::transform(folded.begin(), folded.end(), folded.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (!seen.insert(folded).second) throw std::runtime_error("Release ZIP has a duplicate file: " + name);
+        const auto size = archive_entry_size(entry);
+        if (size < 0 || std::uint64_t(size) > max_image - total) throw std::runtime_error("Release ZIP is too large.");
+        total += std::uint64_t(size);
+        const auto target = runtime / relative;
+        fs::create_directories(target.parent_path());
+        std::ofstream out(target, std::ios::binary);
+        std::array<char, 65536> buffer{};
+        std::uint64_t written = 0;
+        for (;;) {
+            const auto n = archive_read_data(a.get(), buffer.data(), buffer.size());
+            if (n < 0) throw std::runtime_error("Release ZIP data is damaged: " + name);
+            if (n == 0) break;
+            written += std::uint64_t(n);
+            if (written > std::uint64_t(size)) throw std::runtime_error("Release ZIP entry exceeds its size: " + name);
+            out.write(buffer.data(), n);
+        }
+        out.close();
+        if (!out || written != std::uint64_t(size)) throw std::runtime_error("Cannot unpack " + name);
+    }
+    if (status != ARCHIVE_EOF) throw std::runtime_error("Release ZIP is damaged.");
+}
+} // namespace
+std::unique_ptr<UpdateRuntime> download_runtime(const Release& release, const ImportProgress& progress) {
+    auto runtime = std::make_unique<UpdateRuntime>();
+    runtime->workspace = platform::make_temporary_directory(fs::temp_directory_path() / "pusu-update-");
+    const auto image = runtime->workspace / "release.zip";
+    {
+        Descriptor file(platform::open_file(image, _O_WRONLY | _O_CREAT | _O_EXCL));
+        if (file.value < 0) throw std::runtime_error("Cannot create private update download.");
+        report(progress, .05, "Downloading stable release from GitHub…");
+        Sink sink;
+        sink.fd = file.value;
+        sink.maximum = release.size;
+        sink.progress = &progress;
+        transfer(release.url, sink, false);
+        if (sink.count != release.size) throw std::runtime_error("Incomplete GitHub release download; nothing was installed.");
+        platform::sync(file.value);
+    }
+    report(progress, .62, "Verifying complete release size and SHA256…");
+    verify_update_image(image, release);
+    report(progress, .66, "Unpacking verified release…");
+    runtime->directory = runtime->workspace / "runtime";
+    extract_release_zip(image, runtime->directory);
+    for (const auto* name : {"pusu-game.exe", "pusu-installer.exe"})
+        if (!platform::is_plain_file(runtime->directory / "bin" / name))
+            throw std::runtime_error("Verified release is missing a Windows program.");
+    if (!platform::is_plain_file(runtime->directory / "share" / "pusu" / "activity-lock-version"))
+        throw std::runtime_error("Verified release is missing its runtime layout.");
+    std::error_code ignored;
+    fs::remove(image, ignored);
+    return runtime;
 }
 void UpdateRuntime::keep() noexcept { workspace.clear(); }
-[[noreturn]] void install_and_restart(UpdateRuntime&, const Release&, const fs::path&, const fs::path&, const fs::path&) {
-    throw std::runtime_error("In-game update is not available in this Windows build.");
+// Windows cannot replace a running program: start the new release's installer, which waits for
+// this process to exit, swaps the runtime in and starts the new game; then exit (saves still being
+// written finish in the static checkpoint writer's destructor).
+[[noreturn]] void install_and_restart(UpdateRuntime& runtime, const Release& release, const fs::path& root,
+                                      const fs::path& data, const fs::path& settings) {
+    const auto installer = runtime.directory / "bin" / "pusu-installer.exe";
+    try {
+        platform::start_process(installer, {"--finish-update", "--destination", root.string(), "--data", data.string(),
+                                            "--settings", settings.string(), "--workspace", runtime.workspace.string(),
+                                            "--version", release.tag, "--wait-pid", std::to_string(platform::process_id())});
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove_all(runtime.workspace, ignored);
+        runtime.keep();
+        throw;
+    }
+    runtime.keep(); // The installer owns and removes the workspace from here on.
+    std::fflush(nullptr);
+    std::exit(0);
 }
 #else
 std::unique_ptr<UpdateRuntime> download_runtime(const Release& release, const ImportProgress& progress) {
