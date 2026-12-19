@@ -1308,7 +1308,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 }
             }
             const auto mouse = menu_mouse(window, event);
-            const bool consumed = interface.input(event, mouse.point, mouse.outside);
+            const bool consumed = interface.input(event, mouse.point, mouse.outside, mouse.off_screen);
             if (focused && !minimized && !consumed) {
                 // A short press and release can arrive in the same event pump.
                 if (!test && interface.action_pressed("screenshot", event)) capture_screen = true;

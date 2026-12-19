@@ -155,6 +155,23 @@ fonts: `menu_panel`, `menu_panel_small` row frames, `menu_alt_baslik_font` for s
 - Keyboard: arrows move focus and change values, Enter activates, Escape goes back. Tabs: Q/E or Page Up/Down.
 - Gamepad: d-pad as arrows, A activates, B back, LB/RB switch tabs (as the original menus, the left stick is not used).
 
+### Enhanced UI menu canvas
+
+With the Enhanced UI (its menu panorama present), every menu page is laid out on a canvas the size of the
+drawable at the 4:3 menu's scale (`Interface::menu_canvas`, `src/interface.cpp`), instead of a 4:3 box with
+scenery behind it. Controls are never scaled or stretched; they move as whole pieces
+(`Interface::control_offset`):
+
+- left of the panel column (authored x < 330: PUSU logo, ornament, left menu column, main menu, the update
+  note, the help line) keeps its distance to the left edge;
+- the panel column and everything right of it (panels, tabs, rows, prompts, load page, credits, YENİ SÜRÜM,
+  "Sürüm 1.0") keeps its distance to the right edge, as in the 4:3 original (75 units each side);
+- background scenery (`menu_background`, `menu_door_glow`) stays with the centred background picture.
+
+On displays taller than 4:3 the authored height is centred. The cursor is drawn and hit-testing works on the
+whole screen (`Interface::local_mouse`); hit areas follow the drawn positions. The Original UI keeps the
+4:3 box and hides the cursor beside it, as the original game does.
+
 New pages are built in code (`src/live_settings.cpp`, `PageText`) in the original page format, converted from
 UTF-8 to the fonts' CP1254 and added with `Interface::add_page_text`, so they cannot go missing. The original data
 files are never edited. The original AYARLAR pages get the GELİŞMİŞ button through `page_extend`, the SES page a
@@ -339,9 +356,11 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
   reach GELİŞMİŞ by keyboard; tabs switch with E/Q and the shoulder buttons; every row is reachable by keyboard
   and changes the live settings with keyboard, gamepad and mouse in turn (or asks for a rebuild, or opens the
   keep prompt, which Escape answers No); the countdown reverts and EVET keeps and saves; unsupported values are
-  refused; presets ask for the right renderer. On every page, SDL pointer events in a 2743x1543 window over a
-  3840x2160 drawable (desktop scale 1.4), mapped as the game maps them, hover every tab, button, list and added
-  row label where it is drawn, and a click there opens the page, sends the action or steps the list.
+  refused; presets ask for the right renderer. On every page, SDL pointer events in a window 1/1.4 the size of
+  the drawable (desktop scale 1.4), mapped as the game maps them, hover every tab, button, list and added row
+  label where its text is drawn, and a click there opens the page, sends the action or steps the list: the
+  Original UI on a 16:9 drawable, and the Enhanced UI canvas on 16:9, 21:9, 16:10 and 4:3 drawables, where the
+  cursor is also drawn under the pointer at the left and right window edges and nothing is drawn off screen.
 - `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body
   that finished dying while off in its last frame and lets a still-dying one fall; game state equals the same fight
   with ragdolls left on.

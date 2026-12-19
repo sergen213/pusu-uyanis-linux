@@ -47,8 +47,10 @@ public:
     void set_drawable_size(unsigned width,unsigned height);
     void set_display_width(unsigned pixels) { crosshair_side_pixels_=pixels/160.f; }
     void console_presented(std::uint32_t tick);
-    // Mouse coordinates already mapped by the window owner into authored 1024x768.
-    bool input(const SDL_Event&, Vec2 mouse, bool outside_bars);
+    // Mouse coordinates already mapped by the window owner into authored 1024x768 (centred 4:3
+    // box; points beside it keep going linearly). off_screen: the pointer is outside the window.
+    bool input(const SDL_Event&, Vec2 mouse, bool outside_bars, bool off_screen);
+    bool input(const SDL_Event& event, Vec2 mouse, bool outside_bars) { return input(event, mouse, outside_bars, outside_bars); }
     void update(float seconds, const HudState&);
     bool matches_glyph(const InterfaceQuad&, unsigned char code) const;
     std::span<const InterfaceQuad> draw_data() const noexcept { return quads_; }
@@ -127,6 +129,16 @@ private:
         bool solid{}; // Added pages: a plain rectangle in the control's colour (no texture).
     };
     struct Page { std::string name,back; std::vector<Control> controls; };
+    // Enhanced UI menus: a canvas the size of the drawable at the 4:3 menu's scale. The authored
+    // 1024x768 box sits at (left, top); controls left of the panel column keep their distance to the
+    // left edge, the panel column and everything right of it to the right edge, scenery stays
+    // with the centred background picture.
+    struct MenuCanvas { float width{1024},height{768},left{},top{}; bool active{}; };
+    MenuCanvas menu_canvas() const;
+    Vec2 control_offset(const Control&,const MenuCanvas&) const;
+    Vec2 local_mouse(const Control&) const; // The pointer in the control's authored coordinates.
+    bool pointer_outside() const;
+    void place(std::size_t first_quad,Vec2 offset,const MenuCanvas&);
     struct Edge {float amount{};bool spring{};int anchor{};};
     struct Panel {
         std::string name,shader,font,text;InterfaceRect rect;std::array<float,4> color{1,1,1,1};bool visible{true};
@@ -181,7 +193,7 @@ private:
     bool keyboard_focus_{};
     void menu_key(SDL_Scancode key);
     void select_control(Control& control,int direction);
-    bool menu_visible_{true},hud_visible_{true},outside_{},invert_mouse_{},game_active_{};
+    bool menu_visible_{true},hud_visible_{true},outside_{},off_screen_{},invert_mouse_{},game_active_{};
     void load_fonts(); void load_page(std::string_view); void load_hud();
     void parse_page(Page&, std::string_view text);
     void add_page(std::string_view text);

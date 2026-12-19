@@ -48,7 +48,9 @@ void reduce_lightmap(std::span<const std::uint8_t,128*128*3>,int divisor,std::sp
 std::array<float,9> material_normal_matrix(const Matrix&);
 struct InterfaceViewport { int left,top,width,height; };
 InterfaceViewport interface_viewport(int width,int height);
-struct MousePoint { Vec2 point; bool outside{true}; };
+// point: authored 1024x768 menu units (linear beyond the centred 4:3 box); outside: beyond that box;
+// off_screen: beyond the window.
+struct MousePoint { Vec2 point; bool outside{true}; bool off_screen{true}; };
 MousePoint interface_mouse(int width,int height,int drawable_width,int drawable_height,int x,int y);
 // The menu point of an SDL event: its own pointer position for motion and button events, else the
 // current one (x, y), in window units mapped through the drawable to the menu.

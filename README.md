@@ -44,7 +44,7 @@ The installer uses the game's own look: the menu hall, the red logo and dark pan
 
 All settings are in the game's menus: AYARLAR (main menu or pause menu) › GELİŞMİŞ has the presets (Orijinal, Gelişmiş, Işın izlemeli) and every graphics, display, lighting and game option, and every change applies at once, including switching between OpenGL and Vulkan. Display changes ask for confirmation for 15 seconds. AYARLAR › YENİ SÜRÜM checks for, downloads and installs a new version and restarts the game with it. See [in-game settings](docs/IN_GAME_SETTINGS.md).
 
-Original keeps the 4:3 composition. Enhanced extends the menu and loading pictures beyond the original frame. Menu controls keep their original proportions and click targets. Health and inventory follow the bottom corners. Both modes draw the original square marker in display pixels, without scaling it a second time with the HUD.
+Original keeps the 4:3 composition. Enhanced makes the menu a real screen of the display's shape: the picture fills it, the menu column and logo keep their distance to the left edge, the panels and the version label to the right edge, and the mouse pointer works everywhere on screen. Text and art keep their original proportions and sharpness; nothing is stretched. Loading pictures extend beyond the original frame. Health and inventory follow the bottom corners. Both modes draw the original square marker in display pixels, without scaling it a second time with the HUD.
 
 **Game UI** (GELİŞMİŞ › Oyun › Arayüz) defaults to **Original**. Choose **Gelişmiş** to switch to the restored menu and HUD at once. Switch back at any time. The choice is independent of graphics presets and does not change imported game files. Builds without the artwork only offer Original.
 

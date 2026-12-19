@@ -13,6 +13,9 @@
 #include "settings.hpp"
 
 #include <SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <utility>
 #include <cassert>
 #include <chrono>
 #include <filesystem>
@@ -81,31 +84,77 @@ struct Driver {
         for (int i = 0; i < 80; ++i) { press(SDL_SCANCODE_DOWN); if (focused() == name) return true; }
         return false;
     }
-    // A pointer event at a menu point, as the game delivers it: an SDL event in window units of a
-    // 2743x1543 window over a 3840x2160 drawable, mapped by pusu::event_mouse like game_main does.
-    static constexpr int window_width = 2743, window_height = 1543, drawable_width = 3840, drawable_height = 2160;
-    void pointer(Uint32 type, pusu::Vec2 at) {
-        const auto ui_area = pusu::interface_viewport(drawable_width, drawable_height);
-        const float px = ui_area.left + at.x * ui_area.width / 1024, py = ui_area.top + at.y * ui_area.height / 768;
+    // Pointer events as the game delivers them: SDL events in window units, mapped by
+    // pusu::event_mouse like game_main does. The drawable is 1.4 times the window (desktop scale 1.4).
+    int window_width = 2743, window_height = 1543, drawable_width = 3840, drawable_height = 2160;
+    void screen(int drawable_w, int drawable_h) {
+        drawable_width = drawable_w; drawable_height = drawable_h;
+        window_width = int(std::lround(drawable_w / 1.4)); window_height = int(std::lround(drawable_h / 1.4));
+        ui.set_drawable_size(unsigned(drawable_w), unsigned(drawable_h));
+    }
+    // Window position of a drawable pixel.
+    std::pair<int, int> window_point(pusu::Vec2 pixel) const {
+        return {int(std::lround(pixel.x * window_width / drawable_width)), int(std::lround(pixel.y * window_height / drawable_height))};
+    }
+    void pointer_at(Uint32 type, std::pair<int, int> at) {
         SDL_Event event{};
         event.type = type;
-        const int x = int(std::lround(px * window_width / drawable_width)), y = int(std::lround(py * window_height / drawable_height));
-        if (type == SDL_MOUSEMOTION) { event.motion.x = x; event.motion.y = y; }
-        else { event.button.button = SDL_BUTTON_LEFT; event.button.x = x; event.button.y = y; }
+        if (type == SDL_MOUSEMOTION) { event.motion.x = at.first; event.motion.y = at.second; }
+        else { event.button.button = SDL_BUTTON_LEFT; event.button.x = at.first; event.button.y = at.second; }
         const auto mouse = pusu::event_mouse(event, 0, 0, window_width, window_height, drawable_width, drawable_height);
-        ui.input(event, mouse.point, mouse.outside);
+        ui.input(event, mouse.point, mouse.outside, mouse.off_screen);
     }
-    void sdl_click(pusu::Vec2 at) {
-        pointer(SDL_MOUSEMOTION, at);
-        pointer(SDL_MOUSEBUTTONDOWN, at);
-        pointer(SDL_MOUSEBUTTONUP, at);
+    void pointer(Uint32 type, pusu::Vec2 pixel) { pointer_at(type, window_point(pixel)); }
+    void sdl_click(pusu::Vec2 pixel) {
+        pointer(SDL_MOUSEMOTION, pixel);
+        pointer(SDL_MOUSEBUTTONDOWN, pixel);
+        pointer(SDL_MOUSEBUTTONUP, pixel);
     }
-    // Middle of a control's drawn text (Interface::update draws text at rect.x, centred on the rect).
+    // Drawable pixel of an authored point of control c. Original UI: the centred 4:3 box. Enhanced
+    // UI (docs/IN_GAME_SETTINGS.md, "Enhanced UI menu canvas"): the whole drawable at the box's
+    // scale; left of the panel column (x < 330) keeps its distance to the left edge, the panel
+    // column and right of it to the right edge, the background scenery stays centred.
+    bool canvas = false;
+    pusu::Vec2 pixel(const pusu::Interface::Control& c, pusu::Vec2 at) const {
+        const auto box = pusu::interface_viewport(drawable_width, drawable_height);
+        const float sx = box.width / 1024.f, sy = box.height / 768.f;
+        float x = box.left + at.x * sx;
+        if (canvas && c.shader != "menu_background" && c.shader != "menu_door_glow")
+            x += c.rect.x < 330 ? -box.left : float(drawable_width - box.width - box.left);
+        return {x, box.top + at.y * sy};
+    }
+    // Middle (or `across` of the width) of a control's drawn text, authored units: Interface::update
+    // draws text at rect.x, centred on the rect.
     pusu::Vec2 drawn(const pusu::Interface::Control& c, float across = .5f) {
         const float height = ui.fonts_.at(c.font).height;
         const float y = c.rect.y + std::trunc((c.rect.height - height) * .5f + .5f) + height * .5f;
         const float width = c.list ? c.rect.width : ui.text_width(c.font, c.text);
         return {c.rect.x + width * across, y};
+    }
+    // Drawable-pixel rectangle of a drawn quad.
+    pusu::RenderRect quad_pixels(const pusu::InterfaceQuad& q) const {
+        if (q.full_viewport)
+            return {q.rect.x * drawable_width / 1024, q.rect.y * drawable_height / 768,
+                    q.rect.width * drawable_width / 1024, q.rect.height * drawable_height / 768};
+        const auto box = pusu::interface_viewport(drawable_width, drawable_height);
+        const float sx = box.width / 1024.f, sy = box.height / 768.f;
+        return {box.left + q.rect.x * sx, box.top + q.rect.y * sy, q.rect.width * sx, q.rect.height * sy};
+    }
+    // A glyph of the menu font is drawn with its middle inside this drawable-pixel box.
+    bool glyph_in(pusu::Vec2 low, pusu::Vec2 high) {
+        ui.update(0, {});
+        for (const auto& q : ui.draw_data()) {
+            if (!q.font_atlas || q.color[3] <= 0) continue;
+            const auto r = quad_pixels(q);
+            const float x = r.x + r.width * .5f, y = r.y + r.height * .5f;
+            if (x >= low.x - 1 && x <= high.x + 1 && y >= low.y - 1 && y <= high.y + 1) return true;
+        }
+        return false;
+    }
+    const pusu::InterfaceQuad* cursor() {
+        ui.update(0, {});
+        for (const auto& q : ui.draw_data()) if (q.shader == "mouse_icon") return &q;
+        return nullptr;
     }
 };
 } // namespace
@@ -326,13 +375,54 @@ int main(int argc, char** argv) {
 
     // The pointer: on every page, each control the keyboard can reach, and each row label, is under
     // the cursor where it is drawn, and a click there does what Enter does (opens the page, sends
-    // the action, steps the list, starts a key binding).
-    {
+    // the action, steps the list, starts a key binding). Original UI on a 16:9 drawable (the 4:3
+    // box), then the Enhanced UI canvas on 16:9, 21:9, 16:10 and 4:3 drawables. The Enhanced UI pack
+    // is not in the source tree; its menu panorama is what turns the canvas on.
+    struct Layout { bool canvas; int width, height; };
+    for (const auto layout : {Layout{false, 3840, 2160}, Layout{true, 3840, 2160}, Layout{true, 5040, 2160},
+                              Layout{true, 3840, 2400}, Layout{true, 2880, 2160}}) {
+        drive.canvas = layout.canvas;
+        drive.screen(layout.width, layout.height);
+        ui.menu_panorama_ = layout.canvas ? "textures/3te_panorama/menu_background.jpg" : "";
+        const auto where = std::to_string(layout.width) + "x" + std::to_string(layout.height) + (layout.canvas ? " Enhanced" : " Original");
+        // The cursor at the left and right window edges: drawn under the pointer on the canvas,
+        // hidden beside the 4:3 box in the Original UI, as in the original game.
+        ui.show_menu("ana_sayfa");
+        for (const int x : {0, drive.window_width - 1}) {
+            drive.pointer_at(SDL_MOUSEMOTION, {x, drive.window_height / 2});
+            const auto* cursor = drive.cursor();
+            const float pointer = float(x) * drive.drawable_width / drive.window_width;
+            const auto box = pusu::interface_viewport(drive.drawable_width, drive.drawable_height);
+            if (layout.canvas) {
+                // mouse_icon's hotspot is 16 units right of its left side.
+                if (!cursor || std::abs(drive.quad_pixels(*cursor).x + 16 * box.width / 1024.f - pointer) > 2) {
+                    std::cerr << where << ": no cursor under the pointer at window x " << x << '\n';
+                    return 1;
+                }
+            } else if (box.left > 0 && cursor) {
+                std::cerr << where << ": cursor drawn beside the 4:3 box\n";
+                return 1;
+            }
+        }
         std::vector<std::string> pages;
-        for (const auto& [name, page] : ui.pages_) if (name != "emegi_gecenler") pages.push_back(name);
+        for (const auto& [name, page] : ui.pages_) pages.push_back(name);
         int clicked = 0, tabs = 0;
         for (const auto& page : pages) {
             ui.show_menu(page);
+            if (layout.canvas) {
+                // Nothing leaves the screen but the ornament, which already left the 4:3 picture.
+                drive.pointer_at(SDL_MOUSEMOTION, {drive.window_width / 2, drive.window_height - 1});
+                ui.update(0, {});
+                for (const auto& q : ui.draw_data()) {
+                    if (q.shader == "menu_background_mukarnas" || q.shader == "mouse_icon" || q.color[3] <= 0) continue;
+                    const auto r = drive.quad_pixels(q);
+                    if (r.x < -.5f || r.y < -.5f || r.x + r.width > drive.drawable_width + .5f || r.y + r.height > drive.drawable_height + .5f) {
+                        std::cerr << where << ": " << page << " draws " << q.shader << " off screen\n";
+                        return 1;
+                    }
+                }
+            }
+            if (page == "emegi_gecenler") continue; // Scrolling credits; its buttons are on other pages too.
             const auto count = drive.controls().size();
             for (std::size_t i = 0; i < count; ++i) {
                 settings = base;
@@ -346,10 +436,19 @@ int main(int argc, char** argv) {
                 // Added rows' labels hover like the original Ekran Boyutu label (help line).
                 const bool row_label = c.name.starts_with("item_gs_") && c.frame;
                 if (!reachable && !row_label) continue;
-                const auto at = drive.drawn(c, c.list ? .9f : .5f);
+                const auto at = drive.pixel(c, drive.drawn(c, c.list ? .9f : .5f));
                 drive.pointer(SDL_MOUSEMOTION, at);
                 if (drive.focused() != c.name) {
-                    std::cerr << "Pointer over drawn " << c.name << " on " << page << " hovers '" << drive.focused() << "'\n";
+                    std::cerr << where << ": pointer over " << c.name << " on " << page << " hovers '" << drive.focused() << "'\n";
+                    return 1;
+                }
+                // ... and the control's text is drawn there.
+                const float line = ui.fonts_.at(c.font).height;
+                const auto text = drive.drawn(c, 0);
+                const auto low = drive.pixel(c, {text.x, text.y - line * .5f});
+                const auto high = drive.pixel(c, {c.list ? c.rect.x + c.rect.width : text.x + ui.text_width(c.font, c.text), text.y + line * .5f});
+                if (!drive.glyph_in(low, high)) {
+                    std::cerr << where << ": " << c.name << " on " << page << " is not drawn where it is hit\n";
                     return 1;
                 }
                 if (!reachable) continue;
@@ -363,7 +462,7 @@ int main(int argc, char** argv) {
                 const bool binding = ui.binding_ != nullptr;
                 const bool stepped = c.list && ui.active_page() == page && drive.control(c.name).selected != selected;
                 if (!(opened || sent || binding || stepped)) {
-                    std::cerr << "Click on drawn " << c.name << " on " << page << " did nothing\n";
+                    std::cerr << where << ": click on " << c.name << " on " << page << " did nothing\n";
                     return 1;
                 }
                 ++clicked;
@@ -375,8 +474,10 @@ int main(int argc, char** argv) {
         }
         // Five inactive tabs on each of the six GELİŞMİŞ pages, plus the active one sending its name.
         assert(tabs == 36);
-        std::cout << "Pointer at window/drawable 1/1.4: " << clicked << " controls clicked where drawn\n";
+        std::cout << where << ", window 1/1.4 of the drawable: " << clicked << " controls clicked where drawn\n";
     }
+    ui.menu_panorama_ = {};
+    drive.canvas = false;
 
     // The renderer refuses what this device lacks, and fit_capabilities lowers it.
     settings = base;

@@ -335,7 +335,7 @@ MousePoint interface_mouse(int width,int height,int drawable_width,int drawable_
     const auto ui=interface_viewport(drawable_width,drawable_height);
     const Vec2 point{float((double(x)*drawable_width/width-ui.left)*1024/ui.width),
                      float((double(y)*drawable_height/height-ui.top)*768/ui.height)};
-    return {point,point.x<0||point.x>=1024||point.y<0||point.y>=768};
+    return {point,point.x<0||point.x>=1024||point.y<0||point.y>=768,x<0||y<0||x>=width||y>=height};
 }
 MousePoint event_mouse(const SDL_Event& event,int x,int y,int width,int height,int drawable_width,int drawable_height) {
     if(event.type==SDL_MOUSEMOTION){x=event.motion.x;y=event.motion.y;}
