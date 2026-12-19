@@ -372,14 +372,15 @@ std::uint32_t VulkanRenderer::State::admit_texture(std::string_view name,bool pi
     if(font)key=std::string(name)+"|font";
     else if(white||yellow)key=white?"$whiteimage":"yellowimage";
     else key=material_image_key(name,original,picmip,compression);
-    if(auto found=image_names.find(key);found!=image_names.end())return found->second;if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
+    if(auto found=image_names.find(key);found!=image_names.end()){images[found->second].used_generation=generation;return found->second;}
+    if(images.size()>=image_descriptor_capacity)throw std::runtime_error("Original texture table exceeds Vulkan descriptor limits");
     LoadingTraceTotal::Add trace_add{trace_texture_admission};
     assert(font||(!white&&!yellow)||images.size()==(yellow?1u:0u));
     ImageResource r;r.name=std::string(name);r.kind=MaterialTextureKind::image;r.picmip=picmip;r.compression=compression;r.font=font;r.mipmaps=!white&&!font;std::vector<std::uint8_t> data;VkExtent2D size{};
     DecodedLayout layout;
     if(white||yellow){size=yellow?VkExtent2D{4,4}:VkExtent2D{1,1};data.resize(std::size_t(size.width)*size.height*4);for(std::size_t k=0;k<data.size();k+=4){data[k]=255;data[k+1]=yellow?240:255;data[k+2]=yellow?150:255;data[k+3]=255;}r.mipmaps=yellow;}
     else {auto surface=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);size={std::uint32_t(surface->w),std::uint32_t(surface->h)};data.resize(std::size_t(size.width)*size.height*4);for(unsigned y=0;y<size.height;++y)std::memcpy(data.data()+std::size_t(y)*size.width*4,static_cast<std::uint8_t*>(surface->pixels)+std::size_t(y)*surface->pitch,size.width*4);}
-    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
+    auto format=texture_format(physical,layout.storage(compression&&original.texture_compression&&!font));r.image=create_image(size,format,VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,VK_SAMPLE_COUNT_1_BIT,1,mip_count(size,r.mipmaps));upload_image(r,data,4);r.used_generation=generation;auto id=std::uint32_t(images.size());images.push_back(std::move(r));image_names.emplace(std::move(key),id);if(font)font_atlases[std::string(name)]=id;return id;
 }
 std::uint32_t VulkanRenderer::State::admit_image(const MaterialTexture& texture,const Material& material) {
     if(texture.kind==MaterialTextureKind::none||texture.kind==MaterialTextureKind::white||texture.kind==MaterialTextureKind::lightmap)return 0;
@@ -425,6 +426,25 @@ void VulkanRenderer::State::update_video(std::uint32_t id) {
     transition_image(cmd,r.image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);finish_commands(cmd,true);r.timestamp=frame.seconds;
 }
 
+// A scene change keeps the plain named textures the outgoing scene used, like the
+// OpenGL texture cache: admit_texture's key holds the name, picmip divisor, compression
+// and font role, and the asset store cannot change during this renderer's lifetime (a
+// UI pack switch builds a new renderer; option changes go through destroy_raster).
+// Their bytes are what a fresh admission would decode and compress again. Lightmaps,
+// cube, combined and video images belong to the scene and are always rebuilt.
+void VulkanRenderer::State::retain_named_textures(bool retain) {
+    std::vector<std::uint32_t> remap(images.size(),invalid_id);
+    std::vector<ImageResource> kept;
+    for(std::uint32_t k=0;k<images.size();++k) {
+        auto& r=images[k];
+        if(retain&&r.kind==MaterialTextureKind::image&&!r.capture&&!r.video&&r.used_generation==generation) {
+            remap[k]=std::uint32_t(kept.size());kept.push_back(std::move(r));
+        } else destroy_image(r.image);
+    }
+    images=std::move(kept);
+    std::erase_if(image_names,[&](auto& item){if(remap.at(item.second)==invalid_id)return true;item.second=remap[item.second];return false;});
+    std::erase_if(font_atlases,[&](auto& item){if(remap.at(item.second)==invalid_id)return true;item.second=remap[item.second];return false;});
+}
 void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* next_level) {
     if(generation==next&&level==next_level&&!resources_dirty)return;
     LoadingTraceScope trace_scope{"vk begin_generation",0};
@@ -434,7 +454,7 @@ void VulkanRenderer::State::begin_generation(std::uint64_t next,const Level* nex
     wait_idle();destroy_ray_tracing();if(generation!=next||level!=next_level)reflection_path.clear();
     for(auto& g:geometry){destroy_buffer(g.vertices);destroy_buffer(g.indices);}geometry.clear();dynamic_geometry_ids.clear();destroy_buffer(world_vertex_buffer);destroy_buffer(light_grid_buffer);world_vertices.clear();
     destroy_buffer(world_index_buffer);destroy_buffer(patch_index_buffer);
-    for(auto& i:images)destroy_image(i.image);images.clear();image_names.clear();font_atlases.clear();material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();
+    retain_named_textures(!resources_dirty);material_ids.clear();named_material_ids.clear();mesh_ids.clear();object_lighting.clear();transient_lighting.clear();
     if(pass_materials.size()>1)pass_materials.resize(1);
     if(material_coverage.size()>1)material_coverage.resize(1);interface_geometry.clear();
     prepared_instances.clear();coverage.clear();capture_images.clear();lightmap_images.clear();world_order.clear();world_geometry.clear();world_bounds.clear();
