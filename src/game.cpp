@@ -675,6 +675,7 @@ void Game::update(float seconds,const GameInput& supplied) {
     if(!std::isfinite(seconds)||seconds<0) throw std::invalid_argument("Invalid native frame elapsed time");
     ++frame_stamp_;
     update_probe_={};
+    report_save_failure(); // checkpoint-save: a failed background write stops the game as before.
     if(!pending_level_.empty()) {
         const auto name=std::exchange(pending_level_,{});
         const bool checkpoint=std::exchange(pending_checkpoint_,false);

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <source_location>
 #include <limits>
@@ -18,6 +19,12 @@
 #include <system_error>
 #include <utility>
 #include <unistd.h>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <exception>
+#include <mutex>
+#include <thread>
 #include <fcntl.h>
 #include <openssl/sha.h>
 #ifdef PUSU_GAME_SAVE_CHECK
@@ -196,7 +203,74 @@ void atomic_output(const std::filesystem::path& destination,std::string_view byt
         if(result!=0)throw std::system_error(errno,std::generic_category(),"Close save temporary");
         if(::rename(temporary.c_str(),destination.c_str())!=0)throw std::system_error(errno,std::generic_category(),"Publish save");
     } catch(...) { if(!closed)::close(fd);::unlink(temporary.c_str());throw; }
+    // The rename itself survives a crash only once the directory is on disk.
+    const int parent=::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    if(parent<0)throw std::system_error(errno,std::generic_category(),"Open save directory");
+    const int synced=::fsync(parent);const int error=errno;::close(parent);
+    if(synced!=0)throw std::system_error(error,std::generic_category(),"Flush save directory");
 }
+
+// Checkpoint files are written here, off the main loop, so a slow or busy disk never
+// stalls a frame. The bytes are made on the main thread (exact snapshot); this thread
+// only runs atomic_output, one file after another in the order they were saved.
+class CheckpointWriter {
+public:
+    struct Failure { std::exception_ptr error; std::string name, previous_retry; };
+    ~CheckpointWriter() {
+        { std::lock_guard lock(mutex_); stop_=true; }
+        wake_.notify_one();
+        if(worker_.joinable())worker_.join(); // Writes what is still queued first.
+    }
+    void push(std::filesystem::path destination,std::string header,std::string payload,std::string name,std::string previous_retry) {
+        {
+            std::lock_guard lock(mutex_);
+            jobs_.push_back({std::move(destination),std::move(header),std::move(payload),std::move(name),std::move(previous_retry)});
+            if(!worker_.joinable())worker_=std::thread([this]{run();});
+        }
+        wake_.notify_one();
+    }
+    void wait() {
+        std::unique_lock lock(mutex_);
+        idle_.wait(lock,[this]{return jobs_.empty()&&!busy_;});
+    }
+    std::optional<Failure> take_failure() {
+        std::lock_guard lock(mutex_);
+        if(failures_.empty())return std::nullopt;
+        auto failure=std::move(failures_.front());failures_.pop_front();return failure;
+    }
+    // Checks: every write sleeps this long first (also PUSU_TEST_SAVE_DELAY_MS).
+    std::chrono::milliseconds delay{[]{const char* v=std::getenv("PUSU_TEST_SAVE_DELAY_MS");return v?std::atoi(v):0;}()};
+private:
+    struct Job { std::filesystem::path destination; std::string header,payload,name,previous_retry; };
+    void run() {
+        std::unique_lock lock(mutex_);
+        for(;;) {
+            wake_.wait(lock,[this]{return !jobs_.empty()||stop_;});
+            if(jobs_.empty())return;
+            auto job=std::move(jobs_.front());jobs_.pop_front();busy_=true;
+            const auto pause=delay;
+            lock.unlock();
+            std::exception_ptr error;
+            const auto began=std::chrono::steady_clock::now();
+            if(pause.count()>0)std::this_thread::sleep_for(pause);
+            try { atomic_output(job.destination,job.header,job.payload); }
+            catch(...) { error=std::current_exception(); }
+            if(pause.count()>0)std::cerr<<"Checkpoint "<<job.name<<" written after "
+                <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count()<<" ms (test delay)\n";
+            lock.lock();
+            busy_=false;
+            if(error)failures_.push_back({error,std::move(job.name),std::move(job.previous_retry)});
+            if(jobs_.empty())idle_.notify_all();
+        }
+    }
+    std::mutex mutex_;
+    std::condition_variable wake_,idle_;
+    std::deque<Job> jobs_;
+    std::deque<Failure> failures_;
+    bool busy_{},stop_{};
+    std::thread worker_;
+};
+CheckpointWriter& checkpoint_writer() { static CheckpointWriter writer; return writer; }
 void write_media(SaveWriter& w,const MediaSnapshot& media) {
     w.integer(media.environment);
     w.count(media.sounds.size(),4096);
@@ -1281,6 +1355,7 @@ void game_save_check(Game& game) {
     // Real pickup queues medikit_taken BEFORE _on_taken and deletes itself AFTER.
     game.trace_scene(pickup_start,pickup_center,game.player_,0,2,true);
     require(!game.entities_[first_pickup-1].alive);
+    wait_for_save_writes(); // The check reads the checkpoint file directly.
     require(!game.entities_[pickup_handle-1].alive && std::filesystem::is_regular_file(checkpoint_pathname));
     const auto save_glyphs=[&] {
         HudState hud;hud.game_tick=game.game_tick_;
@@ -1373,6 +1448,7 @@ void game_save_check(Game& game) {
     second_spelling.replace_extension(".PSV");
     std::ofstream(second_spelling).put('x');
     game.load_named_checkpoint("surlar_1_0"); // Exact path takes precedence.
+    wait_for_save_writes(); // The check reads the checkpoint file directly.
     std::filesystem::rename(checkpoint_pathname,mixed_checkpoint);
     bool ambiguous=false;
     try { game.load_named_checkpoint("surlar_1_0"); }
@@ -1404,6 +1480,58 @@ void game_save_check(Game& game) {
     }
     std::filesystem::rename(mixed_checkpoint,checkpoint_pathname);
     game.load(baseline_path);
+
+    // Checkpoint files are written in the background; every write takes 600 ms here.
+    {
+        using steady=std::chrono::steady_clock;
+        const auto ms=[](steady::duration d){return std::chrono::duration<double,std::milli>(d).count();};
+        auto& writer=checkpoint_writer();
+        const auto original=file_bytes(checkpoint_pathname);
+        // The same bytes as the synchronous path.
+        const auto reference=Game::checkpoint_path("_sync_reference");
+        game.save(reference,Game::SnapshotPurpose::checkpoint);
+        writer.delay=std::chrono::milliseconds(600);
+        auto start=steady::now();
+        game.save_checkpoint("_async_reference");
+        const double queued=ms(steady::now()-start);
+        // Frames go on while the write is pending.
+        double slowest=0;
+        for(int i=0;i<5;++i){const auto frame=steady::now();game.update(0,{});slowest=std::max(slowest,ms(steady::now()-frame));}
+        if(queued>=100||slowest>=100)
+            throw std::runtime_error("checkpoint save held a frame: "+std::to_string(queued)+" ms, frame "+std::to_string(slowest)+" ms");
+        // A load right after the save waits for the write and reads the new bytes.
+        start=steady::now();
+        game.load_checkpoint(Game::checkpoint_path("_async_reference"));
+        const double waited=ms(steady::now()-start);
+        require(waited>=300);
+        std::cerr<<"Background checkpoint save (600 ms write): queued in "<<queued<<" ms, slowest frame "<<slowest
+                 <<" ms, load right after waited "<<waited<<" ms\n";
+        require(file_bytes(Game::checkpoint_path("_async_reference"))==file_bytes(reference));
+        // Two checkpoints in quick succession are both written, in order.
+        game.save_checkpoint("_order_a");game.save_checkpoint("_order_b");
+        wait_for_save_writes();
+        require(std::filesystem::last_write_time(Game::checkpoint_path("_order_a"))<=
+                std::filesystem::last_write_time(Game::checkpoint_path("_order_b")));
+        // Death retry right after a public checkpoint, while its write is pending.
+        const auto expected=game.save_bytes(Game::SnapshotPurpose::checkpoint);
+        game.save_checkpoint("surlar_1_0");
+        require(game.retry_checkpoint_=="surlar_1_0" && save_glyphs()==std::ssize(std::string_view("Oyun kaydedildi...")));
+        game.actors_.hurt(game.player_,100000);
+        for(int i=0;i<300 && game.actors_.find(game.player_)->combat_state!=5;++i)game.update(.033f,{});
+        require(game.actors_.find(game.player_)->combat_state==5);
+        GameInput enter;enter.retry=enter.pause=true;
+        game.update(0,enter);
+        require(game.pending_level_=="surlar_1_0" && game.pending_checkpoint_);
+        game.update(0,{});
+        require(game.pending_level_.empty() && game.actors_.find(game.player_)->combat_state!=5);
+        const auto written=file_bytes(checkpoint_pathname);
+        require(written==expected.first+expected.second);
+        writer.delay={};
+        for(const auto* name:{"_sync_reference","_async_reference","_order_a","_order_b"})
+            std::filesystem::remove(Game::checkpoint_path(name));
+        atomic_output(checkpoint_pathname,original);
+        game.load(baseline_path);
+    }
     require(game.retry_checkpoint_=="surlar_1_0");
     game.load(paired_path); // Actual standing player snapshot, before the crouch checks.
     const auto graph_trace_consumers=[&](std::uint32_t handle,std::string_view mesh,std::string_view shader) {
@@ -1705,12 +1833,15 @@ void game_save_check(Game& game) {
     }
 
     // Verify retry through the same deferred checkpoint path used by the script.
+    wait_for_save_writes(); // The check reads the checkpoint file directly.
     std::filesystem::rename(checkpoint_pathname,mixed_checkpoint);
     game.load_checkpoint(mixed_checkpoint);
     const auto blocked_save=Game::checkpoint_path("blocked_save");
     require(std::filesystem::create_directory(blocked_save));
     bool publish_failed=false;
-    try { game.save_checkpoint("blocked_save"); }
+    // The write runs in the background; its failure is reported by the next frame or
+    // load (here the explicit wait) with the same error, retry point and no message.
+    try { game.save_checkpoint("blocked_save"); game.finish_save_writes(); }
     catch(const std::system_error& error) { publish_failed=error.code()==std::errc::is_a_directory; }
     require(publish_failed && game.retry_checkpoint_=="surlar_1_0" && save_glyphs()==0);
     require(std::filesystem::remove(blocked_save));
@@ -1842,6 +1973,7 @@ void game_save_check(Game& game) {
     const auto before_audio=game.media_.snapshot();
     require(before_audio.sounds.size()==1);
     game.save_checkpoint("_clear_scene");
+    wait_for_save_writes(); // The check reads the checkpoint file directly.
     // Keep a valid envelope but make the saved position exceed the track duration.
     auto invalid_audio=file_bytes(Game::checkpoint_path("_clear_scene")).substr(44);
     std::ostringstream section(std::ios::binary);
@@ -2338,6 +2470,10 @@ void Game::save(const std::filesystem::path& destination) const {
     save(destination,SnapshotPurpose::exact);
 }
 void Game::save(const std::filesystem::path& destination,SnapshotPurpose purpose) const {
+    const auto [header,payload]=save_bytes(purpose);
+    atomic_output(destination,header,payload);
+}
+std::pair<std::string,std::string> Game::save_bytes(SnapshotPurpose purpose) const {
     std::ostringstream payload(std::ios::binary);write_save(payload,purpose);const auto bytes=payload.view();
     std::array<unsigned char,SHA256_DIGEST_LENGTH> digest{};
     if(!SHA256(reinterpret_cast<const unsigned char*>(bytes.data()),bytes.size(),digest.data()))
@@ -2345,7 +2481,27 @@ void Game::save(const std::filesystem::path& destination,SnapshotPurpose purpose
     std::ostringstream output(std::ios::binary);SaveWriter writer{output};
     writer.bytes(save_magic.data(),save_magic.size());writer.count(bytes.size(),save_limit-44);
     writer.bytes(reinterpret_cast<const char*>(digest.data()),digest.size());
-    atomic_output(destination,output.view(),bytes);
+    return {std::move(output).str(),std::move(payload).str()};
+}
+void wait_for_save_writes() {
+    auto& writer=checkpoint_writer();
+    const auto began=std::chrono::steady_clock::now();
+    writer.wait();
+    const double waited=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-began).count();
+    if(writer.delay.count()>0&&waited>1)std::cerr<<"Waited "<<waited<<" ms for pending checkpoint writes (test delay)\n";
+}
+void Game::report_save_failure() {
+    // A failed checkpoint write ends the game with the same error the synchronous
+    // write threw from the checkpoint_save host; the retry point stays the previous one.
+    auto failure=checkpoint_writer().take_failure();
+    if(!failure)return;
+    if(retry_checkpoint_==failure->name)retry_checkpoint_=failure->previous_retry;
+    interface_.clear_console(); // No "Oyun kaydedildi..." for a save that did not happen.
+    std::rethrow_exception(failure->error);
+}
+void Game::finish_save_writes() {
+    wait_for_save_writes();
+    report_save_failure();
 }
 
 void Game::swap_saved_state(Game& other) noexcept {
@@ -2407,6 +2563,7 @@ void Game::load_checkpoint(const std::filesystem::path& source) {
     if(!name.empty()&&name.front()!='_')retry_checkpoint_=name;
 }
 void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
+    finish_save_writes(); // checkpoint-save: never read a file whose write is still pending.
     std::istringstream envelope(file_bytes(source),std::ios::binary);
     validate_envelope(envelope);
     // Scratch reconstruction uses the shared shader epoch; rejected loads must
@@ -2488,8 +2645,10 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
 }
 
 void Game::save_checkpoint(std::string_view name) {
-    // 0042d340 ->0042b490 completes before the next script instruction.
-    save(checkpoint_path(name),SnapshotPurpose::checkpoint);
+    // 0042d340 ->0042b490 completes before the next script instruction: the snapshot is
+    // taken here, the file is written in the background (CheckpointWriter).
+    auto [header,payload]=save_bytes(SnapshotPurpose::checkpoint);
+    checkpoint_writer().push(checkpoint_path(name),std::move(header),std::move(payload),std::string(name),retry_checkpoint_);
     // 0042b4ae and 0042f4c5 exclude private transition saves on both paths.
     if(!name.empty()&&name.front()!='_') {
         retry_checkpoint_=name;
