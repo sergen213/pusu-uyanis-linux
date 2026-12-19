@@ -249,6 +249,7 @@ void VulkanRenderer::State::create_targets(VkExtent2D size,VkSampleCountFlagBits
     }catch(...){destroy_targets();throw;}
 }
 void VulkanRenderer::State::destroy_targets() noexcept {
+    output_holds_frame=false;
     // Caller has drained submissions before any render-pass/pipeline lifetime cutover.
     active_target=nullptr;
     destroy_water_targets(); // water hook
@@ -441,12 +442,48 @@ void VulkanRenderer::State::record_output_to_swapchain(VkCommandBuffer cmd) {
     QualityPush push;push.operation=4;push.adapt=srgb_format(swap_format);
     auto& source=generated_pending?fsr_generated_target.color:output_target.color;
     screen_draw(*this,cmd,swap_pipeline,source,source,push);vkCmdEndRenderPass(cmd);
+    if(!generated_pending)output_holds_frame=true;
     VkImageMemoryBarrier release=acquire;release.oldLayout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;release.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     release.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;release.dstAccessMask=0;
     release.srcQueueFamilyIndex=release.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     if(graphics_family!=present_family){release.srcQueueFamilyIndex=graphics_family;release.dstQueueFamilyIndex=present_family;}
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&release);
     image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    if(present_dump_enabled())record_present_dump(cmd,source);
+    hold_copied=hold_supported&&keepalive.count()>0&&!generated_pending;
+    if(hold_copied){hold_gap=keepalive;record_hold_copy(cmd);}
+}
+void VulkanRenderer::State::record_present_dump(VkCommandBuffer cmd,vk_detail::Image& source) {
+    auto& dump=present_dumps[frame_index];
+    constexpr auto w=present_dump_width,h=present_dump_height;
+    if(!dump.image.handle) {
+        dump.image=create_image({w,h},VK_FORMAT_R8G8B8A8_UNORM,VK_IMAGE_USAGE_TRANSFER_DST_BIT|VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        dump.buffer=create_buffer(VkDeviceSize(w)*h*4,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    }
+    const auto previous=source.layout;
+    transition_image(cmd,source,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_WRITE_BIT|VK_ACCESS_MEMORY_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+    transition_image(cmd,dump.image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT);
+    VkImageBlit blit{};blit.srcSubresource=blit.dstSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+    blit.srcOffsets[1]={std::int32_t(source.extent.width),std::int32_t(source.extent.height),1};blit.dstOffsets[1]={std::int32_t(w),std::int32_t(h),1};
+    vkCmdBlitImage(cmd,source.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dump.image.handle,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&blit,VK_FILTER_LINEAR);
+    transition_image(cmd,dump.image,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_WRITE_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT);
+    VkBufferImageCopy copy{};copy.imageSubresource={VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};copy.imageExtent={w,h,1};
+    vkCmdCopyImageToBuffer(cmd,dump.image.handle,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,dump.buffer.handle,1,&copy);
+    VkBufferMemoryBarrier host{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};host.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;host.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    host.srcQueueFamilyIndex=host.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;host.buffer=dump.buffer.handle;host.size=VK_WHOLE_SIZE;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&host,0,nullptr);
+    transition_image(cmd,source,previous,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_ACCESS_TRANSFER_READ_BIT,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT);
+    dump.seq=present_dump_next();dump.pending=true;
+    dump.kind=capture_mode==CaptureMode::loading?PresentKind::loading:&source==&fsr_generated_target.color?PresentKind::generated:PresentKind::native;
+    if(image_index<swap_dump_seq.size())swap_dump_seq[image_index]=dump.seq;
+    loading_trace("dump record seq=%u slot=%u image=%u swap=%ux%u source=%ux%u",dump.seq,frame_index,image_index,extent.width,extent.height,source.extent.width,source.extent.height);
+}
+void VulkanRenderer::State::collect_present_dump(unsigned slot) {
+    auto& dump=present_dumps[slot];
+    if(!dump.pending)return;
+    dump.pending=false;
+    if(!dump.buffer.coherent){VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};range.memory=dump.buffer.memory;range.size=VK_WHOLE_SIZE;checked(vkInvalidateMappedMemoryRanges(device,1,&range),"invalidate present dump");}
+    present_dump_write(dump.seq,dump.kind,static_cast<const std::uint8_t*>(dump.buffer.mapped),std::size_t(present_dump_width)*4,false);
 }
 
 void VulkanRenderer::State::reset_history() {

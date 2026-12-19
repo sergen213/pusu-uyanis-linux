@@ -3,13 +3,16 @@
 #include "renderer_vulkan.hpp"
 #include "fsr_vk.hpp"
 #include <chrono>
+#include <atomic>
 #include <condition_variable>
+#include <optional>
 #include <mutex>
 #include <thread>
 #include "renderer_vulkan_cache.hpp"
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
 #include "level_lights.hpp"
+#include "present_dump.hpp"
 #include <vulkan/vulkan.h>
 #include <cstddef>
 #include <limits>
@@ -239,6 +242,12 @@ struct VulkanRenderer::State {
     VkExtent2D extent{},requested_extent{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     std::vector<vk_detail::SwapImage> swap_images;
     std::array<vk_detail::FrameSlot,2> frames;
+    // Diagnostic (PUSU_PRESENT_DUMP): a thumbnail of each swapchain composition, read when its slot retires.
+    struct PresentDumpSlot { vk_detail::Image image; vk_detail::Buffer buffer; std::uint32_t seq{}; PresentKind kind{}; bool pending{}; };
+    std::array<PresentDumpSlot,2> present_dumps;
+    std::vector<std::uint32_t> swap_dump_seq;
+    void record_present_dump(VkCommandBuffer,vk_detail::Image& source);
+    void collect_present_dump(unsigned slot);
     std::uint64_t timestamp_mask{};
     struct GpuCsv;
     std::unique_ptr<GpuCsv> gpu_csv;
@@ -271,6 +280,7 @@ struct VulkanRenderer::State {
     struct PacedPresent {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
         bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
+        bool keep{};std::chrono::nanoseconds gap{}; // presentation keepalive of this image
     };
     std::mutex queue_mutex,pacer_mutex;
     std::condition_variable pacer_signal;
@@ -280,6 +290,35 @@ struct VulkanRenderer::State {
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
     std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
     void flush_paced();void pacer_loop();
+    // Presentation keepalive. With adaptive sync (KWin turns VRR on for fullscreen windows) a refresh
+    // rate below the panel's range (48 Hz on the owner's) shows as brightness flicker. Loads present
+    // their picture only at progress steps and then block for seconds; slow gameplay can sit at the
+    // floor. With `keepalive` > 0, record_output_to_swapchain copies each composed (non-interpolated)
+    // image into hold.image, and whenever no presentation (main, pacing thread or this one) follows
+    // within max_gap of the last, this thread presents that copy again. It runs beside the main
+    // thread's next frame: it touches only swapchain images it acquired, its own command buffers,
+    // fences and semaphores and hold.image; queue work and the swap image state it hands back are
+    // under queue_mutex. Repeats never overtake a native image waiting for its paced presentation.
+    struct LoadingHold {
+        std::thread thread;std::mutex mutex;std::condition_variable signal;
+        bool busy{},stop{};
+        VkResult result{VK_SUCCESS};
+        vk_detail::Image image;bool valid{};
+        std::chrono::nanoseconds max_gap{};std::chrono::steady_clock::time_point last{};std::uint64_t presents{};
+        VkCommandPool pool{};
+        std::array<VkCommandBuffer,3> commands{};std::array<VkFence,3> fences{};std::array<VkSemaphore,3> acquired{};
+        std::array<bool,3> submitted{};unsigned next{};
+        std::uint32_t source_seq{}; // diagnostic: PUSU_PRESENT_DUMP sequence of the held picture
+    } hold;
+    bool hold_supported{};
+    bool output_holds_frame{}; // output_target still holds the last composed native image
+    bool render_held_frame();
+    std::chrono::nanoseconds keepalive{},hold_gap{}; // requested; in effect for the last composed image
+    bool hold_copied{};                              // the last composed image was copied to hold.image
+    std::atomic<bool> hold_running{};
+    void ensure_hold_objects();void note_present(std::optional<bool> copied,std::chrono::nanoseconds gap) noexcept;
+    void pause_hold() noexcept;void take_hold_result() noexcept;void wait_hold_submissions() noexcept;void hold_loop();VkResult present_hold();
+    void record_hold_copy(VkCommandBuffer);
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
     void record_fsr(VkCommandBuffer);

@@ -9,6 +9,8 @@
 #include "renderer_vulkan.hpp"
 #include "resources.hpp"
 #include "settings.hpp"
+#include "loading_trace.hpp"
+#include "present_dump.hpp"
 #include <GL/glew.h>
 #include <SDL.h>
 #include <SDL_image.h>
@@ -38,6 +40,9 @@
 #include <string_view>
 #include <thread>
 #include <locale>
+#include <condition_variable>
+#include <mutex>
+#include <utility>
 #include <vector>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -190,6 +195,7 @@ public:
         std::swap(refresh_,other.refresh_);std::swap(display_,other.display_);
     }
     void make_current() const { if(context_)SDL_GL_MakeCurrent(window_,context_); }
+    SDL_GLContext context() const noexcept { return context_; }
     void apply(const pusu::Settings& settings) {
         if (applied_ && display_ != settings.display_index) {
             // In-game display choice: leave fullscreen, move, then fullscreen again below.
@@ -302,26 +308,223 @@ pusu::VulkanCapabilities opengl_capabilities(SDL_Window* window) {
     result.bloom=result.gamma=result.available=true;
     return result;
 }
+// OpenGL loading hold, the counterpart of VulkanRenderer's (see renderer_vulkan_private.hpp): a
+// synchronous load swaps its picture only at progress steps and then blocks, and with adaptive sync
+// the refresh falls far below the display's range and the still picture flickers. After each loading
+// swap a second context, shared with the game's and current on its own thread with the window,
+// swaps a copy of that picture once per refresh. Meanwhile the game's context stays current on the
+// main thread with a hidden 1x1 window (a context without any surface is not usable through SDL
+// here): level loading only uploads and renders offscreen. pause() returns the window to the main
+// thread before anything draws to it or swaps.
+class GlLoadingHold {
+public:
+    GlLoadingHold(SDL_Window* window,SDL_GLContext game,bool vsync):window_(window),game_(game),vsync_(vsync) {
+        // SDL keeps one swap interval for its GL contexts: context creation resets it.
+        struct Restore { bool vsync; ~Restore(){ SDL_GL_SetSwapInterval(vsync?1:0); } } restore{vsync};
+        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,1);
+        context_=SDL_GL_CreateContext(window_); // also makes it current here
+        SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT,0);
+        if(SDL_GL_MakeCurrent(window_,game_)!=0)throw std::runtime_error(std::string("OpenGL loading hold: ")+SDL_GetError());
+        if(!context_){pusu::loading_trace("gl loading hold unavailable: %s",SDL_GetError());return;}
+        park_=SDL_CreateWindow("",SDL_WINDOWPOS_UNDEFINED,SDL_WINDOWPOS_UNDEFINED,1,1,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);
+        if(!park_||!park_usable()){
+            pusu::loading_trace("gl loading hold unavailable: %s",SDL_GetError());
+            SDL_GL_MakeCurrent(window_,game_);SDL_GL_DeleteContext(context_);context_={};
+            if(park_)SDL_DestroyWindow(park_);park_={};return;
+        }
+        SDL_GL_MakeCurrent(window_,game_);
+        thread_=std::thread([this]{loop();});
+    }
+    // The game's context must work on the parked window: offscreen framebuffers complete.
+    bool park_usable() {
+        if(SDL_GL_MakeCurrent(park_,game_)!=0)return false;
+        GLuint texture{},fbo{};glGenTextures(1,&texture);glBindTexture(GL_TEXTURE_2D,texture);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,4,4,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        GLint previous{};glGetIntegerv(GL_FRAMEBUFFER_BINDING,&previous);
+        glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
+        const bool complete=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+        glBindFramebuffer(GL_FRAMEBUFFER,GLuint(previous));glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&texture);
+        return complete;
+    }
+    ~GlLoadingHold() {
+        pause();
+        if(thread_.joinable()){{std::lock_guard lock(mutex_);stop_=true;}signal_.notify_all();thread_.join();}
+        if(fence_)glDeleteSync(fence_);
+        if(texture_)glDeleteTextures(1,&texture_);
+        if(fbo_)glDeleteFramebuffers(1,&fbo_);
+        if(context_)SDL_GL_DeleteContext(context_);
+        SDL_GL_MakeCurrent(window_,game_);
+        if(park_)SDL_DestroyWindow(park_);
+    }
+    GlLoadingHold(const GlLoadingHold&)=delete;GlLoadingHold& operator=(const GlLoadingHold&)=delete;
+    bool available() const noexcept { return context_!=nullptr; }
+    // Main thread, window current, before the swap: keep a copy of the back buffer.
+    void capture(int width,int height) {
+        if(!context_)return;
+        GLint read{},draw{};glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+        const GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
+        if(!texture_||width!=width_||height!=height_) {
+            if(!texture_)glGenTextures(1,&texture_);
+            glBindTexture(GL_TEXTURE_2D,texture_);glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+            glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+            if(!fbo_)glGenFramebuffers(1,&fbo_);
+            glBindFramebuffer(GL_FRAMEBUFFER,fbo_);glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture_,0);
+            width_=width;height_=height;resized_=true;
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fbo_);
+        glBlitFramebuffer(0,0,width,height,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(read));glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(draw));
+        if(scissor)glEnable(GL_SCISSOR_TEST);
+        // The hold context waits for the copy on the GPU (sync objects are shared); the swap flushes it.
+        if(fence_)glDeleteSync(fence_);
+        fence_=glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE,0);
+        valid_=true;
+    }
+    // Main thread: the frame on screen was not copied.
+    void forget() noexcept { valid_=false; }
+    // Main thread, after the swap (or with the copy of the frame on screen): hand the window over.
+    // Swaps run every max_gap with swap interval 0, paced by the clock: the compositor shows the
+    // newest image at each refresh (swap-interval pacing followed its frame callbacks late under load).
+    void start(bool vsync,std::chrono::nanoseconds max_gap) {
+        if(!context_||!valid_)return;
+        glFlush();
+        if(SDL_GL_MakeCurrent(park_,game_)!=0){pusu::loading_trace("gl loading hold: %s",SDL_GetError());SDL_GL_MakeCurrent(window_,game_);return;}
+        {std::lock_guard lock(mutex_);vsync_=vsync;interval_=max_gap;active_=true;held_=true;}
+        signal_.notify_all();
+    }
+    // Main thread: take the window back.
+    void pause() {
+        std::unique_lock lock(mutex_);
+        if(!held_)return;
+        active_=false;
+        signal_.wait(lock,[&]{return !busy_;});
+        held_=false;
+        const bool vsync=vsync_;
+        lock.unlock();
+        SDL_GL_MakeCurrent(window_,game_);
+        SDL_GL_SetSwapInterval(vsync?1:0); // the hold swaps with interval 0 on the same surface
+    }
+private:
+    void loop() {
+        using Clock=std::chrono::steady_clock;
+        GLuint fbo{};
+        for(;;) {
+            std::unique_lock lock(mutex_);
+            busy_=false;signal_.notify_all();
+            signal_.wait(lock,[&]{return stop_||active_;});
+            if(stop_)break;
+            busy_=true;
+            const auto interval=interval_;const int width=width_,height=height_;const bool resized=std::exchange(resized_,false);
+            const GLsync fence=fence_;
+            lock.unlock();
+            if(SDL_GL_MakeCurrent(window_,context_)!=0){pusu::loading_trace("gl loading hold: %s",SDL_GetError());std::lock_guard l(mutex_);active_=false;continue;}
+            SDL_GL_SetSwapInterval(0); // paced by the clock (see start)
+            // Framebuffer objects are not shared between contexts: attach the shared copy here.
+            if(!fbo||resized){if(!fbo)glGenFramebuffers(1,&fbo);glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glFramebufferTexture2D(GL_READ_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture_,0);}
+            glWaitSync(fence,0,GL_TIMEOUT_IGNORED);
+            auto due=Clock::now()+interval;
+            for(;;) {
+                {
+                    std::unique_lock wait(mutex_);
+                    signal_.wait_until(wait,due,[&]{return !active_||stop_;});
+                    if(!active_||stop_)break;
+                }
+                int drawable_width{},drawable_height{};SDL_GL_GetDrawableSize(window_,&drawable_width,&drawable_height);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
+                glBlitFramebuffer(0,0,width,height,0,0,drawable_width,drawable_height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                SDL_GL_SwapWindow(window_);
+                if(pusu::loading_trace_enabled())pusu::loading_trace("present hold gl");
+                due=std::max(due+interval,Clock::now()-interval);
+            }
+            SDL_GL_MakeCurrent(nullptr,nullptr); // release the window for the main thread
+        }
+        // Stopping: the main thread owns the window again and the parked window is free.
+        if(fbo&&SDL_GL_MakeCurrent(park_,context_)==0){glDeleteFramebuffers(1,&fbo);SDL_GL_MakeCurrent(nullptr,nullptr);}
+    }
+    SDL_Window* window_;SDL_GLContext game_,context_{};SDL_Window* park_{};
+    std::thread thread_;std::mutex mutex_;std::condition_variable signal_;
+    bool active_{},busy_{},stop_{},held_{},vsync_{},valid_{},resized_{};
+    std::chrono::nanoseconds interval_{};
+    GLuint texture_{},fbo_{};int width_{},height_{};
+    GLsync fence_{};
+};
 // Concrete two-case dispatch only; window/context/backend lifetime stays explicit.
 class RendererDispatch {
 public:
     RendererDispatch(Window& window,pusu::AssetStore& assets,pusu::MaterialLibrary& materials,const pusu::Settings& settings):window_(window) {
         if(window.vulkan())vulkan_.emplace(window.get(),assets,materials,settings);
-        else {capabilities_=opengl_capabilities(window.get());validate_gl(settings);gl_.emplace(assets,materials,settings);}
+        else {capabilities_=opengl_capabilities(window.get());validate_gl(settings);gl_.emplace(assets,materials,settings);gl_vsync_=settings.vsync;}
     }
+    // Loading work and per-frame state (prepare*, settings, size) runs while the OpenGL loading hold owns
+    // the window: none of it touches the default framebuffer. Drawing and swapping take the window back.
+    void take_window(){if(gl_hold_)gl_hold_->pause();}
     void resize(int width,int height){if(vulkan_)vulkan_->resize(width,height);else gl_->resize(width,height);}
     void apply_settings(const pusu::Settings& settings){
         if((settings.renderer=="vulkan")!=window_.vulkan())throw std::runtime_error("Renderer changes require a new launch");
-        if(vulkan_)vulkan_->apply_settings(settings);else{validate_gl(settings);gl_->apply_settings(settings);}
+        if(vulkan_)vulkan_->apply_settings(settings);else{validate_gl(settings);gl_->apply_settings(settings);gl_vsync_=settings.vsync;}
     }
     void apply_original_options(const pusu::OriginalGraphicsOptions& options){if(vulkan_)vulkan_->apply_original_options(options);else gl_->apply_original_options(options);}
     void prepare(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->prepare(scene,quads);else gl_->prepare(scene,quads);}
     void prepare_level(const pusu::Level& level,std::uint64_t generation,pusu::Renderer::LevelProgress progress,void* context){if(vulkan_)vulkan_->prepare_level(level,generation,progress,context);else gl_->prepare_level(level,generation,progress,context);}
     void prepare_reflections(const pusu::RenderScene& scene,std::string_view bsp){if(vulkan_)vulkan_->prepare_reflections(scene,bsp);else gl_->prepare_reflections(scene,bsp);}
-    void render(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->render(scene,quads);else gl_->render(scene,quads);}
-    void render_loading(std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->render_loading(quads);else gl_->render_loading(quads);}
-    bool present(){if(vulkan_)return vulkan_->present();SDL_GL_SwapWindow(window_.get());return true;}
-    void after_present(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->after_present(scene,quads);else gl_->after_present(scene,quads);}
+    void render(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->render(scene,quads);else gl_->render(scene,quads);}
+    void render_loading(std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->render_loading(quads);else gl_->render_loading(quads);}
+    void prepare_loading(std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->prepare_loading(quads);else gl_->prepare_loading(quads);}
+    bool present(bool loading=false){
+        take_window();
+        if(vulkan_)return vulkan_->present();
+        if(pusu::present_dump_enabled())dump_gl(loading);
+        // A copy for the keepalive, or for a queued load that keeps this frame (private checkpoints).
+        int width{},height{};SDL_GL_GetDrawableSize(window_.get(),&width,&height);
+        const bool copy=(gl_keepalive_.count()>0||gl_keep_copy_)&&width>0&&height>0;
+        if(copy&&!gl_hold_)gl_hold_.emplace(window_.get(),window_.context(),gl_vsync_);
+        if(copy)gl_hold_->capture(width,height);else if(gl_hold_)gl_hold_->forget();
+        SDL_GL_SwapWindow(window_.get());
+        if(pusu::loading_trace_enabled())pusu::loading_trace("present gl");
+        if(copy&&gl_keepalive_.count()>0)gl_hold_->start(gl_vsync_,gl_keepalive_);
+        return true;
+    }
+    // Presentation keepalive (adaptive-sync floor), see VulkanRenderer::set_present_keepalive.
+    // OpenGL repeats only while the main thread is not drawing: the window is current in one thread.
+    void set_present_keepalive(std::chrono::nanoseconds max_gap){if(vulkan_)vulkan_->set_present_keepalive(max_gap);else gl_keepalive_=max_gap;}
+    // OpenGL: copy the next presented frames although no keepalive runs (a queued load may hold them).
+    void keep_presented_copy(bool keep){gl_keep_copy_=keep;}
+    int display_refresh_hz() const {
+        SDL_DisplayMode mode{};const int display=SDL_GetWindowDisplayIndex(window_.get());
+        return display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0&&mode.refresh_rate>0?mode.refresh_rate:60;
+    }
+    // A load that keeps the last game frame on screen: present that frame again under the keepalive.
+    void hold_frame(){
+        take_window();
+        if(vulkan_){if(vulkan_->render_held_frame())vulkan_->present();return;}
+        if(gl_hold_&&gl_keepalive_.count()>0)gl_hold_->start(gl_vsync_,gl_keepalive_);
+    }
+    // Diagnostic (PUSU_PRESENT_DUMP): thumbnail of the back buffer about to be swapped.
+    void dump_gl(bool loading){
+        int width{},height{};SDL_GL_GetDrawableSize(window_.get(),&width,&height);
+        if(width<=0||height<=0)return;
+        constexpr GLsizei w=pusu::present_dump_width,h=pusu::present_dump_height;
+        GLint read{},draw{},pack{};glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
+        const GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
+        if(!dump_fbo_) {
+            glGenRenderbuffers(1,&dump_rb_);glBindRenderbuffer(GL_RENDERBUFFER,dump_rb_);glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,w,h);
+            glGenFramebuffers(1,&dump_fbo_);glBindFramebuffer(GL_FRAMEBUFFER,dump_fbo_);glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,dump_rb_);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,dump_fbo_);
+        glBlitFramebuffer(0,0,width,height,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,dump_fbo_);glBindBuffer(GL_PIXEL_PACK_BUFFER,0);glPixelStorei(GL_PACK_ALIGNMENT,4);
+        std::vector<std::uint8_t> pixels(std::size_t(w)*h*4);
+        glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(read));glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(draw));glBindBuffer(GL_PIXEL_PACK_BUFFER,GLuint(pack));
+        if(scissor)glEnable(GL_SCISSOR_TEST);
+        const auto seq=pusu::present_dump_next();
+        pusu::loading_trace("dump record seq=%u gl drawable=%dx%d",seq,width,height);
+        pusu::present_dump_write(seq,loading?pusu::PresentKind::loading:pusu::PresentKind::native,pixels.data(),std::size_t(w)*4,true);
+    }
+    void after_present(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->after_present(scene,quads);else gl_->after_present(scene,quads);}
     pusu::VulkanRenderer* vulkan() noexcept{return vulkan_?&*vulkan_:nullptr;}
     const pusu::VulkanCapabilities& hardware() const { return vulkan_ ? vulkan_->capabilities() : capabilities_; }
     // In-game settings: a new backend for `next` (another renderer in a new window,
@@ -329,6 +532,7 @@ public:
     // Returns `next` fitted to the new backend's capabilities. On failure the
     // previous backend and window stay in use and the error is rethrown.
     pusu::Settings rebuild(pusu::Settings next,const pusu::Settings& current,pusu::AssetStore& assets,pusu::MaterialLibrary& materials){
+        gl_hold_.reset(); // its context shares the outgoing backend's objects
         const bool vulkan=next.renderer=="vulkan";
         if(vulkan!=window_.vulkan()) {
             Window fresh(next,false);
@@ -369,6 +573,10 @@ public:
     }
 private:
     Window& window_;std::optional<pusu::Renderer> gl_;std::optional<pusu::VulkanRenderer> vulkan_;pusu::VulkanCapabilities capabilities_;
+    GLuint dump_fbo_{},dump_rb_{};
+    bool gl_vsync_{},gl_keep_copy_{};
+    std::chrono::nanoseconds gl_keepalive_{};
+    std::optional<GlLoadingHold> gl_hold_; // last member: stops before the renderer goes
     void validate_gl(const pusu::Settings& settings)const{
         if(std::find(capabilities_.msaa_values.begin(),capabilities_.msaa_values.end(),settings.msaa)==capabilities_.msaa_values.end())
             throw std::runtime_error("Requested OpenGL MSAA is unsupported for the actual color/depth formats; select a supported value or Off");
@@ -1307,8 +1515,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         state.window.drawable_size(width,height);
         if (width <= 0 || height <= 0) return;
         // 0042f65f: a private (`_`) save load draws nothing; 004297f0 only swaps, so the last game
-        // frame stays on screen. Keep it: no clear, no present.
+        // frame stays on screen. Keep it: no clear and no new picture, only that frame presented
+        // again at the display rate (the loading hold).
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
+        // The load blocks between progress steps: keep the display at its refresh rate meanwhile.
+        // Half a refresh: a repeat that has to wait for a free swapchain image still lands in time.
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/(2*state.renderer.display_refresh_hz())));
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
@@ -1323,8 +1535,14 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             state.renderer.apply_settings(state.settings);
             state.renderer.apply_original_options(state.interface.graphics_options());
             state.renderer.resize(width, height);
+            // The picture's textures can take a second to decode: keep the frame on screen
+            // presented meanwhile (the previous picture, or the last game/menu frame).
+            if (progress == 0.f) state.renderer.hold_frame();
+            state.renderer.prepare_loading(draws);
             state.renderer.render_loading(draws);
-            state.renderer.present();
+            state.renderer.present(true);
+        } else {
+            state.renderer.hold_frame();
         }
         // First-render callbacks start after loading. Don't charge them the
         // preceding synchronous load on the next simulation update.
@@ -1517,6 +1735,20 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
                     pause = true;
                 if (interface.retry_released(event)) input.retry = true;
+                // Diagnostic (PUSU_LOADING_QUEUE="name image checkpoint;..."): each F10 queues the next
+                // entry exactly as the load_level / load_level_without_image / checkpoint_load hosts do.
+                if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_F10)
+                    if (const char* queue = std::getenv("PUSU_LOADING_QUEUE"); queue && *queue) {
+                        static std::size_t next{};
+                        std::istringstream entries(queue);
+                        std::string entry;
+                        for (std::size_t i = 0; std::getline(entries, entry, ';'); ++i) if (i == next) {
+                            std::istringstream words(entry);
+                            std::string name; int image{}, checkpoint{};
+                            if (words >> name >> image >> checkpoint) game.debug_queue_level(name, image, checkpoint);
+                        }
+                        ++next;
+                    }
             }
         }
         if (closing || game.wants_quit()) break;
@@ -1663,6 +1895,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         media.apply_settings();
         // A change the window or renderer refuses restores the last accepted settings.
         try {
+            if (settings.vsync != applied.vsync) renderer.take_window(); // swap interval: needs the window current
             window.apply(settings);
             renderer.apply_settings(lighting?*lighting:settings);
             applied = settings;
@@ -1701,6 +1934,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         if(test && renderer.vulkan())
             renderer.vulkan()->set_gpu_timing(test->walking && test->capture.empty() && !end_walk);
         const auto trace_render_start = CameraProbe::Clock::now();
+        // Presentation keepalive in play: off (LightFlicker's gameplay policy goes here). A queued
+        // load may keep this frame on screen (private checkpoints): OpenGL keeps a copy then.
+        renderer.set_present_keepalive(std::chrono::nanoseconds{0});
+        renderer.keep_presented_copy(game.load_pending());
         renderer.render(scene, interface.draw_data());
         const double trace_render_ms = CameraProbe::ms(CameraProbe::Clock::now(), trace_render_start);
         stall.mark("render");

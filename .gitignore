@@ -89,6 +89,7 @@
 !/checks/water_view.py
 !/checks/water_play.py
 !/checks/water_seq.py
+!/checks/loading_flicker.py
 
 !/cmake/
 !/cmake/source-revision.txt
