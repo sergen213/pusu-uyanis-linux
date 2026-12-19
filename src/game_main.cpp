@@ -9,6 +9,8 @@
 #include "renderer_vulkan.hpp"
 #include "resources.hpp"
 #include "settings.hpp"
+#include "loading_trace.hpp"
+#include "present_dump.hpp"
 #include <GL/glew.h>
 #include <SDL.h>
 #include <SDL_image.h>
@@ -320,7 +322,36 @@ public:
     void prepare_reflections(const pusu::RenderScene& scene,std::string_view bsp){if(vulkan_)vulkan_->prepare_reflections(scene,bsp);else gl_->prepare_reflections(scene,bsp);}
     void render(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->render(scene,quads);else gl_->render(scene,quads);}
     void render_loading(std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->render_loading(quads);else gl_->render_loading(quads);}
-    bool present(){if(vulkan_)return vulkan_->present();SDL_GL_SwapWindow(window_.get());return true;}
+    bool present(bool loading=false){
+        if(vulkan_)return vulkan_->present();
+        if(pusu::present_dump_enabled())dump_gl(loading);
+        SDL_GL_SwapWindow(window_.get());return true;
+    }
+    // Diagnostic (PUSU_PRESENT_DUMP): thumbnail of the back buffer about to be swapped.
+    void dump_gl(bool loading){
+        int width{},height{};SDL_GL_GetDrawableSize(window_.get(),&width,&height);
+        if(width<=0||height<=0)return;
+        constexpr GLsizei w=pusu::present_dump_width,h=pusu::present_dump_height;
+        GLint read{},draw{},pack{};glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&read);glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&draw);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING,&pack);
+        const GLboolean scissor=glIsEnabled(GL_SCISSOR_TEST);
+        if(!dump_fbo_) {
+            glGenRenderbuffers(1,&dump_rb_);glBindRenderbuffer(GL_RENDERBUFFER,dump_rb_);glRenderbufferStorage(GL_RENDERBUFFER,GL_RGBA8,w,h);
+            glGenFramebuffers(1,&dump_fbo_);glBindFramebuffer(GL_FRAMEBUFFER,dump_fbo_);glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_RENDERBUFFER,dump_rb_);
+        }
+        glDisable(GL_SCISSOR_TEST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,0);glReadBuffer(GL_BACK);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,dump_fbo_);
+        glBlitFramebuffer(0,0,width,height,0,0,w,h,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,dump_fbo_);glBindBuffer(GL_PIXEL_PACK_BUFFER,0);glPixelStorei(GL_PACK_ALIGNMENT,4);
+        std::vector<std::uint8_t> pixels(std::size_t(w)*h*4);
+        glReadPixels(0,0,w,h,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(read));glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(draw));glBindBuffer(GL_PIXEL_PACK_BUFFER,GLuint(pack));
+        if(scissor)glEnable(GL_SCISSOR_TEST);
+        const auto seq=pusu::present_dump_next();
+        pusu::loading_trace("dump record seq=%u gl drawable=%dx%d",seq,width,height);
+        pusu::present_dump_write(seq,loading?pusu::PresentKind::loading:pusu::PresentKind::native,pixels.data(),std::size_t(w)*4,true);
+        pusu::loading_trace("present gl seq=%u",seq);
+    }
     void after_present(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->after_present(scene,quads);else gl_->after_present(scene,quads);}
     pusu::VulkanRenderer* vulkan() noexcept{return vulkan_?&*vulkan_:nullptr;}
     const pusu::VulkanCapabilities& hardware() const { return vulkan_ ? vulkan_->capabilities() : capabilities_; }
@@ -369,6 +400,7 @@ public:
     }
 private:
     Window& window_;std::optional<pusu::Renderer> gl_;std::optional<pusu::VulkanRenderer> vulkan_;pusu::VulkanCapabilities capabilities_;
+    GLuint dump_fbo_{},dump_rb_{};
     void validate_gl(const pusu::Settings& settings)const{
         if(std::find(capabilities_.msaa_values.begin(),capabilities_.msaa_values.end(),settings.msaa)==capabilities_.msaa_values.end())
             throw std::runtime_error("Requested OpenGL MSAA is unsupported for the actual color/depth formats; select a supported value or Off");
@@ -1193,7 +1225,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             state.renderer.apply_original_options(state.interface.graphics_options());
             state.renderer.resize(width, height);
             state.renderer.render_loading(draws);
-            state.renderer.present();
+            state.renderer.present(true);
         }
         // First-render callbacks start after loading. Don't charge them the
         // preceding synchronous load on the next simulation update.
@@ -1382,6 +1414,20 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                 if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_ESCAPE)
                     pause = true;
                 if (interface.retry_released(event)) input.retry = true;
+                // Diagnostic (PUSU_LOADING_QUEUE="name image checkpoint;..."): each F10 queues the next
+                // entry exactly as the load_level / load_level_without_image / checkpoint_load hosts do.
+                if (event.type == SDL_KEYUP && event.key.keysym.scancode == SDL_SCANCODE_F10)
+                    if (const char* queue = std::getenv("PUSU_LOADING_QUEUE"); queue && *queue) {
+                        static std::size_t next{};
+                        std::istringstream entries(queue);
+                        std::string entry;
+                        for (std::size_t i = 0; std::getline(entries, entry, ';'); ++i) if (i == next) {
+                            std::istringstream words(entry);
+                            std::string name; int image{}, checkpoint{};
+                            if (words >> name >> image >> checkpoint) game.debug_queue_level(name, image, checkpoint);
+                        }
+                        ++next;
+                    }
             }
         }
         if (closing || game.wants_quit()) break;

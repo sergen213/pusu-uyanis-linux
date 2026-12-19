@@ -312,7 +312,10 @@ VulkanRenderer::State::~State() {
             if(!gpu_csv->file)std::fprintf(stderr,"PUSU_GPU_CSV: failed writing timing data\n");
         }
         pipeline_cache.save(device,properties);
+        const auto first=present_dumps[0].seq<present_dumps[1].seq?0u:1u;
+        collect_present_dump(first);collect_present_dump(first^1u);
     }
+    for(auto& dump:present_dumps){destroy_image(dump.image);destroy_buffer(dump.buffer);}
     destroy_ray_tracing();destroy_raster();destroy_quality();destroy_device();
 }
 void VulkanRenderer::State::initialize_device() {
@@ -477,6 +480,8 @@ void VulkanRenderer::State::recreate_swapchain() {
     checked(vkCreateSwapchainKHR(device,&info,nullptr,&swapchain),"create swapchain");swap_format=format.format;color_space=format.colorSpace;present_mode=mode;extent=target;
     std::uint32_t count{};checked(vkGetSwapchainImagesKHR(device,swapchain,&count,nullptr),"query swapchain images");std::vector<VkImage> handles(count);
     checked(vkGetSwapchainImagesKHR(device,swapchain,&count,handles.data()),"query swapchain images");swap_images.resize(count);
+    swap_dump_seq.assign(count,0);
+    loading_trace("swapchain create %ux%u images=%u mode=%d",target.width,target.height,count,int(mode));
     for(std::size_t i=0;i<count;++i) {
         auto& image=swap_images[i];image.handle=handles[i];
         VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};view.image=image.handle;view.viewType=VK_IMAGE_VIEW_TYPE_2D;view.format=swap_format;view.subresourceRange={VK_IMAGE_ASPECT_COLOR_BIT,0,1,0,1};
@@ -573,6 +578,7 @@ void VulkanRenderer::State::retire_frame(FrameSlot& frame) {
     if(frame.recording)throw std::runtime_error("Vulkan cannot retire a recording frame");
     if(frame.submitted){checked(vkWaitForFences(device,1,&frame.fence,VK_TRUE,UINT64_MAX),"wait reusable frame");completed_serial=std::max(completed_serial,frame.serial);frame.submitted=false;}
     const auto slot=unsigned(&frame-frames.data());
+    collect_present_dump(slot);
     if(gpu_csv&&gpu_csv->rows[slot].native) {
         double total{};
         checked(gpu_csv->collect(*this,slot,total),"read completed GPU pass timestamps");
@@ -723,6 +729,7 @@ void VulkanRenderer::State::pacer_loop() {
             std::lock_guard queue(queue_mutex);
             result=vkQueuePresentKHR(present_queue,&info);
         }
+        if(present_dump_enabled())loading_trace("present paced image=%u seq=%u result=%d",job.image,job.image<swap_dump_seq.size()?swap_dump_seq[job.image]:0u,int(result));
         const auto queued=Clock::now();
         lock.lock();
         paced.pending=false;paced.result=result;paced.ready=ready;paced.queued=queued;
@@ -748,6 +755,7 @@ bool VulkanRenderer::State::present_one(VkFence paced_after) {
         std::lock_guard queue(queue_mutex);
         result=vkQueuePresentKHR(present_queue,&info);
     }
+    if(present_dump_enabled())loading_trace("present direct image=%u seq=%u result=%d",image_index,image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u,int(result));
     // The replay records intervals only for frames that reached presentation.
     if(result==VK_ERROR_OUT_OF_DATE_KHR){frames[frame_index].timed=false;ao_history.valid=false;}
     acquired=false;frame_rendered=false;frame_index=(frame_index+1)%static_cast<std::uint32_t>(frames.size());

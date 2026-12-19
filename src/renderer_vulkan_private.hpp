@@ -10,6 +10,7 @@
 #include "renderer_shared.hpp"
 #include "renderer_cube_cache.hpp"
 #include "level_lights.hpp"
+#include "present_dump.hpp"
 #include <vulkan/vulkan.h>
 #include <cstddef>
 #include <limits>
@@ -239,6 +240,12 @@ struct VulkanRenderer::State {
     VkExtent2D extent{},requested_extent{};VkSampleCountFlagBits samples{VK_SAMPLE_COUNT_1_BIT};
     std::vector<vk_detail::SwapImage> swap_images;
     std::array<vk_detail::FrameSlot,2> frames;
+    // Diagnostic (PUSU_PRESENT_DUMP): a thumbnail of each swapchain composition, read when its slot retires.
+    struct PresentDumpSlot { vk_detail::Image image; vk_detail::Buffer buffer; std::uint32_t seq{}; PresentKind kind{}; bool pending{}; };
+    std::array<PresentDumpSlot,2> present_dumps;
+    std::vector<std::uint32_t> swap_dump_seq;
+    void record_present_dump(VkCommandBuffer,vk_detail::Image& source);
+    void collect_present_dump(unsigned slot);
     std::uint64_t timestamp_mask{};
     struct GpuCsv;
     std::unique_ptr<GpuCsv> gpu_csv;
