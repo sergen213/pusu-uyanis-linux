@@ -11,6 +11,7 @@
 # Usage: packaging/windows/release.sh [--commit REV] [--out DIR] [--enhanced-ui DIR] [--jolt ARCHIVE] [--dxc DIR]
 #   --commit       default HEAD; the tree is taken with `git archive`, so uncommitted changes never enter.
 #   --out          default .work/windows-release/VERSION-SHORTREV
+#   --only build|setup  run only the container build, or only the Setup.exe/checksum step on an existing --out
 #   --jolt/--dxc   inputs that are not in git: Jolt Physics 5.3.0 archive (hash-checked against cmake/Jolt.cmake)
 #                  and the DXC compiler for the FSR shaders.
 # Needs docker (or podman), wine (only to run the pinned makensis.exe) and the download cache of
@@ -20,7 +21,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && git rev-parse --show-toplevel)
 # Machine-local inputs live in the main checkout's .work (also when run from a worktree).
 main=$(cd "$repo" && cd "$(git rev-parse --git-common-dir)/.." && pwd)
-commit=HEAD out='' enhanced='' jolt='' dxc=''
+commit=HEAD out='' enhanced='' jolt='' dxc='' only=''
 while (($#)); do
     case $1 in
         --commit) commit=$2; shift 2;;
@@ -28,6 +29,7 @@ while (($#)); do
         --enhanced-ui) enhanced=$2; shift 2;;
         --jolt) jolt=$2; shift 2;;
         --dxc) dxc=$2; shift 2;;
+        --only) only=$2; shift 2;;
         *) echo "unknown option $1" >&2; exit 2;;
     esac
 done
@@ -52,6 +54,7 @@ if [[ -n $enhanced ]]; then
 fi
 
 echo "Pusu $version for Windows from $rev -> $out"
+if [[ $only != setup ]]; then
 rm -rf "$out"; mkdir -p "$out/src" "$out/w64" "$out/build" "$out/dist"
 git -C "$repo" archive --format=tar.gz --prefix="pusu-$version/" -o "$out/dist/pusu-source-$version.tar.gz" "$rev"
 tar -xzf "$out/dist/pusu-source-$version.tar.gz" -C "$out/src" --strip-components=1
@@ -76,6 +79,8 @@ mounts=(--mount "type=bind,src=$out/src,dst=/src,readonly" --mount "type=bind,sr
             --jolt-archive /opt/jolt/'"$(basename "$jolt")"'
         magick /src/packaging/art/pusu.png -background none -define icon:auto-resize=256,64,48,32,24,16 /dist/pusu.ico
     '
+fi
+[[ $only == build ]] && { echo "Container build done in $out/dist (Setup.exe not built: --only build)"; exit 0; }
 
 # Setup.exe: the pinned MSYS2 makensis.exe (deps.lock "tool") under Wine, in a private prefix that has no links
 # into the real home and never registers file associations or menu entries. Wine paths cannot hold ':', so the
