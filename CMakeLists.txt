@@ -23,8 +23,9 @@ target_compile_features(pusu_core PUBLIC cxx_std_20)
 target_include_directories(pusu_core PUBLIC src)
 target_link_libraries(pusu_core PUBLIC OpenSSL::Crypto ZLIB::ZLIB)
 
-add_library(pusu_settings STATIC src/settings.cpp)
+add_library(pusu_settings STATIC src/settings.cpp src/settings_saver.cpp)
 target_compile_features(pusu_settings PUBLIC cxx_std_20)
+target_link_libraries(pusu_settings PUBLIC Threads::Threads)
 target_include_directories(pusu_settings PUBLIC src)
 
 find_package(OpenGL REQUIRED)
