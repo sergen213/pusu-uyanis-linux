@@ -375,7 +375,7 @@ std::vector<InterfaceQuad> Interface::preload_quads()const{
     // Views into the interface's own panels/fonts and literals: valid while it lives unchanged.
     auto add=[&](std::string_view shader,bool font){if(shader.empty())return;InterfaceQuad q{};q.shader=shader;q.font_atlas=font;result.push_back(q);};
     for(const auto& p:panels_)add(p.shader,false);
-    for(const auto* s:{"crosshair_single","scope_circle","scope_circle_outer","scope_inner_left_highlight","scope_inner_right_highlight","scope_glass_left_highlight","scope_glass_right_highlight","scope_leftline_thick","scope_leftline_slim","scope_rightline_thick","scope_rightline_slim","scope_topline_thick","scope_topline_slim","scope_bottomline_thick","scope_bottomline_slim"})add(s,false);
+    for(const auto* s:{"take_hit_top","take_hit_bottom","take_hit_right","take_hit_left","take_hit_topleft","take_hit_topright","take_hit_bottomleft","take_hit_bottomright","take_hit_all","crosshair_single","scope_circle","scope_circle_outer","scope_inner_left_highlight","scope_inner_right_highlight","scope_glass_left_highlight","scope_glass_right_highlight","scope_leftline_thick","scope_leftline_slim","scope_rightline_thick","scope_rightline_slim","scope_topline_thick","scope_topline_slim","scope_bottomline_thick","scope_bottomline_slim"})add(s,false);
     for(const auto& [name,font]:fonts_)add(font.shader,true);
     return result;
 }
