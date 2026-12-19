@@ -411,11 +411,28 @@ GE-Proton 11-17):
 | P5 setup wizard + portable `--import` | done (wizard: install with real pointer clicks under Wine, then Play starts the game) |
 | P6 in-game update + automatic restart (Windows) | done: installed and portable 0.2.1 -> 0.2.2 restart into the new version; bad checksum refused |
 
-Remaining for the release:
+| P7 packaging: portable ZIP, Setup.exe, licences, LGPL source companion, checksums | done (`packaging/windows/release.sh`, section 6) |
+| P9 release script and docs | done; publication (upload to the GitHub release) is Main's step |
 
-| Work | Hours |
+P8 checks of the release artifacts (Wine 11.23 in a prefix whose Windows user is `Kullanıcı Şğü`, so every
+profile path has Turkish letters and a space; GE-Proton 11-17 for a second Windows layer):
+
+| Check | Result |
 | --- | --- |
-| P7 packaging: Setup.exe (NSIS wrapper that unpacks the ZIP tree and starts the wizard), licences, LGPL source companion, checksums; publish the ZIP as an asset of the same release | 5–8 |
-| Windows ctests through Wine (`checks/*.cpp` still POSIX) | 6–8 |
-| P8: Turkish user-folder run, second-run load time, Proton self-tests | 4–6 |
-| P9 docs and release script for both platforms | 3–4 |
+| Setup.exe, command line, from a CUE/BIN image into a deep Turkish folder | installed; 9488 data files identical to the Linux import; shortcuts, uninstall entry |
+| Setup.exe, command line, from a ZIP of the installed original | installed; 9486 asset files identical |
+| Setup.exe wizard (real pointer clicks): detected installed original -> Install -> Play | installed, the game starts at the main menu |
+| Portable ZIP: `--import` of the installed original | 59 s alone; then the game starts and plays |
+| Game start from the Setup install: default settings, OpenGL, Vulkan + FSR + frame generation | main menu -> YENİ OYUN -> chapter 1 on all three |
+| Save/load | a Linux-made checkpoint loads (OYUNA DEVAM); the game's save written on Windows loads back to the same spot |
+| In-game update 0.2.1 -> 0.2.2 / failure in the middle of the swap / wrong checksum | new version restarts / old files restored byte for byte and the old game restarts with the reason / refused on the page, nothing installed |
+| Uninstall | program, data, shortcuts, uninstall entry removed; saves and settings kept |
+| GE-Proton: Setup.exe install from a ZIP, then the game | installed; main menu -> chapter 1 |
+
+Not verifiable without a Windows PC: NVIDIA/Intel Windows drivers (Wine used RADV through winevulkan), SmartScreen
+and antivirus behaviour, real Windows MAX_PATH handling (Wine has no 260-character limit; the manifest declares
+long-path awareness, which Windows honours only when LongPathsEnabled is set), Windows Installer detection on a
+real install (Wine's msiexec registration was used), a real disc drive, and HiDPI scaling of the wizard on a real
+140 % desktop.
+
+Still open: the Windows ctests through Wine (`checks/*.cpp` use POSIX calls), 6-8 h.
