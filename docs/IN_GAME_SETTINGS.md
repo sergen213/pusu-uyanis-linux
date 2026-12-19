@@ -159,7 +159,8 @@ fonts: `menu_panel`, `menu_panel_small` row frames, `menu_alt_baslik_font` for s
 `menu_secenekler` for rows and the help line at (10, 700), `menu_ana_baslik_font` for big buttons, the original
 `< value >` lists, hover colours and click sound. Rows sit on the original 25-pixel grid (labels x 370, values x 760).
 
-- Mouse: as in the original menus (click the left or right half of a value to step it).
+- Mouse: as in the original menus (click the left or right half of a value to step it; click a tab to open it;
+  pointing at a row's label shows its help line).
 - Keyboard: arrows move focus and change values, Enter activates, Escape goes back. Tabs: Q/E or Page Up/Down.
 - Gamepad: d-pad as arrows, A activates, B back, LB/RB switch tabs (as the original menus, the left stick is not used).
 
@@ -347,7 +348,9 @@ Re-estimated with the owner's decisions (launcher removed, ragdolls live).
   reach GELİŞMİŞ by keyboard; tabs switch with E/Q and the shoulder buttons; every row is reachable by keyboard
   and changes the live settings with keyboard, gamepad and mouse in turn (or asks for a rebuild, or opens the
   keep prompt, which Escape answers No); the countdown reverts and EVET keeps and saves; unsupported values are
-  refused; presets ask for the right renderer.
+  refused; presets ask for the right renderer. On every page, SDL pointer events in a 2743x1543 window over a
+  3840x2160 drawable (desktop scale 1.4), mapped as the game maps them, hover every tab, button, list and added
+  row label where it is drawn, and a click there opens the page, sends the action or steps the list.
 - `check_ragdoll_switch` (ctest `ragdoll_switch`, no GPU): off keeps a falling body exactly still; on keeps a body
   that finished dying while off in its last frame and lets a still-dying one fall; game state equals the same fight
   with ragdolls left on.

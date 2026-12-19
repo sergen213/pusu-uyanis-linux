@@ -379,11 +379,12 @@ private:
             throw std::runtime_error("Requested OpenGL VSync selection is unsupported on this display");
     }
 };
-pusu::MousePoint menu_mouse(const Window& window, int x, int y) {
-    int width{}, height{}, drawable_width{}, drawable_height{};
+pusu::MousePoint menu_mouse(const Window& window, const SDL_Event& event) {
+    int x{}, y{}, width{}, height{}, drawable_width{}, drawable_height{};
+    SDL_GetMouseState(&x, &y);
     SDL_GetWindowSize(window.get(), &width, &height);
     window.drawable_size(drawable_width,drawable_height);
-    return pusu::interface_mouse(width,height,drawable_width,drawable_height,x,y);
+    return pusu::event_mouse(event,x,y,width,height,drawable_width,drawable_height);
 }
 std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulkan) {
     int width{}, height{};
@@ -1311,13 +1312,7 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
                     event.key.keysym.scancode = SDL_SCANCODE_ESCAPE;
                 }
             }
-            int x{}, y{};
-            SDL_GetMouseState(&x, &y);
-            if (event.type == SDL_MOUSEMOTION) { x = event.motion.x; y = event.motion.y; }
-            else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP) {
-                x = event.button.x; y = event.button.y;
-            }
-            const auto mouse = menu_mouse(window, x, y);
+            const auto mouse = menu_mouse(window, event);
             const bool consumed = interface.input(event, mouse.point, mouse.outside);
             if (focused && !minimized && !consumed) {
                 // A short press and release can arrive in the same event pump.

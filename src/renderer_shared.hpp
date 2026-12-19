@@ -50,6 +50,9 @@ struct InterfaceViewport { int left,top,width,height; };
 InterfaceViewport interface_viewport(int width,int height);
 struct MousePoint { Vec2 point; bool outside{true}; };
 MousePoint interface_mouse(int width,int height,int drawable_width,int drawable_height,int x,int y);
+// The menu point of an SDL event: its own pointer position for motion and button events, else the
+// current one (x, y), in window units mapped through the drawable to the menu.
+MousePoint event_mouse(const union SDL_Event& event,int x,int y,int width,int height,int drawable_width,int drawable_height);
 RenderRect interface_rect(const InterfaceQuad&,int width,int height);
 Matrix interface_model(const InterfaceQuad&,const RenderRect&);
 std::array<std::array<int,4>,4> interface_margin_bands(int width,int height,InterfaceViewport ui);

@@ -61,6 +61,8 @@ public:
     // Menu pages written in the original page format: "page_new NAME" adds a page,
     // "page_extend NAME" appends controls to a loaded one. Kept for reload_ui().
     void add_page_text(std::string_view text);
+    // Line height of a loaded UI font, in 1024x768 menu units.
+    float font_height(std::string_view font) const { return fonts_.at(std::string(font)).height; }
     // Reload fonts and pages after the UI asset set changed, keeping list state.
     void reload_ui();
     void set_help_text(std::string_view name, std::string_view value);
