@@ -3,7 +3,8 @@
 // a new level (0042edf0) and every save load (0042f3f0: OYUNA DEVAM, a load-menu
 // slot, death + Enter, script checkpoint_load) present `<level>_<0..19>` at 0,
 // before the renderer prepares the level and while the old scene is still live,
-// then rising progress to 1. Private `_` checkpoints show no picture. The picture
+// then rising progress to 1. Private `_` checkpoints show no picture and keep
+// the last game frame on screen. The picture
 // changes nothing in the restored game: a save loaded with and without the
 // loading callbacks writes the same bytes, and a rejected save leaves the live
 // random sequence untouched.
@@ -28,7 +29,7 @@ struct LoadingScreenCheck {
     static void require(bool ok, const std::string& what) {
         if (!ok) throw std::runtime_error(what);
     }
-    struct Event { char kind; std::string shader; float progress; bool level; };
+    struct Event { char kind; std::string shader; float progress; bool level; bool keep{}; };
     struct Recorder {
         Game* game{};
         std::vector<Event> events;
@@ -37,7 +38,7 @@ struct LoadingScreenCheck {
             g.set_loading_presenter(this,
                 [](void* c, std::string_view shader, float progress) {
                     auto& r = *static_cast<Recorder*>(c);
-                    r.events.push_back({'p', std::string(shader), progress, r.game->level_ != nullptr});
+                    r.events.push_back({'p', std::string(shader), progress, r.game->level_ != nullptr, r.game->loading_keeps_frame()});
                 },
                 [](void* c, const Level&, std::uint64_t, std::string_view shader) {
                     auto& r = *static_cast<Recorder*>(c);
@@ -75,7 +76,7 @@ struct LoadingScreenCheck {
         bool prepared_level = false, prepared_scene = false;
         for (const auto& event : e) {
             if (event.kind == 'p') {
-                require(event.shader == shader, std::string(what) + ": the picture changed during the load");
+                require(event.shader == shader && !event.keep, std::string(what) + ": the picture changed during the load");
                 require(event.progress >= last, std::string(what) + ": progress went backwards");
                 last = event.progress;
             }
@@ -156,7 +157,9 @@ struct LoadingScreenCheck {
         step(g);
         require(!r.events.empty(), "private checkpoint did not load");
         for (const auto& event : r.events)
-            require(event.kind != 'p' || event.shader.empty(), "private checkpoint drew a loading picture");
+            require(event.kind != 'p' || (event.shader.empty() && event.keep),
+                    "private checkpoint did not keep the last game frame (0042f65f draws no picture)");
+        require(!g.loading_keeps_frame(), "the private-load frame hold outlived the load");
 
         // The picture and early renderer preparation change nothing in the game.
         const auto restored = [&](bool callbacks, const std::filesystem::path& out) {

@@ -2424,6 +2424,8 @@ void Game::load(const std::filesystem::path& source,SnapshotPurpose purpose) {
     // one must leave the live game untouched.
     const auto save_name=source.stem().string();
     loading_shader_.clear();
+    struct KeepFrame { bool& value; ~KeepFrame(){ value=false; } } keep_frame{keep_frame_loading_};
+    keep_frame_loading_=!save_name.empty()&&save_name.front()=='_';
     if(!save_name.empty()&&save_name.front()!='_') {
         auto sequence=actors_.random_state();
         loading_shader_=save_name.substr(0,save_name.rfind('_'))+"_"+std::to_string(ActorRuntime::next_random_word(sequence)%20);

@@ -1148,6 +1148,9 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         int width{}, height{};
         state.window.drawable_size(width,height);
         if (width <= 0 || height <= 0) return;
+        // 0042f65f: a private (`_`) save load draws nothing; 004297f0 only swaps, so the last game
+        // frame stays on screen. Keep it: no clear, no present.
+        const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
@@ -1156,13 +1159,15 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             pusu::loading_trace("present loading shader='%.*s' progress=%.3f quads=%zu drawable=%dx%d window=%dx%d",
                 int(shader.size()), shader.data(), progress, draws.size(), width, height, points_width, points_height);
         }
-        // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
-        for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
-        state.renderer.apply_settings(state.settings);
-        state.renderer.apply_original_options(state.interface.graphics_options());
-        state.renderer.resize(width, height);
-        state.renderer.render_loading(draws);
-        state.renderer.present();
+        if (!keep_frame) {
+            // Actual 004297f0 presentation constructs these shaders; renderer preload does not.
+            for(const auto& quad:draws)state.materials.construct(quad.shader,0,0,false);
+            state.renderer.apply_settings(state.settings);
+            state.renderer.apply_original_options(state.interface.graphics_options());
+            state.renderer.resize(width, height);
+            state.renderer.render_loading(draws);
+            state.renderer.present();
+        }
         // First-render callbacks start after loading. Don't charge them the
         // preceding synchronous load on the next simulation update.
         if (progress==1.f) {
@@ -1537,10 +1542,12 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             if (scene.generation != trace_generation) { trace_generation = scene.generation; trace_changed = now; }
             if (now - trace_changed < std::chrono::seconds(3) || now - trace_last >= std::chrono::seconds(1)) {
                 trace_last = now;
-                pusu::loading_trace("frame %s level=%d generation=%llu tick=%u menu=%d quads=%zu elapsed_ms=%.1f render_ms=%.1f presented=%d",
+                const auto ui = interface.snapshot();
+                pusu::loading_trace("frame %s level=%d generation=%llu tick=%u menu=%d quads=%zu fade=%.2f elapsed_ms=%.1f render_ms=%.1f presented=%d",
                     interface.menu_visible() ? "menu" : "game", scene.level != nullptr,
                     static_cast<unsigned long long>(scene.generation), scene.tick_milliseconds,
-                    int(interface.menu_visible()), interface.draw_data().size(), elapsed * 1000, trace_render_ms, int(presented));
+                    int(interface.menu_visible()), interface.draw_data().size(), ui.fading ? ui.fade_alpha : 0.f,
+                    elapsed * 1000, trace_render_ms, int(presented));
             }
         }
         if (presented)

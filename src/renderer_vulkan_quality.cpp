@@ -525,9 +525,11 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
     std::string key(bsp_path);for(char& c:key){if(c=='\\')c='/';else if(c>='A'&&c<='Z')c=char(c-'A'+'a');}
     if(key.ends_with(".pl"))key.resize(key.size()-3);
     if(!reflections_pending&&reflection_path==key)return;reflection_path=key;if(!original.reflections)return;
+    loading_trace("vk cube begin");
     bind_model_probes(scene,[&](const Material& material,std::size_t pass)->auto& {
         return images.at(pass_materials.at(material_ids.at(&material)).image_ids.at(pass));
     });
+    loading_trace("vk cube probes bound");
     // Exclude older all-generated captures from mixed-cache reads.
     std::string shape="vk-legacy/cw2-mixed/q"+std::to_string(original.reflection_divisor),part="s";
     for(std::size_t first=0;first<capture_images.size();) {
@@ -537,6 +539,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
         if(part.size()+run.size()+1>200){shape+="/"+part;part="s";}if(part.size()>1)part+="_";part+=run;first=end;
     }
     shape+="/"+(part=="s"?std::string("empty"):part);PrivateCubeCache private_cache(user_data_directory()/"cache",key,shape);
+    loading_trace("vk cube cache opened");
     std::vector<std::pair<Vec3,int>> registry;
     for(auto id:capture_images) {
         const auto& image=images.at(id);
@@ -544,6 +547,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
     }
     auto cache=private_cache.read_registry(original.reflection_divisor,registry);
     bool owned=cache.has_value();
+    loading_trace("vk cube shape %s probes %zu owned-cache %s",shape.c_str(),registry.size(),owned?"hit":"miss");
     if(!cache){owned=false;cache=read_cube_cache(assets,"textures/cubemaps/"+key,original.reflection_divisor);
         if(cache)validate_cube_cache_geometry(*cache);
     }
@@ -561,7 +565,10 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
             }
         }
         if(complete){reflections_pending=false;return;}
+        loading_trace("vk cube cache incomplete for this registry");
     }
+    unsigned trace_captured=0,trace_copied=0;
+    struct TraceCounts { unsigned& captured; unsigned& copied; ~TraceCounts(){ loading_trace("vk cube captured %u probes, copied %u from cache",captured,copied); } } trace_counts{trace_captured,trace_copied};
     auto output=private_cache.begin_output();std::vector<std::uint8_t> rgb;
     const auto main_extent=extent;const auto mode=capture_mode;const Vec3 directions[6]{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     const Vec3 ups[6]{{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
@@ -575,7 +582,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
             output.begin_cube(center);
             if(cache) {
                 auto bytes=compatible_cube_faces(*cache,center,int(side));
-                if(!bytes.empty()){output.copy_faces(bytes);continue;}
+                if(!bytes.empty()){output.copy_faces(bytes);++trace_copied;continue;}
             }
             if(cube_target.extent.width!=side) {
                 // Prior faces/uploads completed synchronously; retire this pass's pipelines before handle reuse.
@@ -585,6 +592,7 @@ void VulkanRenderer::State::prepare_cube_resources(const RenderScene& scene,std:
                 });
                 release_target(*this,cube_target);make_target(*this,cube_target,{side,side},VK_FORMAT_R8G8B8A8_UNORM,VK_SAMPLE_COUNT_1_BIT,true);
             }
+            ++trace_captured;
             const auto byte_size=VkDeviceSize(side)*side*4;
             if(readback_buffer.size<byte_size){destroy_buffer(readback_buffer);readback_buffer=create_buffer(byte_size,VK_BUFFER_USAGE_TRANSFER_DST_BIT,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);}
             rgb.resize(std::size_t(side)*side*3);extent={side,side};

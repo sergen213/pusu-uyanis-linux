@@ -70,6 +70,8 @@ public:
         scene_preparer_=scene_preparer;window_servicer_=window_servicer;
     }
     void action(const MenuAction& action);
+    // True while a private (`_`) save loads: the original shows no picture and keeps the last frame.
+    bool loading_keeps_frame() const noexcept { return keep_frame_loading_; }
     // After a renderer rebuild: prepare the loaded level and reflections again
     // through the loading callbacks. Game state is not touched.
     void reprepare_renderer();
@@ -339,6 +341,7 @@ private:
     ScenePreparer scene_preparer_{};
     WindowServicer window_servicer_{};
     std::string loading_shader_;
+    bool keep_frame_loading_{};
     void load_language();
     void dispatch_actor_events();
     void release_position_bindings();
