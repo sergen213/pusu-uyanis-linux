@@ -18,7 +18,7 @@ SYSTEM = re.compile(
     r"comctl32|comdlg32|ws2_32|wsock32|iphlpapi|crypt32|bcrypt|ncrypt|secur32|winmm|imm32|version|setupapi|"
     r"cfgmgr32|hid|dinput8|xinput1_4|dwmapi|uxtheme|opengl32|vulkan-1|dxgi|d3d11|d3d12|dbghelp|psapi|rpcrt4|"
     r"normaliz|userenv|winhttp|wldap32|ntdll|powrprof|mfplat|mf|mfreadwrite|mfuuid|shcore|propsys|winspool\.drv|"
-    r"dnsapi|netapi32|mpr|usp10|msimg32|wtsapi32|xmllite)\.dll", re.IGNORECASE)
+    r"dnsapi|netapi32|mpr|usp10|msimg32|wtsapi32|xmllite|gdiplus|msi)\.dll", re.IGNORECASE)
 
 
 def imports(path: Path) -> list[str]:

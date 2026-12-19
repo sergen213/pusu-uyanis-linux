@@ -69,8 +69,8 @@ int main(int argc, char** argv) try {
     const auto game = root / "Program Files (x86)" / "Pusu";
     for (const auto& entry : fs::recursive_directory_iterator(assets)) {
         const auto target = game / entry.path().lexically_relative(assets);
-        if (entry.is_directory()) fs::create_directories(target);
-        else fs::create_hard_link(entry.path(), target);
+        fs::create_directories(entry.is_directory() ? target : target.parent_path());
+        if (!entry.is_directory()) fs::create_hard_link(entry.path(), target);
     }
     // The original game's own programs and saves sit beside the assets and are ignored.
     std::ofstream(game / "Pusu.exe") << "MZ original program, never copied";

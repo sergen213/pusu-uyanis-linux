@@ -298,6 +298,16 @@ else()
     target_compile_definitions(pusu_importer PRIVATE PUSU_VERSION="${PUSU_VERSION}")
     # Portable ZIP: pusu-game.exe --import SOURCE.
     target_link_libraries(pusu-game PRIVATE pusu_importer)
+    # Setup wizard, uninstaller and second half of the in-game update.
+    add_executable(pusu-installer WIN32 src/installer_win32_main.cpp)
+    target_link_libraries(pusu-installer PRIVATE pusu_importer pusu_updater gdiplus ole32 uuid shell32)
+    target_link_options(pusu-installer PRIVATE -municode)
+    pusu_windows_app(pusu-installer "Pusu Uyanis setup")
+    install(TARGETS pusu-installer RUNTIME DESTINATION bin)
+    foreach(art installer.png pusu.png)
+        configure_file("${CMAKE_SOURCE_DIR}/packaging/art/${art}" "${CMAKE_BINARY_DIR}/share/pusu/${art}" COPYONLY)
+        install(FILES "${CMAKE_SOURCE_DIR}/packaging/art/${art}" DESTINATION share/pusu)
+    endforeach()
 endif()
 
 # Download and verification only; installing a release is the installer's job.

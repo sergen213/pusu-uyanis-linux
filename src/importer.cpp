@@ -973,7 +973,8 @@ const std::set<std::string>& genuine_names() {
 }
 // Copies a regular file (keeping its modification time) and returns the SHA-256 of its bytes.
 std::string copy_with_digest(const fs::path& source, const fs::path& target) {
-    regular(source);
+    // Only read: a source file may have other hard links (a backup copy of the game folder).
+    if (!fs::is_regular_file(fs::symlink_status(source))) fail("Expected a regular file: " + source.string());
     if (fs::exists(fs::symlink_status(target))) fail("Refusing file collision: " + target.string());
     fs::create_directories(target.parent_path());
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
