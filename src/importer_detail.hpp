@@ -36,6 +36,8 @@ std::string digest(const std::filesystem::path& p);
 Owned read_manifest(const std::filesystem::path& destination);
 Owned inventory(const std::filesystem::path& root);
 void seal(const std::filesystem::path& root, const Owned& files);
+// Length of the longest relative path of an imported original file (data/ not included).
+std::size_t longest_asset_path();
 // Quick look for an installed original game (no genuine-file check).
 bool original_game_folder(const std::filesystem::path& folder);
 // Any supported source (disc image, MSI, ZIP, installed game folder) -> validated assets in `output`.

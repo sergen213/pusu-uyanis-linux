@@ -963,6 +963,11 @@ bool mutable_original(std::string_view path) {
     const auto name = lower(std::string(path));
     return name.starts_with("scshot/") || name.ends_with("/desktop.ini");
 }
+std::size_t longest_asset_path() {
+    std::size_t longest = 0;
+    for (const auto& file : genuine_files) longest = std::max(longest, file.path.size());
+    return longest;
+}
 const std::set<std::string>& genuine_names() {
     static const auto names = [] {
         std::set<std::string> result;

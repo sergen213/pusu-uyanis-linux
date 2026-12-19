@@ -111,6 +111,22 @@ bool same_path(const fs::path& a, const fs::path& b) {
 
 bool runtime_file(std::string_view name) { return name.starts_with("bin/") || name.starts_with("share/"); }
 
+// Windows refuses paths of 260 characters or more unless long paths are turned on (Windows 10 1607+ policy and
+// our manifest's longPathAware). Check before anything is copied: the staging folder beside the destination
+// (.pusu-stage-XXXXXXXXXXXXXXXX) and the destination itself must both hold the longest file.
+void require_short_paths(const fs::path& root, std::size_t inside) {
+    using Enabled = BOOLEAN(WINAPI*)();
+    if (const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"))
+        if (const auto enabled = reinterpret_cast<Enabled>(reinterpret_cast<void*>(GetProcAddress(ntdll, "RtlAreLongPathsEnabled"))))
+            if (enabled()) return;
+    const std::size_t parent = root.parent_path().native().size();
+    const std::size_t longest = std::max(root.native().size(), parent + 1 + 28) + 1 + inside;
+    if (longest > 259)
+        fail("This folder path is too long for Windows: the longest game file would need " + std::to_string(longest) +
+             " characters, and Windows allows 259 unless long paths are turned on. Choose a shorter folder, for example "
+             "C:\\Games\\Pusu.");
+}
+
 fs::path checked_destination(const fs::path& requested) {
     const auto path = checked_absolute(requested);
     if (!path.has_relative_path()) fail("Choose a folder for Pusu, not a whole drive");
@@ -421,6 +437,7 @@ fs::path executable_directory() { return platform::executable_path().parent_path
 
 void extract_source(const fs::path& source, const fs::path& destination, const ImportProgress& progress) {
     const auto root = checked_destination(destination);
+    require_short_paths(root, longest_asset_path());
     if (fs::exists(fs::symlink_status(root)) && !(fs::is_directory(root) && fs::is_empty(root)))
         fail("Extraction needs a new or empty folder: " + root.string());
     const auto parent = root.parent_path();
@@ -436,6 +453,7 @@ void extract_source(const fs::path& source, const fs::path& destination, const I
 void install_source(const InstallRequest& request, const ImportProgress& progress) {
     const auto root = checked_destination(request.destination);
     const auto parent = root.parent_path();
+    require_short_paths(root, 5 + longest_asset_path()); // data\...
     if (fs::exists(fs::symlink_status(root))) {
         if (!fs::is_directory(fs::symlink_status(root))) fail("The installation folder is a file: " + root.string());
         if (!fs::exists(root / manifest_name) && !fs::exists(root / journal_name))
