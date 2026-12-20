@@ -7,8 +7,6 @@ import shlex
 import subprocess
 import tempfile
 
-from PIL import Image, ImageChops
-
 
 # Compile an isolated test driver so the shipped game never exposes frame freezing.
 # Repeat all eight lighting combinations before advancing the world, UI, inputs or history again.
@@ -153,6 +151,8 @@ def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe=
 
 
 def replay(binary, data, run, rays):
+    # Only the image checks need Pillow; probe builders import this module without it.
+    from PIL import Image, ImageChops
     run.mkdir()
     settings = run / "settings.ini"
     settings.write_text("renderer=vulkan\nwidth=1024\nheight=768\nvsync=0\nmsaa=0\n"
