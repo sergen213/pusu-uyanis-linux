@@ -37,8 +37,10 @@ def presented_times(trace, wayland):
     """Compositor presentation times (ms on the trace clock) from a WAYLAND_DEBUG=client log, or []."""
     origin = next((float(m.group(1)) for m in map(ORIGIN.match, trace.splitlines()) if m), None)
     if origin is None: return []
-    return [(((int(m.group(1)) << 32) + int(m.group(2)) + int(m.group(3)) / 1e9) - origin) * 1000
-            for m in PRESENTED.finditer(wayland)]
+    times = [(((int(m.group(1)) << 32) + int(m.group(2)) + int(m.group(3)) / 1e9) - origin) * 1000
+             for m in PRESENTED.finditer(wayland)]
+    # The window's first image is its mapping (--chapter loads before any menu frame): not a refresh.
+    return times[1:]
 
 
 def loading_presents(trace, wayland=''):
