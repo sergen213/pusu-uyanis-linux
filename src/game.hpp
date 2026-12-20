@@ -109,8 +109,9 @@ public:
     };
     // A level or save load is queued for the next update.
     bool load_pending() const noexcept { return !pending_level_.empty(); }
-    // Every material play can show in this level: the level's constructed materials plus every decal and
-    // hit-particle sprite a physical material can produce. Read-only: no constructors run (logic unchanged).
+    // Every material play can show in this level: the level's constructed materials, every decal and impact
+    // effect a physical material can produce, every gun's shot/drop effects, the particle groups the level's
+    // scripts name, destructible props' debris, and actor shadows. Read-only: no constructors run.
     std::vector<const Material*> preload_materials() const;
     // Diagnostic (PUSU_LOADING_QUEUE): the script hosts' level queue.
     void debug_queue_level(std::string name, bool image, bool checkpoint) { queue_level(std::move(name), image, checkpoint); }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cctype>
 #include <bit>
 #include <chrono>
 #include <cstdarg>
@@ -1015,8 +1016,42 @@ std::vector<const Material*> Game::preload_materials() const {
     std::vector<std::string> decals, groups;
     physical_materials_.visual_effects(decals, groups);
     for (const auto& name : decals) add(name, true);
+    // Weapon effects of every gun a level can hand out: muzzle smoke, a bot's tracer, ejected shells and
+    // the dropped gun (ActorRuntime::fire / drop_weapon).
+    for (std::size_t gun = 1; gun < native_guns.size(); ++gun)
+        for (const auto suffix : {"_smoke", "_bullet", "_gun"}) groups.push_back(std::string(native_guns[gun]) + suffix);
+    groups.emplace_back("drop_shell_metal"); groups.emplace_back("drop_shell_pump");
+    // Every particle group the level's scripts name: create_particle_system takes string literals.
+    std::vector<std::string> pending{level_name_}, scripts;
+    while (!pending.empty()) {
+        auto name = std::move(pending.back()); pending.pop_back();
+        const auto path = "level/pcs/" + name + ".pcs";
+        if (std::find(scripts.begin(), scripts.end(), name) != scripts.end() || !assets_.contains(path)) continue;
+        scripts.push_back(std::move(name));
+        for (const auto& record : script::Program::decode(assets_.bytes(path), path).records) {
+            if (record.include) { pending.push_back(record.name); continue; }
+            for (const auto& instruction : record.function.instructions)
+                if (instruction.opcode == script::Opcode::PushString && !instruction.text.empty() &&
+                    std::all_of(instruction.text.begin(), instruction.text.end(), [](unsigned char c) {
+                        return std::isalnum(c) || c == '_' || c == '-'; }))
+                    groups.push_back(instruction.text);
+        }
+    }
+    // Destructible props: destroy_prop's debris group and its dead models.
+    std::vector<std::string> props;
+    for (const auto& e : entities_)
+        if (e.alive && e.kind == 0 && e.model.definition && e.model.definition->health) props.push_back(e.model.name);
+    std::sort(props.begin(), props.end()); props.erase(std::unique(props.begin(), props.end()), props.end());
+    std::vector<std::pair<std::string, bool>> found;
+    for (const auto& model : props) {
+        groups.push_back(model + "_dead_group");
+        for (int variant = 1; variant <= 3; ++variant) effects_.object_materials(model + "_dead_" + std::to_string(variant), found);
+    }
     std::sort(groups.begin(), groups.end()); groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
-    for (const auto& group : groups) for (const auto& name : effects_.group_shaders(group)) add(name, false);
+    for (const auto& group : groups) effects_.group_materials(group, found);
+    for (const auto& [name, object_context] : found) add(name, object_context);
+    // Actor ground shadows: update_actor_projection constructs golge, and golge_aydinlik while a shot lights it.
+    add("golge", false); add("golge_aydinlik", false);
     return result;
 }
 }

@@ -493,6 +493,16 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:check_death_retry>")
     set_tests_properties(death_retry PROPERTIES SKIP_RETURN_CODE 77)
+    # Imported-data first use: everything play shows (shots, death, pickup, explosion) loads with the level.
+    add_executable(check_first_use checks/first_use.cpp)
+    target_link_libraries(check_first_use PRIVATE pusu_runtime)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(check_first_use PRIVATE -fno-access-control)
+    endif()
+    add_test(NAME first_use COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] || exit 77; exec \"$0\" \"$PUSU_ASSET_ROOT\""
+        "$<TARGET_FILE:check_first_use>")
+    set_tests_properties(first_use PROPERTIES SKIP_RETURN_CODE 77)
     # Imported-data loading screen: the level picture before every level and save load.
     add_executable(check_loading_screen checks/loading_screen.cpp)
     target_link_libraries(check_loading_screen PRIVATE pusu_runtime)
