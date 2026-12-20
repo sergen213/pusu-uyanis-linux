@@ -774,8 +774,8 @@ void VulkanRenderer::State::submit_frame() {
     const VkPipelineStageFlags wait_stages[]{wait_stage,VK_PIPELINE_STAGE_TRANSFER_BIT};
     std::uint64_t wait_values[]{0,0},signal_values[]{0,0};
     VkTimelineSemaphoreSubmitInfo timeline{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-    if(std::exchange(hold_copy_recorded,false)&&hold_separate()) {
-        wait_values[1]=hold_read_value.load();signal_values[1]=++hold_copied_value;
+    const bool hold_ordered=std::exchange(hold_copy_recorded,false)&&hold_separate();
+    if(hold_ordered) {
         timeline.waitSemaphoreValueCount=2;timeline.pWaitSemaphoreValues=wait_values;timeline.signalSemaphoreValueCount=2;timeline.pSignalSemaphoreValues=signal_values;
         submit.pNext=&timeline;submit.waitSemaphoreCount=2;submit.pWaitSemaphores=waits;submit.pWaitDstStageMask=wait_stages;submit.signalSemaphoreCount=2;submit.pSignalSemaphores=signals;
     }
@@ -783,7 +783,12 @@ void VulkanRenderer::State::submit_frame() {
     checked(vkResetFences(device,1,&frame.fence),"reset submitting frame fence");
     {
         const auto t0=std::chrono::steady_clock::now();
-        std::lock_guard queue(queue_mutex);
+        // With a copy into hold.image, hold_queue_mutex too: no repeat is submitted between reading
+        // hold_read_value and this submission (it would read hold.image unordered with this write);
+        // repeats submitted later wait for hold_copied_value (see present_hold).
+        std::unique_lock queue(queue_mutex,std::defer_lock),hold_queue(hold_queue_mutex,std::defer_lock);
+        if(hold_ordered)std::lock(queue,hold_queue);else queue.lock();
+        if(hold_ordered){wait_values[1]=hold_read_value.load();signal_values[1]=++hold_copied_value;}
         const auto t1=std::chrono::steady_clock::now();
         checked(vkQueueSubmit(graphics_queue,1,&submit,frame.fence),"submit frame");
         if(loading_trace_enabled()){const auto t2=std::chrono::steady_clock::now();if(trace_ms(t0,t2)>=1)loading_trace("lock main-submit wait=%.2f held=%.2f",trace_ms(t0,t1),trace_ms(t1,t2));}
@@ -1045,12 +1050,17 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
     if(hold_separate()) {
         const VkSemaphore waits[]{hold.acquired[slot],hold_copied_timeline},signals[]{image.complete,hold_read_timeline};
         const VkPipelineStageFlags stages[]{VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT};
-        const std::uint64_t wait_values[]{0,copy_value},signal_values[]{0,hold_read_value.load()+1};
+        std::uint64_t wait_values[]{0,copy_value},signal_values[]{0,hold_read_value.load()+1};
         VkTimelineSemaphoreSubmitInfo timeline{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
         timeline.waitSemaphoreValueCount=2;timeline.pWaitSemaphoreValues=wait_values;timeline.signalSemaphoreValueCount=2;timeline.pSignalSemaphoreValues=signal_values;
         submit.pNext=&timeline;submit.waitSemaphoreCount=2;submit.pWaitSemaphores=waits;submit.pWaitDstStageMask=stages;submit.signalSemaphoreCount=2;submit.pSignalSemaphores=signals;
         std::scoped_lock lock(hold_queue_mutex,swapchain_mutex);
         t_lock_q=Clock::now();
+        // A main frame submitted since the repeated image was presented has copied a newer picture
+        // into hold.image (its layout transitions and copy write it): read after that copy, never
+        // beside it. Its picture is the one main presents next. hold_copied_value only changes under
+        // hold_queue_mutex.
+        wait_values[1]=std::max(copy_value,hold_copied_value);
         result=vkQueueSubmit(hold_queue,1,&submit,hold.fences[slot]);
         t_submit=Clock::now();
         hold.submitted[slot]=result==VK_SUCCESS;
