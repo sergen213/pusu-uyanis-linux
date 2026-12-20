@@ -314,6 +314,7 @@ endif()
 # The game's update menu links it, so it builds on Windows too.
 add_library(pusu_updater STATIC src/updater.cpp src/update_client.cpp)
 target_include_directories(pusu_updater PUBLIC src)
+target_compile_features(pusu_updater PUBLIC cxx_std_20)
 target_link_libraries(pusu_updater PUBLIC OpenSSL::Crypto PkgConfig::CURL PkgConfig::JSON Threads::Threads)
 target_compile_definitions(pusu_updater PUBLIC PUSU_VERSION="${PUSU_VERSION}")
 if(WIN32) # The Windows update payload is a ZIP.

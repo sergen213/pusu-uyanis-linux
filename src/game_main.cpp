@@ -882,7 +882,7 @@ struct FrameDump {
         const std::span<std::uint8_t> span(rgba);
         if (vulkan) {
             if (!vulkan->frame_ready()) return;
-            if (!lights) lights.reset(std::fopen((directory / "lights.txt").c_str(), "w"));
+            if (!lights) lights.reset(std::fopen((directory / "lights.txt").string().c_str(), "w"));
             if (lights) {
                 const auto l = vulkan->level_lighting();
                 std::fprintf(lights.get(), "%llu level=%u object=%u listed=%u effects=%u", static_cast<unsigned long long>(sequence),
