@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cctype>
 #include <tuple>
+#include <mutex>
 #include <bit>
 #include <chrono>
 #include <cstdarg>
@@ -49,14 +50,14 @@ void loading_trace(const char* format,...) {
     if(!file)return;
     static const auto origin=std::chrono::steady_clock::now();
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-origin).count();
-    flockfile(file); // the frame-generation pacing thread logs too
+    static std::mutex mutex; // the frame-generation pacing thread logs too
+    const std::lock_guard lock(mutex);
     // Diagnostic: the origin on CLOCK_MONOTONIC (steady_clock), to line the trace up with Wayland presentation times.
     static bool origin_logged=false;
     if(!std::exchange(origin_logged,true))std::fprintf(file,"%10.3f trace origin monotonic=%.6f s\n",0.0,std::chrono::duration<double>(origin.time_since_epoch()).count());
     std::fprintf(file,"%10.3f ",ms);
     va_list args;va_start(args,format);std::vfprintf(file,format,args);va_end(args);
     std::fputc('\n',file);std::fflush(file);
-    funlockfile(file);
 }
 namespace {
 std::FILE* present_dump_file() noexcept {
@@ -84,9 +85,11 @@ void present_dump_write(std::uint32_t seq,PresentKind kind,const std::uint8_t* r
         }
     }
     const std::uint32_t header[5]{0x504d4450u,seq,std::uint32_t(kind),w,h};
-    flockfile(file);
-    std::fwrite(header,sizeof header,1,file);std::fwrite(rgb.data(),rgb.size(),1,file);std::fflush(file);
-    funlockfile(file);
+    {
+        static std::mutex mutex; // written from the presenting threads
+        const std::lock_guard lock(mutex);
+        std::fwrite(header,sizeof header,1,file);std::fwrite(rgb.data(),rgb.size(),1,file);std::fflush(file);
+    }
     static constexpr const char* names[]{"loading","native","generated"};
     loading_trace("dump seq=%u kind=%s luma=%.2f",seq,names[std::uint32_t(kind)],sum/(double(w)*h));
 }

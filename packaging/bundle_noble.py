@@ -30,7 +30,6 @@ NOBLE = {
     'libjpeg-turbo': ('IJG AND BSD-3-Clause AND Zlib', 'libjpeg.so.8'),
 }
 BUILT = {
-    'sdl3': ('Zlib', 'libSDL3.so.0'),
     'libsdl2-image': ('Zlib AND HPND', 'libSDL2_image-2.0.so.0'),
     'libsdl2-mixer': ('Zlib', 'libSDL2_mixer-2.0.so.0'),
     'ffmpeg': ('LGPL-2.1-or-later AND IJG', 'libavcodec.so.60', 'libavformat.so.60',
@@ -118,7 +117,6 @@ def noble_sources(upstream):
 def build_sources(upstream, media):
     recipe = HERE / 'build_media.sh'
     sources = {
-        'sdl3': ('3.4.18', upstream / 'sdl3/SDL3-3.4.18.tar.gz', recipe, [], [media / 'SDL3-LICENSE.txt']),
         'ffmpeg': ('6.1.7', upstream / 'ffmpeg/ffmpeg-6.1.7.tar.xz', recipe,
                    [media / f for f in ('config.mak', 'config.h', 'config_components.h')],
                    [media / f for f in ('LICENSE.md', 'COPYING.LGPLv2.1', 'jfdctfst.c',
@@ -140,7 +138,7 @@ def stage(root, upstream, media, work):
     lib.mkdir(exist_ok=True)
     if any(lib.iterdir()):
         raise ValueError(f'Expected an empty {lib}')
-    # SDL3's pkg-config can prepend /usr/local/lib to a binary's RUNPATH.
+    # pkg-config can prepend /usr/local/lib to a binary's RUNPATH.
     # Finalize the executables before generating the game activity marker.
     for name in BINARIES:
         run('patchelf', '--set-rpath', '$ORIGIN/../lib', root / 'bin' / name)
