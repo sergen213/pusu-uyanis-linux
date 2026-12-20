@@ -146,6 +146,9 @@ struct DrawGeometry {
     std::uint32_t last_seen{};
     Bounds bounds{};bool dynamic{},camera_dependent{},world{},sky{},overlay{};
     std::uint64_t topology_signature{},payload_signature{},last_submission{};
+    // Immutable object meshes: the uploaded contents, the last prepare that saw the mesh,
+    // and whether it has since left the scene (kept for reuse, see prepare_resources).
+    std::uint64_t content_signature{},present_revision{};bool absent{};
 };
 struct PassMaterial {
     std::array<float,4> pbr{};
