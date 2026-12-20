@@ -310,7 +310,7 @@ struct VulkanRenderer::State {
     } shown;
     struct PresentTag { VkPresentIdKHR info{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};std::uint64_t id{}; };
     void tag_present(VkPresentInfoKHR&,PresentTag&);         // under swapchain_mutex, before vkQueuePresentKHR
-    bool wait_displayed(std::chrono::nanoseconds limit);     // keepalive thread: newest presentation on screen
+    bool wait_displayed(std::chrono::nanoseconds limit);     // keepalive thread: the one before the newest on screen
     void note_shown(VkSwapchainKHR,const PresentTag&,char kind,std::uint64_t gpu_value=0); // after a successful one
     void forget_shown(VkSwapchainKHR) noexcept;               // before that swapchain is destroyed
     void shown_loop();

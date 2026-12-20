@@ -517,9 +517,12 @@ void VulkanRenderer::State::tag_present(VkPresentInfoKHR& info,PresentTag& tag) 
     tag.id=last_present_id=++next_present_id;
     tag.info.pNext=info.pNext;tag.info.swapchainCount=1;tag.info.pPresentIds=&tag.id;info.pNext=&tag.info;
 }
-// Keepalive thread, display-rate repeats: waits until the newest presentation (any thread's) is on
-// screen, so a repeat queued now is shown on the next refresh, one ahead of the display, however
-// late this thread wakes within the refresh. False when it did not happen within `limit`.
+// Keepalive thread, display-rate repeats: waits until the presentation before the newest one (any
+// thread's) is on screen, so two stay queued ahead of the display: a repeat queued now is shown a
+// refresh after the newest, and display feedback that arrives up to a refresh late (a busy
+// compositor sends it late) still leaves the next refresh an image. Waits are "id or later", so
+// an id from an earlier swapchain is covered by the newest one. False when nothing qualified
+// within `limit`.
 bool VulkanRenderer::State::wait_displayed(std::chrono::nanoseconds limit) {
     const auto end=std::chrono::steady_clock::now()+limit;
     for(;;) {
@@ -528,7 +531,7 @@ bool VulkanRenderer::State::wait_displayed(std::chrono::nanoseconds limit) {
         if(!chain||!id)return false;
         const auto left=end-std::chrono::steady_clock::now();
         if(left.count()<=0)return false;
-        const auto result=wait_for_present(device,chain,id,std::uint64_t(std::min<std::chrono::nanoseconds>(left,std::chrono::milliseconds(20)).count()));
+        const auto result=id<2?VK_SUCCESS:wait_for_present(device,chain,id-1,std::uint64_t(std::min<std::chrono::nanoseconds>(left,std::chrono::milliseconds(20)).count()));
         if(result!=VK_SUCCESS&&result!=VK_SUBOPTIMAL_KHR&&result!=VK_TIMEOUT)return false;
         {
             std::lock_guard lock(swapchain_mutex);
@@ -987,8 +990,8 @@ void VulkanRenderer::State::hold_loop() {
         hold.busy=false;hold.signal.notify_all();
         hold.signal.wait(lock,[&]{return hold.stop||(hold.valid&&hold.max_gap.count()>0);});
         if(hold.stop)return;
-        // Display rate: repeat as soon as the newest presentation (ours or another thread's) is on
-        // screen, so one repeat is always queued for the next refresh. A clock at the nominal rate
+        // Display rate: repeat as soon as the presentation before the newest (any thread) is on
+        // screen (see wait_displayed: two stay queued ahead). A clock at the nominal rate
         // drifts against the display (wake-up and presentation costs, rounded refresh rates) and,
         // with nothing queued, misses a refresh whenever it slides past the compositor's deadline.
         // Without display feedback within a few refreshes (hidden window) the clock below takes over.
