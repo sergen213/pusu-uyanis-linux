@@ -10,6 +10,13 @@ void loading_trace(const char* format, ...)
     __attribute__((format(printf, 1, 2)))
 #endif
     ;
+// Diagnostic: this thread's scheduler counters (/proc/thread-self/schedstat), in milliseconds:
+// time on a CPU and time runnable but waiting for one.
+struct ThreadSched { double run_ms{},wait_ms{}; };
+ThreadSched thread_sched() noexcept;
+inline double trace_ms(std::chrono::steady_clock::time_point a,std::chrono::steady_clock::time_point b) noexcept {
+    return std::chrono::duration<double,std::milli>(b-a).count();
+}
 // Logs "<label> <ms>" when the scope took at least `threshold_ms`.
 struct LoadingTraceScope {
     const char* label; double threshold_ms;

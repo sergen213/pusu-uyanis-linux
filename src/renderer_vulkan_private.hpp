@@ -15,6 +15,7 @@
 #include "renderer_cube_cache.hpp"
 #include "level_lights.hpp"
 #include "present_dump.hpp"
+#include "loading_trace.hpp"
 #include <vulkan/vulkan.h>
 #include <cstddef>
 #include <limits>
@@ -327,6 +328,8 @@ struct VulkanRenderer::State {
         std::array<VkCommandBuffer,3> commands{};std::array<VkFence,3> fences{};std::array<VkSemaphore,3> acquired{};
         std::array<bool,3> submitted{};unsigned next{};
         std::uint32_t source_seq{}; // diagnostic: PUSU_PRESENT_DUMP sequence of the held picture
+        // Diagnostic (PUSU_LOADING_LOG): when the repeat was due and when the thread woke for it.
+        std::chrono::steady_clock::time_point diag_due{},diag_woke{};ThreadSched diag_sched{};
     } hold;
     bool hold_supported{};
     // Keepalive queue: a compute family that can present, so repeats run beside long graphics work

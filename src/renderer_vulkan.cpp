@@ -496,8 +496,11 @@ void VulkanRenderer::State::wait_idle() {
     if(!device)return;
     flush_paced();
     {
+        const auto t0=std::chrono::steady_clock::now();
         std::scoped_lock queues(queue_mutex,hold_queue_mutex); // Device idle waits need every queue externally synchronized.
+        const auto t1=std::chrono::steady_clock::now();
         checked(vkDeviceWaitIdle(device),"wait idle");
+        if(loading_trace_enabled()){const auto t2=std::chrono::steady_clock::now();if(trace_ms(t0,t2)>=1)loading_trace("lock wait_idle wait=%.2f held=%.2f",trace_ms(t0,t1),trace_ms(t1,t2));}
     }
     for(auto& frame:frames)if(frame.submitted){completed_serial=std::max(completed_serial,frame.serial);frame.submitted=false;}
 }
@@ -530,7 +533,12 @@ void VulkanRenderer::State::shown_loop() {
             result=shown.wait(device,chain,id,20'000'000);
             if(result==VK_TIMEOUT){std::lock_guard check(shown.mutex);if(shown.stop||shown.queue.empty()||std::get<1>(shown.queue.front())!=id)break;}
         }
-        if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)loading_trace("shown id=%llu kind=%c",static_cast<unsigned long long>(id),kind);
+        if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR) {
+            static thread_local ThreadSched previous{};
+            const auto sched=thread_sched();
+            loading_trace("shown id=%llu kind=%c runq=%.2f",static_cast<unsigned long long>(id),kind,sched.wait_ms-previous.wait_ms);
+            previous=sched;
+        }
         lock.lock();
         if(!shown.queue.empty()&&std::get<1>(shown.queue.front())==id)shown.queue.pop_front();
         shown.waiting={};
@@ -734,8 +742,11 @@ VkResult VulkanRenderer::State::acquire_image(VkSemaphore signal) {
         }
         VkResult result;
         {
+            const auto t0=std::chrono::steady_clock::now();
             std::lock_guard lock(swapchain_mutex);
+            const auto t1=std::chrono::steady_clock::now();
             result=vkAcquireNextImageKHR(device,swapchain,pending?0:UINT64_MAX,signal,VK_NULL_HANDLE,&image_index);
+            if(loading_trace_enabled()){const auto t2=std::chrono::steady_clock::now();if(trace_ms(t0,t2)>=1)loading_trace("lock main-acquire pending=%d result=%d wait=%.2f held=%.2f",int(pending),int(result),trace_ms(t0,t1),trace_ms(t1,t2));}
         }
         if(!pending||(result!=VK_NOT_READY&&result!=VK_TIMEOUT))return result;
         std::unique_lock lock(pacer_mutex);
@@ -763,8 +774,11 @@ void VulkanRenderer::State::submit_frame() {
     // Never reset on rejected/out-of-date acquisition: only a real submit consumes the fence.
     checked(vkResetFences(device,1,&frame.fence),"reset submitting frame fence");
     {
+        const auto t0=std::chrono::steady_clock::now();
         std::lock_guard queue(queue_mutex);
+        const auto t1=std::chrono::steady_clock::now();
         checked(vkQueueSubmit(graphics_queue,1,&submit,frame.fence),"submit frame");
+        if(loading_trace_enabled()){const auto t2=std::chrono::steady_clock::now();if(trace_ms(t0,t2)>=1)loading_trace("lock main-submit wait=%.2f held=%.2f",trace_ms(t0,t1),trace_ms(t1,t2));}
     }
     frame.submitted=true;frame.serial=++submission_serial;swap_images[image_index].in_flight=frame.fence;frame_rendered=true;
 }
@@ -935,7 +949,9 @@ void VulkanRenderer::State::hold_loop() {
             const auto seen=hold.presents;const auto value=hold.copy_value;
             hold.busy=true;lock.unlock();
             VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};wait.semaphoreCount=1;wait.pSemaphores=&hold_copied_timeline;wait.pValues=&value;
+            const auto dating=Clock::now();
             const auto waited=vkWaitSemaphores(device,&wait,250'000'000);
+            if(loading_trace_enabled())loading_trace("hold dated wait=%.2f result=%d since_last=%.2f",trace_ms(dating,Clock::now()),int(waited),trace_ms(hold.last,Clock::now()));
             lock.lock();hold.busy=false;hold.signal.notify_all();
             if(hold.presents==seen) {
                 hold.dated=seen;
@@ -945,7 +961,9 @@ void VulkanRenderer::State::hold_loop() {
         }
         // Repeat when no presentation came within max_gap of the last one (ours included).
         const auto seen=hold.presents;
-        if(hold.signal.wait_until(lock,hold.last+hold.max_gap,[&]{return hold.stop||!hold.valid||!hold.max_gap.count()||hold.presents!=seen;}))continue;
+        const auto due=hold.last+hold.max_gap;
+        if(hold.signal.wait_until(lock,due,[&]{return hold.stop||!hold.valid||!hold.max_gap.count()||hold.presents!=seen;}))continue;
+        hold.diag_due=due;hold.diag_woke=Clock::now();
         hold.busy=true;
         const auto copy_value=hold.copy_value;
         lock.unlock();
@@ -958,26 +976,38 @@ void VulkanRenderer::State::hold_loop() {
     }
 }
 VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
+    using Clock=std::chrono::steady_clock;
+    const bool diag=loading_trace_enabled();
+    Clock::time_point t_fence{},t_lock_a{},t_acquire{},t_inflight{},t_record{},t_lock_q{},t_submit{},t_present{};
+    const auto t_enter=Clock::now();
     {
         // A native image waiting for its paced presentation is newer than anything to repeat.
         std::lock_guard lock(pacer_mutex);
-        if(paced.pending)return VK_NOT_READY;
+        if(paced.pending){if(diag)loading_trace("hold skip paced-pending late=%.2f",trace_ms(hold.diag_due,t_enter));return VK_NOT_READY;}
     }
     const auto slot=hold.next;
     if(hold.submitted[slot]) {
         if(const auto waited=vkWaitForFences(device,1,&hold.fences[slot],VK_TRUE,UINT64_MAX);waited!=VK_SUCCESS)return waited;
         hold.submitted[slot]=false;
     }
+    t_fence=Clock::now();
     std::uint32_t index{};VkResult result;
     {
         // Not queue_mutex: polling for a free image must not hold back the loader's submissions.
         std::lock_guard lock(swapchain_mutex);
+        t_lock_a=Clock::now();
         result=vkAcquireNextImageKHR(device,swapchain,0,hold.acquired[slot],VK_NULL_HANDLE,&index);
     }
-    if(result==VK_NOT_READY||result==VK_TIMEOUT||result<0)return result;
+    t_acquire=Clock::now();
+    if(result==VK_NOT_READY||result==VK_TIMEOUT||result<0) {
+        if(diag)loading_trace("hold no-image result=%d late=%.2f fence=%.2f lock=%.2f acquire=%.2f",int(result),trace_ms(hold.diag_due,hold.diag_woke),
+                              trace_ms(t_enter,t_fence),trace_ms(t_fence,t_lock_a),trace_ms(t_lock_a,t_acquire));
+        return result;
+    }
     const bool suboptimal=result==VK_SUBOPTIMAL_KHR;
     auto& image=swap_images[index];
     if(image.in_flight)if(const auto waited=vkWaitForFences(device,1,&image.in_flight,VK_TRUE,UINT64_MAX);waited!=VK_SUCCESS)return waited;
+    t_inflight=Clock::now();
     const auto cmd=hold.commands[slot];
     checked(vkResetCommandBuffer(cmd,0),"reset loading hold command");
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -997,6 +1027,7 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
     barriers[1].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;barriers[1].dstAccessMask=0;
     vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,0,0,nullptr,0,nullptr,1,&barriers[1]);
     checked(vkEndCommandBuffer(cmd),"end loading hold command");
+    t_record=Clock::now();
     const VkPipelineStageFlags wait_stage=VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.waitSemaphoreCount=1;submit.pWaitSemaphores=&hold.acquired[slot];submit.pWaitDstStageMask=&wait_stage;
     submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&image.complete;
@@ -1011,7 +1042,9 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
         timeline.waitSemaphoreValueCount=2;timeline.pWaitSemaphoreValues=wait_values;timeline.signalSemaphoreValueCount=2;timeline.pSignalSemaphoreValues=signal_values;
         submit.pNext=&timeline;submit.waitSemaphoreCount=2;submit.pWaitSemaphores=waits;submit.pWaitDstStageMask=stages;submit.signalSemaphoreCount=2;submit.pSignalSemaphores=signals;
         std::scoped_lock lock(hold_queue_mutex,swapchain_mutex);
+        t_lock_q=Clock::now();
         result=vkQueueSubmit(hold_queue,1,&submit,hold.fences[slot]);
+        t_submit=Clock::now();
         hold.submitted[slot]=result==VK_SUCCESS;
         if(result==VK_SUCCESS)hold_read_value=signal_values[1];
         // The main thread acquires this image again only under swapchain_mutex, after these writes.
@@ -1019,17 +1052,28 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
         PresentTag tag;tag_present(present,tag);
         if(result==VK_SUCCESS)result=vkQueuePresentKHR(hold_queue,&present);
         if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)note_shown(swapchain,tag,'h');
+        t_present=Clock::now();
     } else {
         std::scoped_lock lock(queue_mutex,swapchain_mutex);
+        t_lock_q=Clock::now();
         result=vkQueueSubmit(graphics_queue,1,&submit,hold.fences[slot]);
+        t_submit=Clock::now();
         hold.submitted[slot]=result==VK_SUCCESS;
         image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;image.in_flight=hold.fences[slot];
         PresentTag tag;tag_present(present,tag);
         if(result==VK_SUCCESS)result=vkQueuePresentKHR(present_queue,&present);
         if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)note_shown(swapchain,tag,'h');
+        t_present=Clock::now();
     }
     hold.next=(slot+1)%std::uint32_t(hold.commands.size());
-    if(loading_trace_enabled())loading_trace("present hold image=%u seq=%u result=%d",index,hold.source_seq,int(result));
+    if(diag) {
+        const auto sched=thread_sched();
+        loading_trace("present hold image=%u seq=%u result=%d late=%.2f fence=%.2f lock=%.2f acquire=%.2f inflight=%.2f record=%.2f qlock=%.2f submit=%.2f present=%.2f run=%.2f runq=%.2f",
+                      index,hold.source_seq,int(result),trace_ms(hold.diag_due,hold.diag_woke),trace_ms(t_enter,t_fence),trace_ms(t_fence,t_lock_a),
+                      trace_ms(t_lock_a,t_acquire),trace_ms(t_acquire,t_inflight),trace_ms(t_inflight,t_record),trace_ms(t_record,t_lock_q),
+                      trace_ms(t_lock_q,t_submit),trace_ms(t_submit,t_present),sched.run_ms-hold.diag_sched.run_ms,sched.wait_ms-hold.diag_sched.wait_ms);
+        hold.diag_sched=sched;
+    }
     return result==VK_SUCCESS&&suboptimal?VK_SUBOPTIMAL_KHR:result;
 }
 bool VulkanRenderer::State::present_one(VkFence paced_after) {
@@ -1049,9 +1093,12 @@ bool VulkanRenderer::State::present_one(VkFence paced_after) {
     VkResult result;
     {
         PresentTag tag;tag_present(info,tag);
+        const auto t0=std::chrono::steady_clock::now();
         std::scoped_lock lock(queue_mutex,swapchain_mutex);
+        const auto t1=std::chrono::steady_clock::now();
         result=vkQueuePresentKHR(present_queue,&info);
         if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)note_shown(swapchain,tag,'d');
+        if(loading_trace_enabled()){const auto t2=std::chrono::steady_clock::now();if(trace_ms(t0,t2)>=1)loading_trace("lock main-present wait=%.2f held=%.2f",trace_ms(t0,t1),trace_ms(t1,t2));}
     }
     if(loading_trace_enabled())loading_trace("present direct image=%u seq=%u result=%d",image_index,image_index<swap_dump_seq.size()?swap_dump_seq[image_index]:0u,int(result));
     // The replay records intervals only for frames that reached presentation.
@@ -1078,8 +1125,11 @@ void VulkanRenderer::State::finish_commands(VkCommandBuffer command,bool wait) {
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};submit.commandBufferCount=1;submit.pCommandBuffers=&command;
     checked(vkResetFences(device,1,&immediate_fence),"reset upload fence");
     {
+        const auto t0=std::chrono::steady_clock::now();
         std::lock_guard queue(queue_mutex);
+        const auto t1=std::chrono::steady_clock::now();
         checked(vkQueueSubmit(graphics_queue,1,&submit,immediate_fence),"submit upload command");
+        if(loading_trace_enabled()){const auto t2=std::chrono::steady_clock::now();if(trace_ms(t0,t2)>=1)loading_trace("lock upload-submit wait=%.2f held=%.2f",trace_ms(t0,t1),trace_ms(t1,t2));}
     }
     // All non-frame batches are synchronous: callbacks may mutate/free their source immediately.
     (void)wait;checked(vkWaitForFences(device,1,&immediate_fence,VK_TRUE,UINT64_MAX),"finish upload command");

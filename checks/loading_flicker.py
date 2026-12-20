@@ -53,7 +53,7 @@ def run(game, data, renderer, chapter, root):
     settings.write_text(f'renderer={renderer}\nwidth=1280\nheight=720\nfullscreen=1\nvsync=1\nray_tracing=0\nmsaa=0\n')
     trace = root / 'trace.log'
     log = os.environ.get('PUSU_GPU_RUN_LOG')
-    sock = f'pusu-loading-flicker-{os.getpid()}'
+    sock = os.environ.get('LOADING_FLICKER_SOCKET') or f'pusu-loading-flicker-{os.getpid()}'
     if log:
         with open(log, 'a') as f: f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} loading_flicker start {renderer} chapter {chapter} socket {sock}\n'); f.flush(); os.fsync(f.fileno())
     env = dict(os.environ, KWIN_SOCKET=sock, KWIN_HOME=str(root / 'kwin'), TMPDIR=str(root), PUSU_LOADING_LOG=str(trace))

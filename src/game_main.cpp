@@ -431,11 +431,19 @@ private:
                     signal_.wait_until(wait,due,[&]{return !active_||stop_;});
                     if(!active_||stop_)break;
                 }
+                const auto woke=Clock::now();
                 int drawable_width{},drawable_height{};SDL_GL_GetDrawableSize(window_,&drawable_width,&drawable_height);
                 glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
                 glBlitFramebuffer(0,0,width,height,0,0,drawable_width,drawable_height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                const auto blitted=Clock::now();
                 SDL_GL_SwapWindow(window_);
-                if(pusu::loading_trace_enabled())pusu::loading_trace("present hold gl");
+                if(pusu::loading_trace_enabled()) {
+                    static thread_local pusu::ThreadSched previous{};
+                    const auto sched=pusu::thread_sched();const auto swapped=Clock::now();
+                    pusu::loading_trace("present hold gl late=%.2f blit=%.2f swap=%.2f run=%.2f runq=%.2f",pusu::trace_ms(due,woke),pusu::trace_ms(woke,blitted),
+                                        pusu::trace_ms(blitted,swapped),sched.run_ms-previous.run_ms,sched.wait_ms-previous.wait_ms);
+                    previous=sched;
+                }
                 due=std::max(due+interval,Clock::now()-interval);
             }
             SDL_GL_MakeCurrent(nullptr,nullptr); // release the window for the main thread

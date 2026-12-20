@@ -33,6 +33,15 @@ std::FILE* loading_trace_file() noexcept {
 }
 }
 bool loading_trace_enabled() noexcept { return loading_trace_file()!=nullptr; }
+ThreadSched thread_sched() noexcept {
+    ThreadSched sched;
+    if(auto* file=std::fopen("/proc/thread-self/schedstat","r")) {
+        unsigned long long run{},wait{};
+        if(std::fscanf(file,"%llu %llu",&run,&wait)==2)sched={double(run)/1e6,double(wait)/1e6};
+        std::fclose(file);
+    }
+    return sched;
+}
 void loading_trace(const char* format,...) {
     auto* file=loading_trace_file();
     if(!file)return;
