@@ -1,5 +1,7 @@
 # Pusu: Uyanış — native Linux
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/X4J02COYWB)
+
 A native Linux engine and installer for the Turkish game **Pusu: Uyanış**, which runs your own original game media without Wine.
 
 ## What it is
