@@ -44,7 +44,8 @@ view from below the surface, since the camera never goes under water here.
   boundary between two pools does not. Cells outside every water surface at the field's height are walls, so rings
   bounce off pool edges and never cross into the next room. The field rests 12 seconds after the last disturbance and
   costs nothing then. The original splash particles still play.
-- **Fine ripples.** A second field of the same size with 2.3 cm cells (about 11.6 m across) follows the camera too
+- **Fine ripples.** A second field of the same size with 2.3 cm cells (about 11.6 m across) follows the camera too,
+  set ahead of it along the view (from about 2 m behind to 10 m in front when it looks level),
   and carries what the main field's 7 cm cells cannot: the short ripples. Every impact kicks it at its true width (a
   bullet's crater about 4 cm, a foot's 3 cm), so each splash and step sends a train of thin concentric ripples out
   behind the main swell, the shortest slowest, as on real still water; a wading body's legs leave a fine wake.
@@ -112,6 +113,11 @@ another program uses the GPU; harbour, open sea and cell were run three times (m
 A view without water costs nothing: no pass split, no copy, no field step. Still water no longer redraws the
 moving bed-light pattern: measured again after that change, the cell added 0.56 ms (was 0.60), the cellar 0.34
 (0.36), the cave lake 0.43 (0.45); the canal (0.32) and harbour (0.62) were unchanged.
+
+The fine-ripple field and the bubbled foam, as GPU frame time before and after at 3840 × 2160 with ray tracing (Balanced) and FSR
+Quality, a body walking through the water and kicking it twice a second, close to the rings, two interleaved runs
+each: cell +0.13 ms (14.49/14.56 → 14.63/14.69 ms per frame), canal within noise (11.01/11.14 → 11.06/11.03), cave
+lake +0.01 (13.80/13.87 → 13.81/13.88). On still water they cost nothing (the fields rest).
 
 ## How it is checked
 
