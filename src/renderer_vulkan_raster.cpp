@@ -22,13 +22,21 @@ void checked(VkResult result,const char* operation) { if(result!=VK_SUCCESS)thro
 std::uint64_t hash_bytes(std::span<const std::byte> bytes,std::uint64_t h=1469598103934665603ull) { for(auto b:bytes)h=(h^std::to_integer<unsigned char>(b))*1099511628211ull;return h; }
 template<class T> std::uint64_t hash_value(const T& v,std::uint64_t h) { return hash_bytes(std::as_bytes(std::span(&v,1)),h); }
 std::uint64_t hash_text(std::string_view s,std::uint64_t h) { return hash_bytes(std::as_bytes(std::span(s.data(),s.size())),hash_value(s.size(),h)); }
-// Everything an immutable object mesh uploads (see prepare_resources).
+// Everything an immutable object mesh uploads (see prepare_resources). Eight bytes per
+// step: whole levels are hashed during loading, under the loading picture.
+std::uint64_t hash_words(std::span<const std::byte> bytes,std::uint64_t h) {
+    const auto mix=[&](std::uint64_t word){h=(h^word)*0x9e3779b97f4a7c15ull;h^=h>>29;};
+    std::size_t k=0;
+    for(;k+8<=bytes.size();k+=8){std::uint64_t word;std::memcpy(&word,bytes.data()+k,8);mix(word);}
+    std::uint64_t tail{};if(k<bytes.size())std::memcpy(&tail,bytes.data()+k,bytes.size()-k);mix(tail);mix(bytes.size());
+    return h;
+}
 std::uint64_t mesh_signature(const Mesh& mesh) {
     auto h=hash_value(mesh.primitive,1469598103934665603ull);
-    h=hash_bytes(std::as_bytes(std::span(mesh.positions)),hash_value(mesh.positions.size(),h));
-    h=hash_bytes(std::as_bytes(std::span(mesh.texcoords)),hash_value(mesh.texcoords.size(),h));
-    h=hash_bytes(std::as_bytes(std::span(mesh.normals)),hash_value(mesh.normals.size(),h));
-    return hash_bytes(std::as_bytes(std::span(mesh.indices)),hash_value(mesh.indices.size(),h));
+    h=hash_words(std::as_bytes(std::span(mesh.positions)),hash_value(mesh.positions.size(),h));
+    h=hash_words(std::as_bytes(std::span(mesh.texcoords)),hash_value(mesh.texcoords.size(),h));
+    h=hash_words(std::as_bytes(std::span(mesh.normals)),hash_value(mesh.normals.size(),h));
+    return hash_words(std::as_bytes(std::span(mesh.indices)),hash_value(mesh.indices.size(),h));
 }
 std::uint64_t texture_signature(const MaterialTexture& t) {
     std::uint64_t h=1469598103934665603ull;h=hash_value(t.kind,h);h=hash_value(t.wrap,h);h=hash_text(t.image,h);h=hash_text(t.fallback_image,h);h=hash_value(t.cube_size,h);h=hash_value(t.width,h);h=hash_value(t.height,h);
