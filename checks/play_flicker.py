@@ -10,8 +10,11 @@ a 160 Hz mode with ray-tracing settings heavy enough to render near 48 fps uncap
 frame_rate_cap (default 40), stands still for --seconds and requires the intervals between
 presentations to average the cap's period (within 2 %), with a standard deviation of at most --sd ms
 (display times step in whole refreshes, 6.25 ms at 160 Hz) and at most one longer than the period +
---late ms (a single hitch is not a flicker). Builds that trace real display times (PUSU_LOADING_LOG
-"shown", VK_KHR_present_wait) are measured by those, else by presentation calls, else PUSU_FRAME_LOG.
+--late ms (a single hitch is not a flicker). Measured by the compositor's own presentation times
+(wp_presentation feedback in the game's Wayland protocol log), as loading_flicker.py does: the game's
+present-wait waiter ("shown" in PUSU_LOADING_LOG) wakes up to ~12 ms late under load and reported
+off-grid intervals the display never had. Without that log: "shown", else presentation calls, else
+PUSU_FRAME_LOG.
 --cap 0 measures the uncapped game (the control: it fails).
 
 Usage: play_flicker.py GAME DATA [--save FILE.psv | --chapter N] [--cap 40] [--set KEY=VALUE]
@@ -30,6 +33,8 @@ import time
 from pathlib import Path
 
 SHOWN = re.compile(r'\s*([\d.]+) shown\b')
+PRESENTED = re.compile(r'wp_presentation_feedback#\d+\.presented\((\d+), (\d+), (\d+),')
+ORIGIN = re.compile(r'\s*[\d.]+ trace origin monotonic=([\d.]+) s')
 REAL = re.compile(r'\s*([\d.]+) present (direct|paced|hold)\b.*result=(0|1000001003)\b')
 # The owner's ray-traced settings (scene at 67 %), heavier (Quality, 10 samples, no FSR) so 1080p renders
 # near 48-55 fps uncapped.
@@ -55,14 +60,15 @@ def run(args, root):
         script.write_text('60 press oyuna_devam\n')
     else:
         script.write_text('')
-    trace, frames = root / 'trace.log', root / 'frames.csv'
+    trace, frames, wayland = root / 'trace.log', root / 'frames.csv', root / 'wayland.log'
     log = os.environ.get('PUSU_GPU_RUN_LOG')
     sock = f'pusu-play-flicker-{os.getpid()}'
     if log:
         with open(log, 'a') as f: f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} play_flicker start cap {args.cap} socket {sock}\n'); f.flush(); os.fsync(f.fileno())
     # No input for --seconds once the player is controllable, then quit (PUSU_CAMERA_DRIVE turn phase).
     env = dict(os.environ, KWIN_SOCKET=sock, KWIN_HOME=str(kwin_home), TMPDIR=str(root), PUSU_LOADING_LOG=str(trace),
-               PUSU_FRAME_LOG=str(frames), PUSU_SCRIPT_STEP='0', PUSU_CAMERA_DRIVE=f'yaw=0 turn={args.seconds + 2} walk=0 settle=150')
+               PUSU_FRAME_LOG=str(frames), PUSU_SCRIPT_STEP='0', PUSU_CAMERA_DRIVE=f'yaw=0 turn={args.seconds + 2} walk=0 settle=150',
+               PUSU_WAYLAND_LOG=str(wayland))
     # Switch the virtual output to the custom mode; KWin may still be settling, so retry until it is current.
     mode = (f'K() {{ env -u DBUS_SESSION_BUS_ADDRESS KSCREEN_BACKEND_INPROCESS=1 KSCREEN_BACKEND=KWayland timeout 20 kscreen-doctor "$@" '
             f'2>/dev/null; }}; for i in 1 2 3 4 5; do K output.Virtual-0.addCustomMode.{args.width}.{args.height}.{args.hz * 1000}.full >/dev/null; '
@@ -70,7 +76,9 @@ def run(args, root):
             f'modes=$(K -o | sed "s/\\x1b\\[[0-9;]*m//g" | grep -o "Modes:.*"); '
             f'echo "$modes" | grep -q "{args.width}x{args.height}@{args.hz - 1}[.0-9]*\\*\\|{args.width}x{args.height}@{args.hz}[.0-9]*\\*" && break; done; '
             f'echo "virtual output: $modes"; exec "$@"')
-    command = [str(args.game), '--data', str(args.data), '--settings', str(root / 'settings.ini'), '--live-script', str(script)]
+    # The game's Wayland protocol log carries the compositor's presentation times (its stderr goes there too).
+    command = ['env', 'WAYLAND_DEBUG=client', 'sh', '-c', 'exec "$0" "$@" 2>"$PUSU_WAYLAND_LOG"',
+               str(args.game), '--data', str(args.data), '--settings', str(root / 'settings.ini'), '--live-script', str(script)]
     if not args.save: command += ['--chapter', args.chapter]
     kwin = Path(__file__).resolve().parent / 'private_kwin.sh'
     proc = subprocess.Popen(['bash', str(kwin), str(args.width), str(args.height), '1', 'bash', '-c', mode, 'mode'] + command,
@@ -83,15 +91,19 @@ def run(args, root):
         except ProcessLookupError: pass
         if log:
             with open(log, 'a') as f: f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} play_flicker end socket {sock}\n'); f.flush(); os.fsync(f.fileno())
-    return output, trace, frames
+    return output, trace, frames, wayland
 
-
-def presents(trace, frames, seconds):
+def presents(trace, frames, wayland, seconds):
     """Presentation times (ms) over the last `seconds` of the still phase, and their source."""
     times, source = [], ''
     if trace.exists():
         lines = trace.read_text(errors='replace').splitlines()
-        times, source = [float(m.group(1)) for m in map(SHOWN.match, lines) if m], 'display times'
+        origin = next((float(m.group(1)) for m in map(ORIGIN.match, lines) if m), None)
+        if origin is not None and wayland.exists():
+            times = [(((int(m.group(1)) << 32) + int(m.group(2)) + int(m.group(3)) / 1e9) - origin) * 1000
+                     for m in PRESENTED.finditer(wayland.read_text(errors='replace'))]
+            source = 'compositor presentation times'
+        if not times: times, source = [float(m.group(1)) for m in map(SHOWN.match, lines) if m], 'display times'
         if not times: times, source = [float(m.group(1)) for m in map(REAL.match, lines) if m], 'present calls'
     if not times and frames.exists():  # older builds: one row per presented image
         rows = [r for r in csv.DictReader(frames.open()) if r['phase'] == '1']
@@ -115,15 +127,15 @@ if __name__ == '__main__':
     parser.add_argument('--sd', type=float, default=3.0, help='largest standard deviation of the intervals (ms)')
     parser.add_argument('--late', type=float, default=8.0, help='largest excess of one interval over the period (ms)')
     parser.add_argument('--set', action='append', default=[], metavar='KEY=VALUE')
-    parser.add_argument('--keep', type=Path, help='copy trace.log and frames.csv here')
+    parser.add_argument('--keep', type=Path, help='copy trace.log, frames.csv and wayland.log here')
     args = parser.parse_args()
     args.game, args.data = args.game.resolve(), args.data.resolve()
     with tempfile.TemporaryDirectory(prefix='pusu-play-flicker-') as tmp:
-        output, trace, frames = run(args, Path(tmp))
-        times, source = presents(trace, frames, args.seconds)
+        output, trace, frames, wayland = run(args, Path(tmp))
+        times, source = presents(trace, frames, wayland, args.seconds)
         if args.keep:
             args.keep.mkdir(parents=True, exist_ok=True)
-            for f in (trace, frames):
+            for f in (trace, frames, wayland):
                 if f.exists(): shutil.copy2(f, args.keep / f.name)
     if len(times) < 10:
         print(output[-4000:])
