@@ -16,6 +16,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <type_traits>
+#ifdef _WIN32 // platform: Win32 file and folder calls
+#include "platform.hpp"
+#endif
 
 namespace pusu {
 namespace {
@@ -158,6 +161,10 @@ template<class T> std::string digits(T value) {
     return {buffer.data(), result.ptr};
 }
 std::filesystem::path xdg(const char* name, const char* fallback) {
+#ifdef _WIN32 // platform: XDG override or %APPDATA% / %LOCALAPPDATA%
+    (void)fallback;
+    return platform::pusu_directory(name);
+#else
     if (const char* value = std::getenv(name); value && *value) {
         std::filesystem::path root(value);
         if (!root.is_absolute()) throw std::runtime_error(std::string(name) + " must be an absolute path");
@@ -167,6 +174,7 @@ std::filesystem::path xdg(const char* name, const char* fallback) {
     if (!home || !*home || !std::filesystem::path(home).is_absolute())
         throw std::runtime_error(std::string("HOME or ") + name + " must specify an absolute user directory");
     return std::filesystem::path(home) / fallback / "pusu";
+#endif
 }
 } // namespace
 
@@ -197,6 +205,16 @@ void apply_lighting_preset(Settings& s, std::string_view value) {
 }
 
 Settings read_settings(const std::filesystem::path& path) {
+#ifdef _WIN32 // platform: whole-file read without links
+    std::string text;
+    switch (platform::read_file(path, 65536, text)) {
+    case platform::ReadResult::missing: return {};
+    case platform::ReadResult::not_regular:
+    case platform::ReadResult::too_large:
+        throw std::runtime_error("Settings must be a regular file no larger than 64 KiB: " + path.string());
+    case platform::ReadResult::ok: break;
+    }
+#else
     Descriptor input(::open(path.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
     if (input.value < 0) {
         if (errno == ENOENT) return {};
@@ -216,6 +234,7 @@ Settings read_settings(const std::filesystem::path& path) {
             throw std::runtime_error("Settings exceed 64 KiB: " + path.string());
         text.append(buffer.data(), static_cast<std::size_t>(size));
     }
+#endif
     if (text.find('\0') != text.npos) throw std::runtime_error("NUL byte in settings: " + path.string());
     Settings settings;
     struct Entry { std::string_view value; std::size_t line; };
@@ -292,6 +311,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
         throw std::runtime_error("Invalid settings filename: " + path.string());
     const auto parent = path.parent_path().empty() ? std::filesystem::path(".") : path.parent_path();
     std::filesystem::create_directories(parent);
+#ifndef _WIN32 // platform: Windows checks the target in platform::replace_file
     Descriptor directory(::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW));
     if (directory.value < 0) io_error(parent, "Cannot open settings directory");
     const auto filename = path.filename().string();
@@ -299,6 +319,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     if (::fstatat(directory.value, filename.c_str(), &existing, AT_SYMLINK_NOFOLLOW) == 0) {
         if (!S_ISREG(existing.st_mode)) throw std::runtime_error("Refusing nonregular settings file: " + path.string());
     } else if (errno != ENOENT) io_error(path, "Cannot inspect settings");
+#endif
     std::string text;
     auto field = [&](const char* key, const auto& value) {
         text += key;
@@ -354,6 +375,9 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
     field("restore_opening_dialogue", settings.restore_opening_dialogue);
     field("water_quality", settings.water_quality);
     field("master_volume", settings.master_volume); field("sfx_volume", settings.sfx_volume); field("music_volume", settings.music_volume);
+#ifdef _WIN32 // platform: temporary file, flush, MoveFileExW
+    platform::replace_file(path, text);
+#else
     std::string temporary;
     Descriptor output(-1);
     for (unsigned attempt = 0; attempt < 100; ++attempt) {
@@ -381,6 +405,7 @@ void write_settings(const std::filesystem::path& path, const Settings& settings)
         if (!renamed) ::unlinkat(directory.value, temporary.c_str(), 0);
         throw;
     }
+#endif
 }
 
 std::filesystem::path user_data_directory() { return xdg("XDG_DATA_HOME", ".local/share"); }

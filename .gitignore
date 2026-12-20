@@ -25,6 +25,7 @@
 !/docs/CUTSCENE_PARITY.md
 !/docs/WATER.md
 !/docs/IN_GAME_SETTINGS.md
+!/docs/WINDOWS_PORT.md
 !/LICENSE
 !/CMakeLists.txt
 !/tools/
@@ -37,6 +38,7 @@
 !/third_party/fidelityfx/**/*.hlsl
 !/third_party/fidelityfx/**/*.cpp
 !/third_party/fidelityfx/linux.hpp
+!/third_party/fidelityfx/mingw.hpp
 !/third_party/fidelityfx/LICENSE.txt
 !/third_party/fidelityfx/SOURCE.txt
 
@@ -45,6 +47,7 @@
 !/src/**/*.cpp
 !/src/**/*.hpp
 !/src/enhanced_ui_files.inc
+!/src/genuine_files.inc
 !/src/shaders/vulkan/*.vert
 !/src/shaders/vulkan/*.frag
 !/src/shaders/vulkan/*.glsl
@@ -97,6 +100,8 @@
 !/cmake/embed_spirv.cmake
 !/cmake/write_activity_marker.cmake
 !/cmake/Jolt.cmake
+!/cmake/mingw-w64.cmake
+!/cmake/windows.cmake
 
 !/packaging/
 !/packaging/build_appimage.py
@@ -131,6 +136,18 @@
 !/packaging/art/pusu.png
 !/packaging/art/NOTICE.txt
 !/packaging/art/provenance.json
+!/packaging/windows/
+!/packaging/windows/sysroot.sh
+!/packaging/windows/deps.lock
+!/packaging/windows/dll_closure.py
+!/packaging/windows/app.rc.in
+!/packaging/windows/pusu.manifest
+!/packaging/windows/make_zip.py
+!/packaging/windows/notices.py
+!/packaging/windows/release.sh
+!/packaging/windows/setup.nsi
+!/packaging/windows/Containerfile
+!/packaging/windows/README.txt
 
 # Never admit private work, caches or compiled Python, even inside source trees.
 **/.work/

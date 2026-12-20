@@ -8,12 +8,20 @@
 #include <limits>
 #include <cerrno>
 #include <cstdio>
+#ifndef _WIN32 // platform: the Windows private cache lives in renderer_cube_cache_win32.cpp
 #include <dirent.h>
+#endif
 #include <fcntl.h>
 #include <iostream>
+#ifndef _WIN32
 #include <sys/file.h>
+#endif
 #include <sys/stat.h>
 #include <system_error>
+#ifdef _WIN32 // platform
+#include <openssl/sha.h>
+#include "platform.hpp"
+#endif
 
 namespace pusu {
 using CubeCacheFd=cube_cache_detail::Fd;
@@ -145,6 +153,7 @@ constexpr std::string_view cube_cache_owner = "Pusu native owned cubemap cache 1
 [[noreturn]] void cube_cache_io(std::string_view operation) {
     throw std::system_error(errno,std::generic_category(),std::string(operation));
 }
+#ifndef _WIN32 // platform: directory-descriptor helpers (Windows: renderer_cube_cache_win32.cpp)
 void cube_cache_owned(const struct stat& status,bool directory) {
     if(status.st_uid!=::geteuid()||(directory?!S_ISDIR(status.st_mode):!S_ISREG(status.st_mode))||
        (status.st_mode&0022)||(!directory&&status.st_nlink!=1))
@@ -156,6 +165,7 @@ struct stat cube_cache_stat(int fd) {
 void cube_cache_sync(int fd) {
     if(::fsync(fd)<0)cube_cache_io("fsync private cubemap cache");
 }
+#endif
 void cube_cache_write(int fd,std::span<const std::uint8_t> bytes) {
     while(!bytes.empty()){
         ssize_t count=::write(fd,bytes.data(),bytes.size());
@@ -167,6 +177,7 @@ void cube_cache_write(int fd,std::span<const std::uint8_t> bytes) {
 void cube_cache_write(int fd,std::string_view text) {
     cube_cache_write(fd,std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(text.data()),text.size()));
 }
+#ifndef _WIN32 // platform
 template<class Visit> void cube_cache_visit(int fd,Visit visit) {
     int copy=::openat(fd,".",O_RDONLY|O_DIRECTORY|O_CLOEXEC);
     if(copy<0)cube_cache_io("open private cubemap directory stream");
@@ -184,12 +195,14 @@ template<class Visit> void cube_cache_visit(int fd,Visit visit) {
         visit(name,status);
     }
 }
+#endif
 bool cube_cache_component(std::string_view name) {
     if(name.empty()||name=="."||name==".."||name.ends_with(".lock")||name.ends_with(".pending"))return false;
     return std::all_of(name.begin(),name.end(),[](unsigned char c){
         return (c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.';
     });
 }
+#ifndef _WIN32 // platform
 CubeCacheFd cube_cache_directory(int parent,const char* name,bool create,bool owned=true) {
     int fd=::openat(parent,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     if(fd<0&&errno==ENOENT&&create){
@@ -240,9 +253,11 @@ void cube_cache_state_directory(int fd) {
         cube_cache_check_stamp(lock.value);
     });
 }
+#endif
 std::array<std::string,3> cube_cache_names(std::string_view basename) {
     return {std::string(basename),std::string(basename)+"_info.txt",std::string(basename)+".txt"};
 }
+#ifndef _WIN32 // platform
 unsigned cube_cache_leaf(int fd,const std::array<std::string,3>& names) {
     unsigned present=0;
     cube_cache_visit(fd,[&](std::string_view name,const struct stat& status){
@@ -264,7 +279,9 @@ void cube_cache_remove_stage(int parent,const std::string& name,int stage,const 
     if(::unlinkat(parent,name.c_str(),AT_REMOVEDIR)<0)cube_cache_io("remove owned private cubemap staging directory");
     cube_cache_sync(parent);
 }
+#endif
 }
+#ifndef _WIN32 // platform
 CubeCacheOutput::CubeCacheOutput(CubeCacheFd parent,CubeCacheFd lock,const std::string& leaf_name,std::string_view basename):
         parent_(std::move(parent)),lock_(std::move(lock)),
         pending_(leaf_name+".pending"),names_(cube_cache_names(basename)) {
@@ -291,6 +308,7 @@ CubeCacheOutput::CubeCacheOutput(CubeCacheOutput&& other) noexcept:
         pending_(std::move(other.pending_)),names_(std::move(other.names_)),offset_(other.offset_),
         info_size_(other.info_size_),face_size_(other.face_size_),faces_(other.faces_),
         has_cube_(other.has_cube_),stage_owned_(std::exchange(other.stage_owned_,false)),committed_(other.committed_) {}
+#endif
 void CubeCacheOutput::begin_cube(Vec3 center) {
         require_open();
         if(has_cube_&&faces_!=6)throw std::runtime_error("Private cubemap output requires six faces before the next center");
@@ -314,6 +332,7 @@ void CubeCacheOutput::copy_faces(std::span<const std::uint8_t> rgb) {
     const auto stride=rgb.size()/6;
     for(unsigned i=0;i<6;++i)face(rgb.subspan(i*stride,stride));
 }
+#ifndef _WIN32 // platform
 void CubeCacheOutput::commit(int divisor) {
         require_open();
         if(divisor<=0||(has_cube_&&faces_!=6))throw std::runtime_error("Cannot commit incomplete private cubemap output");
@@ -335,6 +354,7 @@ void CubeCacheOutput::commit(int divisor) {
         cube_cache_sync(final_.value);committed_=true;
         cube_cache_remove_stage(parent_.value,pending_,stage_.value,names_);stage_owned_=false;
     }
+#endif
 void CubeCacheOutput::require_open() const {
         if(!stage_owned_||committed_)throw std::runtime_error("Private cubemap output is not an active transaction");
     }
@@ -343,11 +363,13 @@ void CubeCacheOutput::write_record(std::array<std::uint32_t,4> words) {
         for(unsigned i=0;i<4;++i)for(unsigned byte=0;byte<4;++byte)bytes[i*4+byte]=std::uint8_t(words[i]>>(byte*8));
         cube_cache_write(files_[1].value,bytes);info_size_+=bytes.size();
     }
+#ifndef _WIN32 // platform
 void CubeCacheOutput::cleanup() noexcept {
         if(!stage_owned_)return;
         try{cube_cache_remove_stage(parent_.value,pending_,stage_.value,names_);stage_owned_=false;}
         catch(const std::exception& error){::fprintf(stderr,"Private cubemap staging cleanup refused: %s\n",error.what());}
     }
+#endif
 
 PrivateCubeCache::PrivateCubeCache(fs::path cache_root,std::string_view normalized_extensionless_bsp,std::string_view shape):
         root_(fs::absolute(std::move(cache_root))),level_(normalized_extensionless_bsp) {
@@ -358,11 +380,26 @@ PrivateCubeCache::PrivateCubeCache(fs::path cache_root,std::string_view normaliz
         basename_=level_.filename().string();
         fs::path shape_path(shape);
         if(shape_path.empty()||shape_path.is_absolute())throw std::runtime_error("Private cubemap shape key must be relative");
+#ifdef _WIN32 // platform: native() is UTF-16 on Windows
+        for(const auto& part:shape_path)if(part.native().size()>200||!cube_cache_component(part.string()))
+#else
         for(const auto& part:shape_path)if(part.native().size()>200||!cube_cache_component(part.native()))
+#endif
             throw std::runtime_error("Private cubemap shape key has an invalid component");
+#ifdef _WIN32 // platform: keep cache paths under MAX_PATH; a long probe-shape leaf becomes a fixed-length digest
+        if(shape_path.filename().native().size()>40){
+            const auto leaf=shape_path.filename().string();
+            unsigned char digest[SHA256_DIGEST_LENGTH];
+            SHA256(reinterpret_cast<const unsigned char*>(leaf.data()),leaf.size(),digest);
+            char text[33]{};
+            for(int i=0;i<16;++i)std::snprintf(text+2*i,3,"%02x",digest[i]);
+            shape_path.replace_filename(std::string("h")+text);
+        }
+#endif
         level_/=shape_path;leaf_name_=slot_base_=level_.filename().string();dir_=root_/"textures"/"cubemaps"/level_;
         for(const auto& part:root_)if(part=="..")throw std::runtime_error("Private cubemap cache root contains parent traversal");
     }
+#ifndef _WIN32 // platform
 std::optional<CubeCache> PrivateCubeCache::read(int reflection_divisor) {
         auto parent=open_parent(false);if(parent.value<0)return std::nullopt;
         auto lock=open_lock(parent.value,false);
@@ -384,6 +421,7 @@ std::optional<CubeCache> PrivateCubeCache::read(int reflection_divisor) {
             return std::nullopt;
         }
     }
+#endif
 void PrivateCubeCache::select_slot(int slot) {
     leaf_name_=slot_base_+(slot==0?std::string():slot==1?std::string("-alt"):"-alt"+std::to_string(slot));
     level_.replace_filename(leaf_name_);
@@ -395,6 +433,16 @@ std::optional<CubeCache> PrivateCubeCache::read_registry(int divisor,std::span<c
     // update. Keep up to cube_cache_slots of them; a new registry takes an empty slot, else the
     // least recently used one (lock mtime, refreshed on every hit), so they never evict each
     // other in turn and the directory stays bounded.
+#ifdef _WIN32 // platform: folder path and lock-file write time instead of directory descriptors and st_mtim
+    int empty=-1,oldest=0;std::uint64_t oldest_time=0;bool have_oldest=false;
+    for(int slot=0;slot<cube_cache_slots;++slot) {
+        select_slot(slot);
+        const auto parent=open_parent(false);
+        auto lock=parent.empty()?CubeCacheFd{}:open_lock(parent,false);
+        if(lock.value<0){if(empty<0)empty=slot;continue;}
+        const auto written=platform::write_time(lock.value);
+        if(!have_oldest||written<oldest_time){oldest=slot;oldest_time=written;have_oldest=true;}
+#else
     int empty=-1,oldest=0;timespec oldest_time{};bool have_oldest=false;
     for(int slot=0;slot<cube_cache_slots;++slot) {
         select_slot(slot);
@@ -406,6 +454,7 @@ std::optional<CubeCache> PrivateCubeCache::read_registry(int divisor,std::span<c
            (status.st_mtim.tv_sec==oldest_time.tv_sec&&status.st_mtim.tv_nsec<oldest_time.tv_nsec)) {
             oldest=slot;oldest_time=status.st_mtim;have_oldest=true;
         }
+#endif
         auto cache=read(divisor);
         if(!cache)continue;
         try {
@@ -413,7 +462,11 @@ std::optional<CubeCache> PrivateCubeCache::read_registry(int divisor,std::span<c
             if(cache->entries.size()!=registry.size())continue;
             for(std::size_t i=0;i<registry.size();++i)
                 owned_cube_cache_faces(*cache,i,registry[i].first,registry[i].second);
+#ifdef _WIN32 // platform: SetFileTime
+            platform::touch(lock.value);
+#else
             ::futimens(lock.value,nullptr);
+#endif
             return cache;
         } catch(const CubeCenterMismatch&) {
             continue;
@@ -425,6 +478,7 @@ std::optional<CubeCache> PrivateCubeCache::read_registry(int divisor,std::span<c
     select_slot(empty>=0?empty:oldest);
     return std::nullopt;
 }
+#ifndef _WIN32 // platform
 CubeCacheOutput PrivateCubeCache::begin_output() {
         bool created=false;
         auto parent=open_parent(true);auto lock=open_lock(parent.value,true,&created);
@@ -471,6 +525,7 @@ CubeCacheFd PrivateCubeCache::open_lock(int parent,bool create,bool* created) co
         }
         cube_cache_owned(cube_cache_stat(lock.value),false);return lock;
     }
+#endif
 CubeCachePublisher::~CubeCachePublisher() { wait(); }
 void CubeCachePublisher::wait() noexcept { if(worker_.joinable())worker_.join(); }
 void CubeCachePublisher::publish(PrivateCubeCache cache,std::vector<Record> records,int divisor) {

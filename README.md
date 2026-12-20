@@ -29,6 +29,16 @@ chmod +x Pusu-Linux-0.2.1-x86_64.AppImage
 
 If FUSE is unavailable, prefix the command with `APPIMAGE_EXTRACT_AND_RUN=1`.
 
+## Windows
+
+The same release has a Windows x64 build. It was tested under Wine and Proton on Linux, not on a Windows PC, so first reports from Windows players are welcome. SmartScreen may warn: the files are not signed.
+
+- **`Pusu-Setup-VERSION-x64.exe`**: setup wizard in the game's look. It finds an installed original game by itself, or you pick the original disc (or a CUE/BIN or ISO image) or a ZIP of the game or disc files. Every file is checked against the original game. It installs for your user only (no administrator rights) into `%LOCALAPPDATA%\Programs\Pusu Uyanış`, adds Start menu and desktop shortcuts and an entry in Settings › Apps for uninstalling. Uninstalling keeps saves and settings.
+- **`Pusu-Windows-VERSION-x64.zip`**: portable. Unpack it, then import the original game once from a command prompt in the folder: `bin\pusu-game.exe --import "D:\"` (disc), `--import "C:\Program Files (x86)\Pusu"` (installed game) or `--import Pusu.zip`. Then start `bin\pusu-game.exe`.
+- **`Pusu-Windows-VERSION-sources.tar`**: the project source and the sources of the LGPL libraries (licences are in the ZIP under `share\licenses`).
+
+Ray tracing and FSR are on by default where the graphics card supports them. Settings and updates work as on Linux: AYARLAR › YENİ SÜRÜM downloads the Windows ZIP of the newest release, checks it and restarts the game. Settings: `%APPDATA%\pusu\settings.ini`; saves: `%LOCALAPPDATA%\pusu`. Details: [docs/WINDOWS_PORT.md](docs/WINDOWS_PORT.md).
+
 ## Requirements
 
 - x86-64 Linux with an Ubuntu 24.04 or compatible user space and a graphical desktop. The AppImage still uses the host's GTK 3, audio and window system, libarchive, libcurl, OpenSSL 3, json-c and graphics drivers. See the release notes for the Ubuntu packages.

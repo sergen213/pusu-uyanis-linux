@@ -13,6 +13,9 @@
 #include <unistd.h>
 #include <utility>
 #include <zlib.h>
+#ifdef _WIN32 // platform: Win32 file calls
+#include "platform.hpp"
+#endif
 
 namespace pusu {
 namespace {
@@ -92,6 +95,12 @@ struct ResourceDescriptor {
 };
 
 std::vector<std::uint8_t> resource_read(const fs::path& resolved) {
+#ifdef _WIN32 // platform: reparse points refused; resolve() already checked containment with canonical paths
+    std::vector<std::uint8_t> data;
+    if (platform::read_file(resolved, resource_limit, data) != platform::ReadResult::ok)
+        resource_error("not a regular asset or file exceeds 256 MiB");
+    return data;
+#else
     // Pin each canonical directory with openat; a substituted symlink cannot
     // escape containment between path validation and the actual file read.
     ResourceDescriptor descriptor;
@@ -122,6 +131,7 @@ std::vector<std::uint8_t> resource_read(const fs::path& resolved) {
     do { count = ::read(descriptor.value, &extra, 1); } while (count < 0 && errno == EINTR);
     if (count != 0) resource_error("asset read failed or file changed");
     return data;
+#endif
 }
 
 constexpr std::array<std::uint8_t, 9> resource_marker {0, 'T', 'M', 'S', 'A', 'M', 'V', 'O', 'H'};

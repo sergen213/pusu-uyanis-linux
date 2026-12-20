@@ -1,4 +1,5 @@
 #include "importer.hpp"
+#include "importer_detail.hpp"
 #include "settings.hpp"
 
 #include <archive.h>
@@ -27,23 +28,22 @@
 #include <system_error>
 #include <vector>
 #include <fcntl.h>
+#ifdef _WIN32 // platform: Win32 file calls; Windows publication is importer_win32.cpp
+#include "platform.hpp"
+#include <windows.h>
+#else
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <linux/fs.h>
+#endif
 #include <unistd.h>
 
 namespace pusu {
-namespace {
+namespace import_detail {
 namespace fs = std::filesystem;
-constexpr std::uint64_t max_file = 2ULL << 30, max_total = 32ULL << 30;
-constexpr std::string_view manifest_name = ".pusu-native-owned";
-constexpr std::string_view manifest_header = "PUSU-NATIVE-INSTALL-1";
-constexpr std::string_view location_header = "PUSU-NATIVE-LOCATION-1\n";
 constexpr std::string_view desktop_header = "[Desktop Entry]\nX-Pusu-Native-Owned=true\n";
 constexpr std::string_view desktop_name = "pusu-native.desktop";
-constexpr std::array asset_directories{"font", "galeri", "interface", "level", "material", "object",
-                                       "particle", "script", "scshot", "sound", "textures"};
 [[noreturn]] void fail(const std::string& message) { throw std::runtime_error(message); }
 std::string lower(std::string s) {
     if (std::any_of(s.begin(), s.end(), [](unsigned char c) { return c >= 128; })) {
@@ -89,6 +89,10 @@ fs::path checked_absolute(const fs::path& input) {
         current /= part;
         const auto status = fs::symlink_status(current);
         if (fs::is_symlink(status)) fail("Symbolic links are not allowed: " + current.string());
+#ifdef _WIN32 // platform: junctions and symbolic links are reparse points
+        if (fs::exists(status) && !platform::is_plain_directory(current) && !platform::is_plain_file(current))
+            fail("Links and junctions are not allowed: " + current.string());
+#endif
         if (fs::exists(status) && !fs::is_regular_file(status) && !fs::is_directory(status))
             fail("Special files are not allowed: " + current.string());
     }
@@ -121,13 +125,18 @@ void write_text(const fs::path& p, const std::string& text, bool executable = fa
 struct Temporary {
     fs::path path;
     explicit Temporary(const fs::path& parent) {
+#ifdef _WIN32 // platform: no mkdtemp
+        path = platform::make_temporary_directory(parent / ".pusu-stage-");
+#else
         std::string pattern = (parent / ".pusu-stage-XXXXXX").string();
         if (!::mkdtemp(pattern.data())) fail("Cannot create same-volume staging directory: " + std::string(std::strerror(errno)));
         path = pattern;
+#endif
     }
     ~Temporary() { if (!path.empty()) { std::error_code ec; fs::remove_all(path, ec); } }
     Temporary(const Temporary&) = delete;
 };
+#ifndef _WIN32 // platform: descriptor and inode identity publication (Windows: importer_win32.cpp)
 struct Descriptor {
     int value{-1};
     ~Descriptor() { if (value >= 0) ::close(value); }
@@ -174,7 +183,8 @@ struct Destination {
             fail("Installation destination changed during extraction; nothing was published");
     }
 };
-void copy_runtime_file(const fs::path& source, const fs::path& destination, bool executable = false) {
+#endif
+void copy_runtime_file(const fs::path& source, const fs::path& destination, bool executable) {
     regular(source);
     if (fs::exists(fs::symlink_status(destination))) fail("Refusing file collision: " + destination.string());
     fs::create_directories(destination.parent_path());
@@ -184,6 +194,7 @@ void copy_runtime_file(const fs::path& source, const fs::path& destination, bool
                                               fs::perms::others_read | fs::perms::others_exec
                                           : fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read | fs::perms::others_read);
 }
+#ifndef _WIN32 // platform: ELF runtime (Windows checks PE images in importer_win32.cpp)
 void native_binary(const fs::path& source) {
     regular(source);
     std::ifstream in(source, std::ios::binary);
@@ -198,6 +209,7 @@ void native_binary(const fs::path& source) {
     if (header[18] != 183 || header[19] != 0) fail("Packaged executable architecture does not match AArch64");
 #endif
 }
+#endif
 std::string digest(const fs::path& p) {
     regular(p);
     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
@@ -254,6 +266,7 @@ bool activity_lock_protocol(const fs::path& root, const Owned& owned) {
     return true;
 }
 
+#ifndef _WIN32 // platform: /proc scan
 void require_idle_game(const struct stat& installed) {
     // Legacy games have no activity lock. Identity scanning cannot exclude a
     // legacy exec after this scan; new games also hold Destination's parent lock.
@@ -306,6 +319,7 @@ void require_idle_game(const struct stat& installed) {
         fail(ambiguity + ". This legacy runtime has no verified activity lock; runtime update refused. "
              "Upgrade through the native AppImage installer before using launcher updates.");
 }
+#endif
 Owned inventory(const fs::path& root) {
     Owned files;
     std::set<std::string> names;
@@ -318,6 +332,7 @@ Owned inventory(const fs::path& root) {
     }
     return files;
 }
+#ifndef _WIN32 // platform: hard-link preservation of user data during exchange publication
 struct PreservedEntry {
     decltype(identity(fs::path{})) original;
     fs::path destination;
@@ -397,6 +412,7 @@ void validate_unowned(const fs::path& old, const fs::path& stage, const Owned& o
     }
     if (count != preserved.size()) fail("Preserved user entries disappeared during publication");
 }
+#endif
 void seal(const fs::path& root, const Owned& files) {
     std::string text(manifest_header); text += '\n';
     for (const auto& [name, hash] : files) text += hash + '\t' + name + '\n';
@@ -534,7 +550,11 @@ Archive open_iso_archive(const fs::path& p) {
     if (!a) fail("Cannot allocate archive reader");
     int r = archive_read_support_format_iso9660(a.get());
     if (r != ARCHIVE_OK || archive_read_support_filter_none(a.get()) != ARCHIVE_OK ||
+#ifdef _WIN32 // platform: wide file name
+        archive_read_open_filename_w(a.get(), p.c_str(), 65536) != ARCHIVE_OK)
+#else
         archive_read_open_filename(a.get(), p.c_str(), 65536) != ARCHIVE_OK)
+#endif
         fail("Cannot open native archive: " + std::string(archive_error_string(a.get()) ? archive_error_string(a.get()) : "invalid format"));
     return a;
 }
@@ -567,6 +587,10 @@ fs::path archive_name(archive_entry* entry, ArchiveNames& names) {
 void set_original_timestamp(const fs::path& output, std::int64_t seconds, long nanos) {
     if (seconds < 315532800LL || seconds >= 4354819200LL || nanos < 0 || nanos >= 1000000000)
         fail("Malformed original archive modification timestamp");
+#ifdef _WIN32 // platform: SetFileTime
+    if (!platform::is_plain_file(output)) fail("Unsafe staged asset timestamp target");
+    platform::set_write_time(output, seconds, nanos);
+#else
     Descriptor fd;
     fd.value = ::open(output.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
     struct stat status{};
@@ -574,6 +598,7 @@ void set_original_timestamp(const fs::path& output, std::int64_t seconds, long n
         fail("Unsafe staged asset timestamp target");
     const timespec times[2]{{static_cast<time_t>(seconds), nanos}, {static_cast<time_t>(seconds), nanos}};
     if (::futimens(fd.value, times)) fail("Cannot retain original archive modification timestamp");
+#endif
 }
 void archive_file(archive* a, archive_entry* entry, const fs::path& output, std::uint64_t expected) {
     if (!archive_entry_size_is_set(entry) || archive_entry_size(entry) < 0 || std::uint64_t(archive_entry_size(entry)) != expected || expected > max_file)
@@ -678,7 +703,8 @@ void extract_msi(const fs::path& msi, const fs::path& scratch, const fs::path& o
     regular(msi);
     if (fs::file_size(msi) > (512ULL << 20)) fail("MSI package exceeds size bound");
     GError* error = nullptr;
-    GPointer<LibmsiDatabase> db(libmsi_database_new(msi.c_str(), LIBMSI_DB_FLAGS_READONLY, nullptr, &error));
+    // GLib-based libraries take UTF-8 names on every system.
+    GPointer<LibmsiDatabase> db(libmsi_database_new(msi.string().c_str(), LIBMSI_DB_FLAGS_READONLY, nullptr, &error));
     msi_error(error, "Opening MSI database"); if (!db) fail("Cannot open MSI database");
     struct Directory { std::string parent, name; };
     std::map<std::string, Directory> directories;
@@ -756,7 +782,7 @@ void extract_msi(const fs::path& msi, const fs::path& scratch, const fs::path& o
         } else cabinet = sibling_case(msi.parent_path(), item.cabinet);
         regular(cabinet);
         if (fs::file_size(cabinet) > max_file) fail("Native cabinet exceeds size bound");
-        GPointer<GFile> cabinet_file(g_file_new_for_path(cabinet.c_str()));
+        GPointer<GFile> cabinet_file(g_file_new_for_path(cabinet.string().c_str()));
         GPointer<GFileInputStream> input(g_file_read(cabinet_file.get(), nullptr, &error));
         msi_error(error, "Opening native cabinet"); if (!input) fail("Cannot open native cabinet input");
         GPointer<GCabCabinet> cab(gcab_cabinet_new());
@@ -842,7 +868,7 @@ void extract_msi(const fs::path& msi, const fs::path& scratch, const fs::path& o
         if (members.empty() || members.size() != static_cast<std::size_t>(expected))
             fail("Cabinet member count does not cover its complete MSI media range");
         Temporary extracted(scratch);
-        GPointer<GFile> directory(g_file_new_for_path(extracted.path.c_str()));
+        GPointer<GFile> directory(g_file_new_for_path(extracted.path.string().c_str()));
         GPointer<GCancellable> cancellable(g_cancellable_new());
         if (!cancellable) fail("Cannot allocate native cabinet cancellation state");
         struct Callbacks {
@@ -924,9 +950,202 @@ void extract_msi(const fs::path& msi, const fs::path& scratch, const fs::path& o
         if (!found) fail(std::string("Required Pusu asset directory missing: ") + required);
     }
 }
+// Files of the genuine original installation: SHA-256, size and path of every asset the disc
+// import produces (names and hashes only, no game content). An installed original game, or a
+// ZIP of one, is accepted only when all of them match.
+struct GenuineFile { std::string_view sha256; std::uint64_t size; std::string_view path; };
+constexpr GenuineFile genuine_files[] = {
+#include "genuine_files.inc"
+};
+// Written by the original game while playing (F-key screenshots) or by Windows Explorer:
+// copied when present, never required or hash-checked.
+bool mutable_original(std::string_view path) {
+    const auto name = lower(std::string(path));
+    return name.starts_with("scshot/") || name.ends_with("/desktop.ini");
+}
+std::size_t longest_asset_path() {
+    std::size_t longest = 0;
+    for (const auto& file : genuine_files) longest = std::max(longest, file.path.size());
+    return longest;
+}
+const std::set<std::string>& genuine_names() {
+    static const auto names = [] {
+        std::set<std::string> result;
+        for (const auto& file : genuine_files) result.insert(lower(std::string(file.path)));
+        return result;
+    }();
+    return names;
+}
+// Copies a regular file (keeping its modification time) and returns the SHA-256 of its bytes.
+std::string copy_with_digest(const fs::path& source, const fs::path& target) {
+    // Only read: a source file may have other hard links (a backup copy of the game folder).
+    if (!fs::is_regular_file(fs::symlink_status(source))) fail("Expected a regular file: " + source.string());
+    if (fs::exists(fs::symlink_status(target))) fail("Refusing file collision: " + target.string());
+    fs::create_directories(target.parent_path());
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> ctx(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!ctx || EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr) != 1) fail("SHA256 initialization failed");
+    std::ifstream in(source, std::ios::binary);
+    std::ofstream out(target, std::ios::binary);
+    std::vector<char> buffer(1 << 20);
+    while (in.read(buffer.data(), std::streamsize(buffer.size())) || in.gcount()) {
+        const auto count = std::size_t(in.gcount());
+        if (EVP_DigestUpdate(ctx.get(), buffer.data(), count) != 1) fail("SHA256 update failed");
+        out.write(buffer.data(), std::streamsize(count));
+        if (!out) fail("Cannot write " + target.string());
+    }
+    if (!in.eof()) fail("Cannot read " + source.string());
+    out.close();
+    if (!out) fail("Cannot finish " + target.string());
+    fs::last_write_time(target, fs::last_write_time(source));
+    std::array<unsigned char, 32> hash{}; unsigned int length = 0;
+    if (EVP_DigestFinal_ex(ctx.get(), hash.data(), &length) != 1 || length != hash.size()) fail("SHA256 completion failed");
+    std::ostringstream text;
+    for (auto c : hash) text << std::hex << std::setw(2) << std::setfill('0') << unsigned(c);
+    return text.str();
+}
+bool original_game_folder(const fs::path& folder) {
+    std::error_code error;
+    return fs::is_regular_file(folder / "font" / "fonts.lst", error) &&
+           fs::is_regular_file(folder / "script" / "common.shader", error);
+}
+// An installed original game: every genuine file must be present with its exact size and
+// SHA-256. Its programs (Pusu.exe, DLLs), saves and anything else in the folder are ignored.
+void import_folder(const fs::path& folder, const fs::path& output, const ImportProgress& cb) {
+    // Case-insensitive index: a tree copied between systems may change letter case.
+    std::map<std::string, fs::path> files;
+    std::size_t count = 0;
+    for (auto it = fs::recursive_directory_iterator(folder); it != fs::recursive_directory_iterator(); ++it) {
+        if (++count > 200000) fail("Too many files in the original game folder");
+        if (it->is_symlink()) { it.disable_recursion_pending(); continue; } // Never follow links out of the folder.
+        if (!it->is_regular_file()) continue;
+        const auto name = lower(it->path().lexically_relative(folder).generic_string());
+        if (!files.emplace(name, it->path()).second) fail("Case-colliding files in the original game folder: " + name);
+    }
+    if (!files.contains("font/fonts.lst") || !files.contains("script/common.shader"))
+        fail("This folder is not an installed original Pusu game: " + folder.string());
+    std::uint64_t total = 0, done = 0;
+    for (const auto& file : genuine_files) total += file.size;
+    std::size_t copied = 0;
+    for (const auto& file : genuine_files) {
+        const std::string path(file.path);
+        const bool optional = mutable_original(path);
+        const auto it = files.find(lower(path));
+        if (it == files.end()) {
+            if (optional) continue;
+            fail("The original game folder is incomplete: " + path + " is missing");
+        }
+        if (!optional && fs::file_size(it->second) != file.size)
+            fail("Not a genuine original Pusu file (size differs): " + path);
+        const auto hash = copy_with_digest(it->second, output / relative_name(path));
+        if (!optional && hash != file.sha256) fail("Not a genuine original Pusu file (contents differ): " + path);
+        done += file.size;
+        if (!(++copied % 64)) report(cb, 0.05 + 0.9 * double(done) / double(total), "Checking and copying original Pusu files");
+    }
+    for (const auto* directory : asset_directories) fs::create_directories(output / directory);
+}
+Archive open_zip_archive(const fs::path& p) {
+    regular(p);
+    if (fs::file_size(p) > max_file) fail("ZIP archive exceeds size bound");
+    Archive a(archive_read_new());
+    if (!a) fail("Cannot allocate archive reader");
+    if (archive_read_support_format_zip(a.get()) != ARCHIVE_OK || archive_read_support_filter_none(a.get()) != ARCHIVE_OK ||
+#ifdef _WIN32 // platform: wide file name
+        archive_read_open_filename_w(a.get(), p.c_str(), 65536) != ARCHIVE_OK)
+#else
+        archive_read_open_filename(a.get(), p.c_str(), 65536) != ARCHIVE_OK)
+#endif
+        fail("Cannot open ZIP archive: " + std::string(archive_error_string(a.get()) ? archive_error_string(a.get()) : "invalid format"));
+    return a;
+}
+void extract_disc(const fs::path& source, const fs::path& output, const fs::path& scratch, const ImportProgress& cb);
+// A ZIP of the disc files (CUE/BIN, ISO, or the MSI with its cabinets) goes through the disc
+// path; a ZIP of an installed game goes through the genuine-file folder check.
+void import_zip(const fs::path& zip, const fs::path& output, const fs::path& scratch, const ImportProgress& cb) {
+    report(cb, 0.01, "Reading ZIP archive");
+    std::map<std::string, std::vector<fs::path>> images; // .cue/.iso/.msi/.bin by extension
+    std::set<fs::path> prefixes;
+    {
+        auto a = open_zip_archive(zip); archive_entry* entry = nullptr; ArchiveNames names;
+        unsigned count = 0; std::uint64_t total = 0; int status;
+        while ((status = archive_read_next_header(a.get(), &entry)) == ARCHIVE_OK) {
+            if (++count > 200000) fail("Too many ZIP entries");
+            const auto name = archive_name(entry, names);
+            if (archive_entry_filetype(entry) == AE_IFDIR) continue;
+            const auto length = archive_entry_size(entry);
+            if (length < 0 || std::uint64_t(length) > max_file || std::uint64_t(length) > max_total - total) fail("ZIP declared size exceeds limit");
+            total += std::uint64_t(length);
+            const auto ext = lower(name.extension().string());
+            if (ext == ".cue" || ext == ".iso" || ext == ".msi" || ext == ".bin") images[ext].push_back(name);
+            const auto key = lower(name.generic_string());
+            if (key == "font/fonts.lst" || key.ends_with("/font/fonts.lst")) prefixes.insert(name.parent_path().parent_path());
+            if (archive_read_data_skip(a.get()) != ARCHIVE_OK) fail("Invalid ZIP entry");
+        }
+        if (status != ARCHIVE_EOF) fail("Invalid ZIP archive");
+    }
+    fs::path image;
+    for (const auto* ext : {".cue", ".iso", ".msi", ".bin"}) {
+        const auto it = images.find(ext);
+        if (it == images.end()) continue;
+        if (it->second.size() != 1) fail(std::string("The ZIP holds several ") + ext + " files; keep only one original disc");
+        image = it->second.front();
+        break;
+    }
+    if (image.empty() && prefixes.size() > 1) fail("The ZIP holds several Pusu game folders; keep only one");
+    if (image.empty() && prefixes.empty())
+        fail("This ZIP holds neither an original Pusu disc image nor an installed Pusu game");
+    const auto unpacked = scratch / "zip-source";
+    const auto prefix = image.empty() ? *prefixes.begin() : fs::path{};
+    {
+        auto a = open_zip_archive(zip); archive_entry* entry = nullptr; ArchiveNames names;
+        std::size_t extracted = 0; int status;
+        while ((status = archive_read_next_header(a.get(), &entry)) == ARCHIVE_OK) {
+            const auto name = archive_name(entry, names);
+            bool wanted = false;
+            if (archive_entry_filetype(entry) != AE_IFDIR) {
+                if (!image.empty()) {
+                    const auto ext = lower(name.extension().string());
+                    wanted = name.parent_path() == image.parent_path() &&
+                             (ext == ".cue" || ext == ".bin" || ext == ".iso" || ext == ".msi" || ext == ".cab");
+                } else {
+                    const auto relative = prefix.empty() ? name : name.lexically_relative(prefix);
+                    wanted = !relative.empty() && *relative.begin() != ".." &&
+                             genuine_names().contains(lower(relative.generic_string()));
+                }
+            }
+            if (!wanted) { if (archive_read_data_skip(a.get()) != ARCHIVE_OK) fail("Invalid ZIP entry"); continue; }
+            archive_file(a.get(), entry, unpacked / name, std::uint64_t(archive_entry_size(entry)));
+            if (!(++extracted % 64)) report(cb, 0.02, "Unpacking ZIP archive");
+        }
+        if (status != ARCHIVE_EOF) fail("Invalid ZIP archive");
+    }
+    if (!image.empty()) extract_disc(unpacked / image, output, scratch, cb);
+    else import_folder(unpacked / prefix, output, cb);
+}
 void extract_into(const fs::path& requested, const fs::path& output, const fs::path& scratch, const ImportProgress& cb) {
-    auto source = checked_absolute(requested); regular(source);
+    auto source = checked_absolute(requested);
+    if (fs::is_directory(fs::symlink_status(source))) {
+        // The original disc (a drive such as D:\ or a mounted image) holds the MSI and its
+        // cabinets; anything else must be an installed game.
+        fs::path msi;
+        if (!original_game_folder(source))
+            for (const auto& entry : fs::directory_iterator(source))
+                if (entry.is_regular_file() && lower(entry.path().extension().string()) == ".msi") {
+                    if (!msi.empty()) fail("The folder holds several MSI packages: " + source.string());
+                    msi = entry.path();
+                }
+        fs::create_directories(output);
+        if (!msi.empty()) { extract_disc(msi, output, scratch, cb); return; }
+        report(cb, 0.02, "Checking the installed original game");
+        import_folder(source, output, cb);
+        return;
+    }
+    regular(source);
     fs::create_directories(output);
+    if (lower(source.extension().string()) == ".zip") import_zip(source, output, scratch, cb);
+    else extract_disc(source, output, scratch, cb);
+}
+void extract_disc(const fs::path& source, const fs::path& output, const fs::path& scratch, const ImportProgress& cb) {
+    regular(source);
     auto ext = lower(source.extension().string()); fs::path msi;
     if (ext == ".cue" || ext == ".bin") {
         auto iso = scratch / "disc.iso";
@@ -934,7 +1153,7 @@ void extract_into(const fs::path& requested, const fs::path& output, const fs::p
         msi = iso_media(iso, scratch);
     } else if (ext == ".iso") msi = iso_media(source, scratch);
     else if (ext == ".msi") msi = source;
-    else fail("Supported sources are CUE, MODE1/2352 BIN, ISO, and MSI");
+    else fail("Supported sources are CUE, MODE1/2352 BIN, ISO, MSI, a ZIP of those or of an installed game, and an installed game folder");
     report(cb, 0.35, "Reading native MSI asset mapping");
     extract_msi(msi, scratch, output, cb);
 }
@@ -949,6 +1168,7 @@ void copy_tree(const fs::path& source, const fs::path& destination) {
         else copy_runtime_file(entry.path(), destination / relative);
     }
 }
+#ifndef _WIN32 // platform: Linux runtime, desktop entries and renameat2 publication (Windows: importer_win32.cpp)
 struct Runtime {
     fs::path bin, lib, share;
     explicit Runtime(const fs::path& requested) {
@@ -1181,8 +1401,24 @@ void publish(Temporary& stage, const Destination& root, std::vector<IntegrationC
     }
     if (!root.existed) stage.path.clear();
 }
-} // namespace
+#endif
+} // namespace import_detail
+using namespace import_detail;
 
+#ifndef _WIN32 // platform: Linux installation, discovery and update (Windows: importer_win32.cpp)
+std::vector<fs::path> find_original_games() {
+    // The original Windows installer under Wine: default prefix folders.
+    std::vector<fs::path> prefixes;
+    if (const char* prefix = std::getenv("WINEPREFIX"); prefix && *prefix) prefixes.emplace_back(prefix);
+    if (const char* home = std::getenv("HOME"); home && *home) prefixes.emplace_back(fs::path(home) / ".wine");
+    std::vector<fs::path> found;
+    for (const auto& prefix : prefixes)
+        for (const auto* folder : {"drive_c/Program Files (x86)/Pusu", "drive_c/Program Files/Pusu"}) {
+            const auto path = fs::absolute(prefix / folder).lexically_normal();
+            if (original_game_folder(path) && std::find(found.begin(), found.end(), path) == found.end()) found.push_back(path);
+        }
+    return found;
+}
 fs::path find_installation() {
     for (auto locate : {recorded_installation, shortcut_installation, user_data_directory}) {
         try {
@@ -1324,4 +1560,5 @@ void update_runtime(const fs::path& destination, const fs::path& runtime_directo
     publish(stage, root, shortcuts, &old_owned, &preserved, progress, true);
     // No callback after commit: the caller must immediately exec the new game.
 }
+#endif
 } // namespace pusu

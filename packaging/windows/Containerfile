@@ -1,0 +1,13 @@
+# Pinned Windows cross toolchain for packaging/windows/release.sh.
+# The base image is pinned by digest and every package comes from the Arch Linux Archive snapshot of
+# 2026-12-18: MinGW-w64 GCC 16.2.0-2, mingw-w64-crt/headers/winpthreads 14.0.0-1, binutils 2.47-1,
+# CMake 4.5.1-1, Ninja 1.13.2-3, glslang 1.4.370.0-1. The Windows libraries themselves are not here: sysroot.sh
+# rebuilds them inside the container from the SHA-256 pins in deps.lock.
+FROM archlinux:base@sha256:4e77cf2ea5f410e6f8be5abf93ccf17ce2436e87a138c167208356711a405dbd
+RUN printf 'Server = https://archive.archlinux.org/repos/2026/12/18/$repo/os/$arch\n' > /etc/pacman.d/mirrorlist \
+ && pacman -Syyuu --noconfirm --needed mingw-w64-gcc cmake ninja glslang python imagemagick make diffutils \
+        pkgconf git libarchive curl \
+ && pacman -Scc --noconfirm \
+ && test "$(pacman -Q mingw-w64-gcc mingw-w64-crt mingw-w64-headers mingw-w64-winpthreads mingw-w64-binutils cmake ninja glslang | tr '\n' ' ')" \
+       = "mingw-w64-gcc 16.2.0-2 mingw-w64-crt 14.0.0-1 mingw-w64-headers 14.0.0-1 mingw-w64-winpthreads 14.0.0-1 mingw-w64-binutils 2.47-1 cmake 4.5.1-1 ninja 1.13.2-3 glslang 1:1.4.370.0-1 "
+ENV SOURCE_DATE_EPOCH=1767225600 LC_ALL=C.UTF-8 TZ=UTC

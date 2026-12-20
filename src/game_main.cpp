@@ -45,8 +45,20 @@
 #include <utility>
 #include <vector>
 #include <fcntl.h>
+#ifdef _WIN32 // platform: Win32 file, folder and process calls
+#include "platform.hpp"
+#include "importer.hpp"
+#else
 #include <sys/file.h>
+#endif
 #include <unistd.h>
+
+#ifdef _WIN32 // platform: ask hybrid-GPU laptops (NVIDIA Optimus, AMD PowerXpress) for the discrete GPU
+extern "C" {
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 
 namespace {
 struct Options {
@@ -55,6 +67,9 @@ struct Options {
     std::filesystem::path report, live_script;
     std::string renderer, chapter, updated, update_failed;
     bool list{}, capabilities{}, help{}, version{};
+#ifdef _WIN32 // platform: the portable ZIP imports the original game itself
+    std::filesystem::path import, import_destination;
+#endif
 };
 Options options(int argc, char** argv) {
     Options result;
@@ -85,6 +100,10 @@ Options options(int argc, char** argv) {
         else if (argument == "--list-renderers") result.list = true;
         else if (argument == "--capabilities") result.capabilities = true;
         else if (argument == "--help" || argument == "-h") result.help = true;
+#ifdef _WIN32 // platform: portable ZIP import
+        else if (argument == "--import") result.import = std::filesystem::path(pusu::platform::wide(value()));
+        else if (argument == "--destination") result.import_destination = std::filesystem::path(pusu::platform::wide(value()));
+#endif
         else throw std::runtime_error("Unknown argument: " + std::string(argument));
     }
     if (int(result.list) + int(result.capabilities) + int(result.help) +
@@ -97,10 +116,17 @@ Options options(int argc, char** argv) {
     return result;
 }
 void isolate_chapter(const std::string& chapter) {
+#ifdef _WIN32 // platform: private temporary profile
+    const auto root = pusu::platform::make_temporary_directory(
+        std::filesystem::absolute(std::filesystem::temp_directory_path() / "pusu-chapter-")).string();
+    for (const char* name : {"XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"})
+        pusu::platform::set_environment(name, root);
+#else
     auto root = std::filesystem::absolute(std::filesystem::temp_directory_path() / "pusu-chapter-XXXXXX").string();
     if (!::mkdtemp(root.data()) || ::setenv("XDG_DATA_HOME", root.c_str(), 1) ||
         ::setenv("XDG_CONFIG_HOME", root.c_str(), 1) || ::setenv("XDG_CACHE_HOME", root.c_str(), 1))
         throw std::runtime_error("Cannot isolate chapter profile");
+#endif
     std::cerr << "Diagnostic chapter " << chapter << " (excluded from campaign progress). Private profile: "
               << root << '\n';
 }
@@ -650,7 +676,11 @@ std::filesystem::path screenshot(const Window& window,pusu::VulkanRenderer* vulk
     const auto timestamp = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     const auto path = directory / ("pusu-" + std::to_string(timestamp) + ".png");
+#ifdef _WIN32 // platform: SDL takes UTF-8 file names
+    if (IMG_SavePNG(image.get(), path.string().c_str()) != 0)
+#else
     if (IMG_SavePNG(image.get(), path.c_str()) != 0)
+#endif
         throw std::runtime_error(std::string("Saving screenshot: ") + IMG_GetError());
     std::cerr << "Screenshot: " << path << '\n';
     return path;
@@ -992,12 +1022,22 @@ struct SelfTest {
     double elapsed() const { return std::chrono::duration<double,std::milli>(Clock::now()-start).count(); }
 
     void open(const std::filesystem::path& path) {
+#ifdef _WIN32 // platform: wide-path fopen, private profile beside the report
+        file.reset(::_wfopen(path.c_str(), L"wx"));
+        if (!file) throw std::runtime_error("Self-test requires a new writable report file");
+        auto data = std::filesystem::absolute(path).string() + ".data";
+        if (!std::filesystem::create_directory(data))
+            throw std::runtime_error("Cannot isolate self-test profile beside report");
+        pusu::platform::set_environment("XDG_DATA_HOME", data);
+        pusu::platform::set_environment("XDG_CONFIG_HOME", data);
+#else
         file.reset(std::fopen(path.c_str(), "wx"));
         if (!file) throw std::runtime_error("Self-test requires a new writable report file");
         auto data = std::filesystem::absolute(path).string() + ".data";
         if (::mkdir(data.c_str(),0700) || ::setenv("XDG_DATA_HOME",data.c_str(),1) ||
             ::setenv("XDG_CONFIG_HOME",data.c_str(),1))
             throw std::runtime_error("Cannot isolate self-test profile beside report");
+#endif
     }
     static void push(SDL_Event event) {
         if (SDL_PushEvent(&event)!=1) throw std::runtime_error("SDL rejected self-test input");
@@ -2138,8 +2178,13 @@ public:
     explicit InstalledActivity(const std::filesystem::path& root) {
         if (!std::filesystem::exists(std::filesystem::symlink_status(root / ".pusu-native-owned"))) return;
         // ponytail: match the importer's parent-wide lock; split by root if parallel installs matter.
+#ifdef _WIN32 // platform: Windows cannot lock a directory; a lock file in the installation stands in for it
+        fd_ = pusu::platform::open_file(root / ".pusu-native-activity.lock", _O_RDWR | _O_CREAT);
+        if (fd_ < 0 || !pusu::platform::try_lock(fd_, false)) {
+#else
         fd_ = ::open(root.parent_path().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
         if (fd_ < 0 || ::flock(fd_, LOCK_SH | LOCK_NB)) {
+#endif
             if (fd_ >= 0) ::close(fd_);
             fd_ = -1;
             throw std::runtime_error("Native installation update is in progress or its activity lock is unavailable");
@@ -2154,6 +2199,9 @@ private:
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32 // platform: a GUI exe started from a command prompt prints --help/--version there
+    const bool console = pusu::platform::attach_parent_console();
+#endif
     SelfTest test;
     try {
         const auto request = options(argc, argv);
@@ -2190,7 +2238,26 @@ int main(int argc, char** argv) {
         }
         if (request.list) { std::cout << "opengl\nvulkan\n"; return 0; }
         if (request.version) { std::cout << "pusu-game " PUSU_VERSION "\n"; return 0; }
+#ifdef _WIN32 // platform: portable ZIP: import the original game into the default data folder
+        if (!request.import.empty()) {
+            const auto destination = request.import_destination.empty() ? pusu::user_data_directory() / "data"
+                                                                         : request.import_destination;
+            std::cout << "Importing " << request.import.string() << " into " << destination.string() << '\n';
+            int shown = -1;
+            pusu::extract_source(request.import, destination, [&](double fraction, std::string_view message) {
+                const int percent = int(std::clamp(fraction, 0.0, 1.0) * 100);
+                if (percent != shown) { shown = percent; std::cout << percent << "% " << message << std::endl; }
+            });
+            std::cout << "Done. " << (request.import_destination.empty() ? "Start pusu-game.exe to play.\n"
+                : "Start pusu-game.exe --data \"" + destination.string() + "\" to play.\n");
+            return 0;
+        }
+#endif
+#ifdef _WIN32 // platform: GetModuleFileNameW
+        const auto runtime_root = std::filesystem::canonical(pusu::platform::executable_path()).parent_path().parent_path();
+#else
         const auto runtime_root = std::filesystem::canonical("/proc/self/exe").parent_path().parent_path();
+#endif
         const InstalledActivity activity(runtime_root);
         if (request.capabilities) { capabilities(); return 0; }
         if (!request.report.empty()) {
@@ -2324,6 +2391,18 @@ int main(int argc, char** argv) {
             catch (const std::exception& write_error) { std::cerr << write_error.what() << '\n'; }
         }
         std::cerr << "pusu-game: " << error.what() << '\n';
+#ifdef _WIN32 // platform: started from Explorer there is no console to read the reason in
+        if (!test.file && !console) {
+            std::error_code missing;
+            const bool no_data = !std::filesystem::exists(pusu::user_data_directory() / "data" / "font", missing);
+            pusu::platform::message_box("Pusu: Uyanış", no_data ?
+                "Pusu needs the original game data.\n\nRun the Pusu setup program, or open a command prompt in this folder and run one of:\n\n"
+                "  pusu-game.exe --import \"D:\\\"   (the original disc)\n"
+                "  pusu-game.exe --import \"C:\\Program Files (x86)\\Pusu\"   (installed original game)\n"
+                "  pusu-game.exe --import Pusu.zip   (a ZIP of the game or disc files)\n\n"
+                "Details: " + std::string(error.what()) : std::string(error.what()), true);
+        }
+#endif
         return 1;
     }
 }
