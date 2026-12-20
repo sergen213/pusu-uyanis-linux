@@ -115,10 +115,13 @@ A view without water costs nothing: no pass split, no copy, no field step. Still
 moving bed-light pattern: measured again after that change, the cell added 0.56 ms (was 0.60), the cellar 0.34
 (0.36), the cave lake 0.43 (0.45); the canal (0.32) and harbour (0.62) were unchanged.
 
-The fine-ripple field and the bubbled foam, as GPU frame time before and after at 3840 × 2160 with ray tracing (Balanced) and FSR
-Quality, a body walking through the water and kicking it twice a second, close to the rings, two interleaved runs
-each: cell +0.13 ms (14.49/14.56 → 14.63/14.69 ms per frame), canal within noise (11.01/11.14 → 11.06/11.03), cave
-lake +0.01 (13.80/13.87 → 13.81/13.88). On still water they cost nothing (the fields rest).
+The fine-ripple field and the froth foam, measured before and after at 3840 × 2160 with ray tracing (Balanced) and
+FSR Quality, every run alone on the GPU, two runs each (runs another program overlapped were repeated). The water's
+own cost (`water_view.py --bench --rays --fsr quality`: enhanced minus original passes, the field running after a
+splash), mean of two, before → after in ms: cell 0.31 → 0.38, canal 0.21 → 0.19, cave lake 0.27 → 0.29, cellar
+0.22 → 0.22, harbour 0.36 → 0.39, open sea 0.31 → 0.29; runs vary by about ±0.1. Whole frame with a body walking
+through the water close to the camera, median ms per frame: cell 14.45 → 14.45, canal 10.92 → 11.04, cave lake
+13.82 → 13.90. On still water they cost nothing (the fields rest).
 
 ## How it is checked
 
@@ -151,6 +154,11 @@ slow canal walk (`walk --place 400 304 70 --frames 420 --slow`) the field receiv
 of walking (frames 10, 25, 40, …), where it received 1 before the footstep fix; the cell stays at 0.00 with nobody
 in it. `checks/game_triggers.cpp` covers the step itself: a walk cycle on a floor gives two steps at the feet, and
 none when the floor is out of reach.
+
+After the fine ripples and the froth foam: undisturbed water still changes by 0.00 between frames in the cell,
+cellar, well and puddle, 0.005 in the cave lake and 4.28 in the canal, as before; the slow canal walk still gives 25
+kicks and no restart, the same as before; `water_quality=0` (Vulkan, gameplay at 4K) and OpenGL (every view) are
+pixel-identical to before.
 
 These scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. After the
 still-water change every view ran clean under validation with the default settings, as did the cell, canal, cave lake
