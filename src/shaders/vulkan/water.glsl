@@ -21,6 +21,7 @@ layout(set=1,binding=0,std140) uniform Water {
     vec4 clock;       // seconds, caustic strength, debug view, reserved
     vec4 ripple;      // wave field: world corner xy, world units per cell, rest surface z
     vec4 ripple_info; // cells per side, 1 while the field runs, surface z tolerance, reserved
+    vec4 detail;      // detail field: world corner xy, world units per cell, 1 while it runs (same cells per side)
     WaterBody bodies[8];
     vec4 lights[576]; // two per lattice sample: direction to the light and directed luminance, directed rgb and ambient luminance
 } water;
@@ -29,6 +30,7 @@ layout(set=1,binding=2) uniform sampler2D water_depth;    // its view depth in w
 layout(set=1,binding=3) uniform sampler2D water_ripples;  // r height, gb slope, a whitewater
 layout(set=1,binding=4) uniform sampler2D water_caustics; // light gain on a bed plane, tile mean 1
 layout(set=1,binding=5) uniform sampler2D water_noise;    // calm-surface noise tile: height, gradient
+layout(set=1,binding=6) uniform sampler2D water_detail;   // detail field: r curvature, gb slope, a whitewater
 
 const float kWaterM=55.0;
 const float kWaterPi=3.14159265;
@@ -84,6 +86,82 @@ float waterFieldFoam(vec2 p,float surface_z) {
     vec2 uv=(p-water.ripple.xy)/(water.ripple.z*water.ripple_info.x);
     vec2 in2=min(uv,1.0-uv);
     return smoothstep(0.0,0.04,min(in2.x,in2.y))*textureLod(water_ripples,uv,0.0).a;
+}
+// Catmull-Rom from five bilinear taps (the corner taps dropped): an interpolating, C1 reconstruction, so ripple
+// crests a few cells wide stay round and keep their height instead of the facets and kinks of plain bilinear.
+vec4 waterCatmullRom(sampler2D tex,vec2 uv,float size) {
+    vec2 pos=uv*size,tc=floor(pos-0.5)+0.5,f=pos-tc;
+    vec2 w0=f*(-0.5+f*(1.0-0.5*f)),w1=1.0+f*f*(-2.5+1.5*f),w2=f*(0.5+f*(2.0-1.5*f)),w3=f*f*(-0.5+0.5*f);
+    vec2 w12=w1+w2,t0=(tc-1.0)/size,t3=(tc+2.0)/size,t12=(tc+w2/w12)/size;
+    vec4 r=textureLod(tex,vec2(t12.x,t0.y),0.0)*(w12.x*w0.y)+textureLod(tex,vec2(t0.x,t12.y),0.0)*(w0.x*w12.y)+
+           textureLod(tex,t12,0.0)*(w12.x*w12.y)+textureLod(tex,vec2(t3.x,t12.y),0.0)*(w3.x*w12.y)+
+           textureLod(tex,vec2(t12.x,t3.y),0.0)*(w12.x*w3.y);
+    return r/(w12.x*w0.y+w0.x*w12.y+w12.x*w12.y+w3.x*w12.y+w12.x*w3.y);
+}
+// The detail field at world p (water.hpp water_field::detail_*): x curvature (negative on crests), yz the height
+// gradient, w whitewater; faded over its window's outer 6 % and where a pixel spans more than about two of its cells.
+vec4 waterDetail(vec2 p,float surface_z,float footprint) {
+    if(water.detail.w<0.5||abs(surface_z-water.ripple.w)>water.ripple_info.z)return vec4(0.0);
+    float extent=water.detail.z*water.ripple_info.x;
+    vec2 uv=(p-water.detail.xy)/extent;
+    vec2 in2=min(uv,1.0-uv);
+    float fade=smoothstep(0.0,0.06,min(in2.x,in2.y))*(1.0-smoothstep(1.0,2.5,footprint/water.detail.z));
+    if(fade<=0.0)return vec4(0.0);
+    return fade*waterCatmullRom(water_detail,uv,water.ripple_info.x).rgba;
+}
+float waterDetailCurvature(vec2 p,float surface_z) { // one bilinear tap, for the bed light under the ripples
+    if(water.detail.w<0.5||abs(surface_z-water.ripple.w)>water.ripple_info.z)return 0.0;
+    vec2 uv=(p-water.detail.xy)/(water.detail.z*water.ripple_info.x);
+    vec2 in2=min(uv,1.0-uv);
+    return smoothstep(0.0,0.06,min(in2.x,in2.y))*textureLod(water_detail,uv,0.0).r;
+}
+// Cellular noise: x distance to the nearest feature point, y to the second, z the nearest cell's hash.
+vec3 waterCells(vec2 x) {
+    vec2 i=floor(x),f=fract(x);
+    float d1=8.0,d2=8.0,h1=0.0;
+    for(int j=-1;j<=1;++j)for(int k=-1;k<=1;++k) {
+        vec2 c=i+vec2(k,j);
+        float a=waterLattice(c),b=waterLattice(c+vec2(37.0,11.0));
+        vec2 r=vec2(k,j)+vec2(a,b)*0.9+0.05-f;
+        float d=dot(r,r);
+        if(d<d1){d2=d1;d1=d;h1=waterLattice(c+vec2(5.0,71.0));}else if(d<d2)d2=d;
+    }
+    return vec3(sqrt(d1),sqrt(d2),h1);
+}
+// Whitewater as foam, not a sheet: density (0..1, the fields' whitewater) decides how much of the foam is left.
+// Warped noise (11, 4.5 and 2 cm) cuts it into irregular rafts that break into islands as the density falls. A raft
+// is a white froth round small bubbles (1.3 cm cells, each a round clear cap that shows the water): small and few
+// while the froth is fresh, growing as it drains. Large bubbles (2.8 cm) burst first, each at its own density, and
+// leave round holes rimmed by the froth; then the small ones go. Old foam opens into holes and lace and fades by
+// breaking apart. `q` in metres, `pixel` metres per pixel.
+// Returns coverage in x, the share of it that is bright froth edge in y and a per-bubble shade in z.
+vec3 waterFoamPattern(vec2 q,float density,float pixel) {
+    vec2 warp=vec2(waterNoise(q/0.06+vec2(1.7,9.2)).x,waterNoise(q/0.06+vec2(8.3,2.8)).x)-0.5;
+    q+=0.03*warp;
+    float m=0.55*waterNoise(q/0.11+vec2(3.1,7.7)).x+0.3*waterNoise(q/0.045+vec2(-5.3,2.9)).x+0.15*waterNoise(q/0.02).x;
+    float arg=density-(1.0-m)-0.05; // even the freshest foam has gaps
+    float aa=max(9.0*pixel,1e-3); // the noise's slope over a pixel (no derivatives: this runs in a branch)
+    float island=smoothstep(-aa,aa,arg)*smoothstep(0.0,0.06,density);
+    if(island<=0.0)return vec3(0.0);
+    vec3 big=waterCells(q/0.028),small=waterCells(q/0.013+vec2(17.0,9.0));
+    float wb=0.028/max(pixel,1e-6),ws=0.013/max(pixel,1e-6); // cell widths in pixels
+    // A burst large bubble: a round hole, its radius set by the cell's own hash.
+    float big_alive=smoothstep(big.z-0.12,big.z+0.12,0.95*density);
+    float rb=0.32+0.18*big.z,ab=1.5/max(wb,1.0);
+    float big_hole=(1.0-big_alive)*(1.0-smoothstep(rb-ab,rb+ab,big.x));
+    // Small bubbles: round caps in the froth, larger as it drains; each also bursts at its own density.
+    float rs=mix(0.42,0.22,density)*(0.75+0.5*small.z),as=1.5/max(ws,1.0);
+    float froth=smoothstep(rs-as,rs+as,small.x);          // 1 in the froth between bubbles
+    float edge=froth*(1.0-smoothstep(rs+as,rs+as+0.12,small.x)); // the froth's bright lip round each bubble
+    float small_alive=smoothstep(small.z-0.12,small.z+0.12,1.5*density+0.2);
+    float cap=small_alive*(0.15+0.2*small.z);
+    float raft=max(froth,cap)*(1.0-big_hole);
+    // Drained foam keeps a lace where the froth was thickest (between the large bubbles).
+    raft*=smoothstep(0.0,0.25,density*(0.5+m)+0.3*(big.y-big.x));
+    // Bubbles under about two pixels: their mean, so distant foam does not shimmer.
+    float resolved=smoothstep(0.8,2.0,ws);
+    float cover=mix(0.25+0.45*density,raft,resolved);
+    return vec3(island*cover,island*edge*(1.0-big_hole)*resolved,mix(1.0,0.85+0.15*small.z,resolved));
 }
 vec3 waterWorld(vec2 uv,float view_depth) {
     vec2 ndc=vec2(2.0*uv.x-1.0,1.0-2.0*uv.y);
@@ -219,6 +297,8 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     vec3 p=s.position,camera=frame.camera_time.xyz;
     float t=water.clock.x,dist=distance(camera,p);
     float footprint=length(fwidth(p.xy));
+    // A pixel's longer side on the surface (fwidth's sum of both axes overstates it at grazing angles by up to 2x).
+    float pixel_side=max(length(dFdx(p.xy)),length(dFdy(p.xy)));
     vec3 view=normalize(camera-p);
     vec2 uv=gl_FragCoord.xy*water.screen.zw;
     float surface_depth=1.0/gl_FragCoord.w;
@@ -267,7 +347,9 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     }
     float field_fade=1.0-smoothstep(1.5,6.0,footprint/max(water.ripple.z,1.0));
     vec4 wave=waterField(p.xy,body.shape.y,field_fade); // far pixels, whose cells are subpixel, skip the taps
-    slope+=wave.xy;
+    // The detail field's fine ripples ride on the main field's swell: their slopes add.
+    vec4 detail=waterDetail(p.xy,body.shape.y,footprint);
+    slope+=wave.xy+detail.yz;
     vec3 up=normalize(s.normal);
     if(dot(up,view)<0.0)up=-up;
     // A height field's normal, (-dh/dx, -dh/dy, 1), carried onto the authored plane.
@@ -344,7 +426,8 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
         if(field_depth>0.0) {
             vec3 under=refract(-direction,vec3(0.0,0.0,1.0),1.0/kWaterIor);
             vec2 q=rbed.xy-under.xy*(field_depth/max(-under.z,0.2));
-            float j=1.0+field_depth*(1.0-1.0/kWaterIor)*waterField(q,body.shape.y,field_fade).w;
+            float j=1.0+field_depth*(1.0-1.0/kWaterIor)*(waterField(q,body.shape.y,field_fade).w+
+                                                          waterDetailCurvature(q,body.shape.y)*(1.0-smoothstep(1.0,2.5,footprint/water.detail.z)));
             gain*=mix(1.0,1.0/max(abs(j),0.25),1.0-smoothstep(10.0*kWaterM,35.0*kWaterM,field_depth));
         }
         seen*=mix(vec3(1.0),gain,0.6*directed*water.clock.y);
@@ -407,21 +490,29 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     }
     c+=min(glint,vec3(3.0))*shore;
     // Wave-field crests catch light and troughs darken: fronts read as lines, sloshing stays a tilt.
-    float bend=-(640.0*kWaterM/290.0)*wave.w,crest=sign(bend)*smoothstep(2.0,20.0,abs(bend))*shore;
+    // The detail field's ripples are much more curved than the swell: their crests count at 0.6, so each reads
+    // as a thin line of light a few centimetres wide rather than every ripple turning white.
+    float bend=-(640.0*kWaterM/290.0)*(wave.w+0.6*detail.x),crest=sign(bend)*smoothstep(2.0,20.0,abs(bend))*shore;
     c=mix(c,crest>0.0?reflected:c*0.5,0.45*abs(crest));
     // Shallow pools seen from above show almost no refraction or mirror change across a ring: what reads is the lamp
     // in the ring's flanks. Flanks tipped toward the half-way direction of light and eye brighten, the others dim.
     vec3 half_way=normalize(direction+view);
-    float flank=dot(wave.xy,half_way.xy)/max(half_way.z,0.25);
+    float flank=dot(wave.xy+detail.yz,half_way.xy)/max(half_way.z,0.25);
     float flank_fade=field_fade*shore;
     c=c*mix(1.0,clamp(1.0+6.0*flank,0.4,2.5),flank_fade)+light_colour*(directed*0.5*max(flank,0.0)*flank_fade);
-    // The field's whitewater: churned water is white whatever the light's hue, lit by how bright the place is.
-    float churn=waterFieldFoam(p.xy,body.shape.y)*field_fade;
-    if(churn>0.0) {
-        float lace=0.5*(waterNoise(p.xy/(0.10*kWaterM)+t*vec2(0.30,0.10)).x+waterNoise(p.xy/(0.073*kWaterM)-t*vec2(0.10,0.25)).x);
-        float foam=smoothstep(-0.25,0.15,churn-(1.0-lace))*smoothstep(0.0,0.3,churn);
+    // The fields' whitewater as foam: churned water is white whatever the light's hue, lit by how bright the place
+    // is. The main field says how much foam there is and how long it lasts; the detail field adds the fresh churn
+    // at the impact. The pattern (waterFoamPattern) rides the ripples: their slopes push it into streaks.
+    float churn=max(waterFieldFoam(p.xy,body.shape.y)*field_fade,detail.w);
+    if(churn>0.002) {
+        vec2 q=p.xy/kWaterM+0.06*detail.yz;
+        vec3 foam=waterFoamPattern(q,clamp(churn,0.0,1.0),pixel_side/kWaterM);
         float lit_level=clamp(waterLuminance(light_colour)+waterLuminance(reflected),0.05,1.0);
-        c=mix(c,vec3(0.9*lit_level),foam*0.65);
+        // Films catch the light (brighter, a little of the dominant light's direction on the tilted surface);
+        // bubble caps vary a little from bubble to bubble.
+        float facing=directed*max(dot(normalize(up+vec3(-slope,0.0)*0.5),direction),0.0);
+        vec3 white=vec3(lit_level*(0.75+0.25*facing)*foam.z*(1.0+0.2*foam.y/max(foam.x,1e-3)));
+        c=mix(c,min(white,vec3(1.5)),clamp(foam.x,0.0,0.95));
     }
     // Soft waterline: the bed shows through the last centimetre.
     c=mix(waterLinear(textureLod(water_scene,uv,0.0).rgb),c,smoothstep(0.0,0.02*kWaterM,cdepth));

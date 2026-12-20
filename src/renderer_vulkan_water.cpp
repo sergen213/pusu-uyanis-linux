@@ -23,11 +23,11 @@ constexpr unsigned body_limit=8,lattice_samples=36;
 struct GpuWaterBody { std::array<float,4> flow{},shape{0,0,1,1},lattice{},extra{}; };
 // shaders/vulkan/water.glsl `Water`, std140.
 struct GpuWater {
-    std::array<float,4> ray_x{},ray_y{},ray_z{},screen{},clock{},ripple{},ripple_info{};
+    std::array<float,4> ray_x{},ray_y{},ray_z{},screen{},clock{},ripple{},ripple_info{},detail{};
     std::array<GpuWaterBody,body_limit> bodies{};
     std::array<std::array<float,4>,2*lattice_samples*body_limit> lights{};
 };
-static_assert(sizeof(GpuWater)==7*16+body_limit*64+576*16);
+static_assert(sizeof(GpuWater)==8*16+body_limit*64+576*16);
 // water_caustics.vert kCells / kMargin.
 constexpr std::uint32_t caustic_size=512,caustic_levels=5,caustic_cells=256,caustic_margin=32;
 constexpr std::uint32_t caustic_vertices=6u*(caustic_cells+2*caustic_margin)*(caustic_cells+2*caustic_margin);
@@ -149,11 +149,12 @@ struct VulkanRenderer::State::Water {
     VkShaderModule copy{},copy_msaa{},caustics_vertex{},caustics_fragment{},field_compute{},noise_fragment{};
     VkDescriptorSetLayout copy_descriptors{},field_descriptors{};
     VkPipelineLayout copy_layout{},caustics_layout{},field_layout{};
-    VkDescriptorPool pool{};std::array<VkDescriptorSet,2> field_sets{};
+    VkDescriptorPool pool{};std::array<VkDescriptorSet,4> field_sets{}; // per frame slot: main field, detail field
     VkPipeline field_pipeline{},caustics_pipeline{},noise_pipeline{};
     VkRenderPass caustics_pass{},noise_pass{};VkFramebuffer caustics_framebuffer{},noise_framebuffer{};VkImageView caustics_base{},noise_base{};
     VkSampler linear{},nearest{},tile{},noise_sampler{};
     Image caustics,field,noise;Buffer state,work,mask;
+    Image detail_field;Buffer detail_state,detail_work,detail_mask; // water_field::detail_*: the fine ripples
     bool field_ready{};int debug_view{};
     // Target lifetime.
     Image copy_color,copy_depth;VkRenderPass copy_pass{},scene_store{},scene_resume{};
@@ -192,8 +193,9 @@ void VulkanRenderer::State::initialize_water() {
             info.bindingCount=std::uint32_t(bindings.size());info.pBindings=bindings.data();
             VkDescriptorSetLayout result{};checked(vkCreateDescriptorSetLayout(device,&info,nullptr,&result),name);return result;
         };
-        // Set 1 of the material layout: frame block, scene colour, scene depth, wave field, caustic tile, noise tile.
-        std::array<VkDescriptorSetLayoutBinding,6> draw{};
+        // Set 1 of the material layout: frame block, scene colour, scene depth, wave field, caustic tile, noise tile,
+        // detail field.
+        std::array<VkDescriptorSetLayoutBinding,7> draw{};
         for(std::uint32_t i=0;i<draw.size();++i){draw[i].binding=i;draw[i].descriptorCount=1;draw[i].stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
             draw[i].descriptorType=i?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;}
         water_descriptors=layout(draw,"Create water draw descriptors");
@@ -214,12 +216,12 @@ void VulkanRenderer::State::initialize_water() {
         w.copy_layout=pipeline_layout(&w.copy_descriptors,VK_SHADER_STAGE_FRAGMENT_BIT,sizeof(float),"Create water copy layout");
         w.caustics_layout=pipeline_layout(nullptr,VK_SHADER_STAGE_VERTEX_BIT,sizeof(float),"Create water caustics layout");
         w.field_layout=pipeline_layout(&w.field_descriptors,VK_SHADER_STAGE_COMPUTE_BIT,sizeof(water_field::Push),"Create water field layout");
-        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,12},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,2}}};
-        VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=2;pool.poolSizeCount=2;pool.pPoolSizes=sizes.data();
+        const std::array<VkDescriptorPoolSize,2> sizes{{{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,24},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,4}}};
+        VkDescriptorPoolCreateInfo pool{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};pool.maxSets=4;pool.poolSizeCount=2;pool.pPoolSizes=sizes.data();
         checked(vkCreateDescriptorPool(device,&pool,nullptr,&w.pool),"Create water field pool");
-        const std::array<VkDescriptorSetLayout,2> layouts{w.field_descriptors,w.field_descriptors};
+        const std::array<VkDescriptorSetLayout,4> layouts{w.field_descriptors,w.field_descriptors,w.field_descriptors,w.field_descriptors};
         VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};allocation.descriptorPool=w.pool;
-        allocation.descriptorSetCount=2;allocation.pSetLayouts=layouts.data();
+        allocation.descriptorSetCount=4;allocation.pSetLayouts=layouts.data();
         checked(vkAllocateDescriptorSets(device,&allocation,w.field_sets.data()),"Allocate water field sets");
         VkComputePipelineCreateInfo compute{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         compute.stage.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;compute.stage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
@@ -265,6 +267,11 @@ void VulkanRenderer::State::initialize_water() {
         w.state=create_buffer(field_cells*16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         w.work=create_buffer(field_cells*8,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         w.mask=create_buffer(field_cells*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        w.detail_field=create_image({std::uint32_t(water_field::cells),std::uint32_t(water_field::cells)},VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_IMAGE_USAGE_STORAGE_BIT|VK_IMAGE_USAGE_SAMPLED_BIT);
+        w.detail_state=create_buffer(field_cells*16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        w.detail_work=create_buffer(field_cells*8,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        w.detail_mask=create_buffer(field_cells*4,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         // A resource rebuild keeps the targets; give them back their water companions.
         create_water_targets();
     } catch(...) {destroy_water();throw;}
@@ -282,6 +289,7 @@ void VulkanRenderer::State::destroy_water() noexcept {
         for(auto* pass:{&w.caustics_pass,&w.noise_pass})if(*pass)vkDestroyRenderPass(device,*pass,nullptr);
         for(auto* view:{&w.caustics_base,&w.noise_base})if(*view)vkDestroyImageView(device,*view,nullptr);
         destroy_image(w.caustics);destroy_image(w.field);destroy_image(w.noise);destroy_buffer(w.state);destroy_buffer(w.work);destroy_buffer(w.mask);
+        destroy_image(w.detail_field);destroy_buffer(w.detail_state);destroy_buffer(w.detail_work);destroy_buffer(w.detail_mask);
         for(auto* sampler:{&w.linear,&w.nearest,&w.tile,&w.noise_sampler})if(*sampler)vkDestroySampler(device,*sampler,nullptr);
         if(w.pool)vkDestroyDescriptorPool(device,w.pool,nullptr);
         for(auto* layout:{&w.copy_layout,&w.caustics_layout,&w.field_layout})if(*layout)vkDestroyPipelineLayout(device,*layout,nullptr);
@@ -424,45 +432,58 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
 }
 void VulkanRenderer::State::record_water_field(VkCommandBuffer command) {
     if(!water||!water->step||active_target)return;
-    auto& w=*water;auto push=w.step->push;
-    // A paused clock with nothing new holds the field as it is.
-    if(push.par[0]<=0&&!(push.cfg[3]&1)&&w.step->kicks.empty()&&w.field_ready)return;
-    auto kicks=std::make_unique<KickBuffer>();auto bodies=std::make_unique<BodyBuffer>();auto sheets=std::make_unique<SheetBuffer>();
+    auto& w=*water;
+    std::array<water_field::Push,2> push{w.step->push,w.step->detail};
+    // A paused clock with nothing new holds the fields as they are.
+    if(push[0].par[0]<=0&&!(push[0].cfg[3]&1)&&w.step->kicks.empty()&&w.step->detail_kicks.empty()&&w.field_ready)return;
+    auto bodies=std::make_unique<BodyBuffer>();auto sheets=std::make_unique<SheetBuffer>();
     sheets->count=std::uint32_t(w.step->sheets.size());std::copy(w.step->sheets.begin(),w.step->sheets.end(),sheets->sheets);
-    kicks->count=std::uint32_t(w.step->kicks.size());std::copy(w.step->kicks.begin(),w.step->kicks.end(),kicks->kicks);
     bodies->count=std::uint32_t(w.step->bodies.size());std::copy(w.step->bodies.begin(),w.step->bodies.end(),bodies->bodies);
-    const auto kick_range=upload_bytes(std::as_bytes(std::span(kicks.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const auto body_range=upload_bytes(std::as_bytes(std::span(bodies.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
     const auto sheet_range=upload_bytes(std::as_bytes(std::span(sheets.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    const auto set=w.field_sets[frame_index];
-    const std::array<VkDescriptorBufferInfo,6> buffers{{{w.state.handle,0,VK_WHOLE_SIZE},{w.work.handle,0,VK_WHOLE_SIZE},
-        {kick_range.buffer,kick_range.offset,kick_range.size},{body_range.buffer,body_range.offset,body_range.size},
-        {sheet_range.buffer,sheet_range.offset,sheet_range.size},{w.mask.handle,0,VK_WHOLE_SIZE}}};
-    const VkDescriptorImageInfo image{{},w.field.view,VK_IMAGE_LAYOUT_GENERAL};
-    std::array<VkWriteDescriptorSet,7> writes{};
-    for(std::uint32_t i=0;i<writes.size();++i) {
-        auto& write=writes[i];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;
-        if(i!=4){write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&buffers[i<4?i:i-1];}
-        else{write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;write.pImageInfo=&image;}
+    // The main field and the detail field: same passes, same bodies and sheets, their own kicks, state and image.
+    const std::array<std::span<const water_field::Kick>,2> kick_lists{w.step->kicks,w.step->detail_kicks};
+    const std::array<Buffer*,2> states{&w.state,&w.detail_state},works{&w.work,&w.detail_work},masks{&w.mask,&w.detail_mask};
+    const std::array<Image*,2> images_out{&w.field,&w.detail_field};
+    std::array<VkDescriptorSet,2> sets{};
+    for(int f=0;f<2;++f) {
+        auto kicks=std::make_unique<KickBuffer>();
+        kicks->count=std::uint32_t(kick_lists[f].size());std::copy(kick_lists[f].begin(),kick_lists[f].end(),kicks->kicks);
+        const auto kick_range=upload_bytes(std::as_bytes(std::span(kicks.get(),1)),16,VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        sets[f]=w.field_sets[2*frame_index+f];
+        const std::array<VkDescriptorBufferInfo,6> buffers{{{states[f]->handle,0,VK_WHOLE_SIZE},{works[f]->handle,0,VK_WHOLE_SIZE},
+            {kick_range.buffer,kick_range.offset,kick_range.size},{body_range.buffer,body_range.offset,body_range.size},
+            {sheet_range.buffer,sheet_range.offset,sheet_range.size},{masks[f]->handle,0,VK_WHOLE_SIZE}}};
+        const VkDescriptorImageInfo image{{},images_out[f]->view,VK_IMAGE_LAYOUT_GENERAL};
+        std::array<VkWriteDescriptorSet,7> writes{};
+        for(std::uint32_t i=0;i<writes.size();++i) {
+            auto& write=writes[i];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=sets[f];write.dstBinding=i;write.descriptorCount=1;
+            if(i!=4){write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;write.pBufferInfo=&buffers[i<4?i:i-1];}
+            else{write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;write.pImageInfo=&image;}
+        }
+        vkUpdateDescriptorSets(device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
+        transition_image(command,*images_out[f],VK_IMAGE_LAYOUT_GENERAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     }
-    vkUpdateDescriptorSets(device,std::uint32_t(writes.size()),writes.data(),0,nullptr);
-    transition_image(command,w.field,VK_IMAGE_LAYOUT_GENERAL,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT,
-                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT);
     vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,w.field_pipeline);
-    vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,w.field_layout,0,1,&set,0,nullptr);
     VkMemoryBarrier barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     barrier.srcAccessMask=VK_ACCESS_MEMORY_READ_BIT|VK_ACCESS_MEMORY_WRITE_BIT;barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     // The first pass also follows the previous frame's writes and this frame's uploads.
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
     barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     for(int pass=0;pass<7;++pass) {
-        push.cfg[0]=pass;
-        vkCmdPushConstants(command,w.field_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push),&push);
-        vkCmdDispatch(command,field_groups(pass),1,1);
+        // The two fields share nothing written: one barrier per pass covers both, and their dispatches can overlap.
+        for(int f=0;f<2;++f) {
+            push[f].cfg[0]=pass;
+            vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,w.field_layout,0,1,&sets[f],0,nullptr);
+            vkCmdPushConstants(command,w.field_layout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(push[f]),&push[f]);
+            vkCmdDispatch(command,field_groups(pass),1,1);
+        }
         vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,1,&barrier,0,nullptr,0,nullptr);
     }
-    transition_image(command,w.field,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
-                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
+    for(auto* image:images_out)
+        transition_image(command,*image,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_ACCESS_SHADER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,VK_ACCESS_SHADER_READ_BIT);
     w.field_ready=true;
 }
 bool VulkanRenderer::State::defer_water(std::uint32_t instance_id) {
@@ -610,6 +631,8 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
         const auto origin=w.stepper.origin();
         gpu->ripple={origin.x,origin.y,water_field::cell_size,w.stepper.rest_z()};
         gpu->ripple_info={float(water_field::cells),rippled?1.0f:0.0f,24.0f,0};
+        const auto detail_origin=w.stepper.detail_origin();
+        gpu->detail={detail_origin.x,detail_origin.y,water_field::detail_cell_size,rippled?1.0f:0.0f};
         const auto block=upload_bytes(std::as_bytes(std::span(gpu,1)),properties.limits.minUniformBufferOffsetAlignment,VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         const auto set=allocate(water_descriptors);
         const VkDescriptorBufferInfo buffer{block.buffer,block.offset,block.size};
@@ -617,8 +640,9 @@ void VulkanRenderer::State::record_water(VkCommandBuffer command) {
             {w.nearest,w.copy_depth.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {w.linear,rippled?w.field.view:images.at(0).image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {w.tile,w.caustics.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-            {w.noise_sampler,w.noise.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        std::array<VkWriteDescriptorSet,6> writes{};
+            {w.noise_sampler,w.noise.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {w.linear,rippled?w.detail_field.view:images.at(0).image.view,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        std::array<VkWriteDescriptorSet,7> writes{};
         for(std::uint32_t i=0;i<writes.size();++i){auto& write=writes[i];write.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;write.dstSet=set;write.dstBinding=i;write.descriptorCount=1;
             if(i){write.descriptorType=VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;write.pImageInfo=&infos[i-1];}
             else{write.descriptorType=VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;write.pBufferInfo=&buffer;}}
