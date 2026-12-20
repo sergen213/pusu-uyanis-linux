@@ -1016,27 +1016,14 @@ std::vector<const Material*> Game::preload_materials() const {
     std::vector<std::string> decals, groups;
     physical_materials_.visual_effects(decals, groups);
     for (const auto& name : decals) add(name, true);
-    // Weapon effects of every gun a level can hand out: muzzle smoke, a bot's tracer, ejected shells and
-    // the dropped gun (ActorRuntime::fire / drop_weapon).
+    // Weapon effects of every gun a level can hand out: muzzle smoke, a bot's tracer, ejected shells, magazines and
+    // the dropped gun, and the blood sprays of a death (ActorRuntime::fire / reload / drop_weapon / kill).
     for (std::size_t gun = 1; gun < native_guns.size(); ++gun)
         for (const auto suffix : {"_smoke", "_bullet", "_gun"}) groups.push_back(std::string(native_guns[gun]) + suffix);
-    groups.emplace_back("drop_shell_metal"); groups.emplace_back("drop_shell_pump");
+    for (const auto* group : {"drop_shell_metal", "drop_shell_pump", "gun_pistol_magazine", "gun_rifle_magazine",
+                              "grp_spray_blood_01", "grp_spray_blood_02"}) groups.emplace_back(group);
     // Every particle group the level's scripts name: create_particle_system takes string literals.
-    std::vector<std::string> pending{level_name_}, scripts;
-    while (!pending.empty()) {
-        auto name = std::move(pending.back()); pending.pop_back();
-        const auto path = "level/pcs/" + name + ".pcs";
-        if (std::find(scripts.begin(), scripts.end(), name) != scripts.end() || !assets_.contains(path)) continue;
-        scripts.push_back(std::move(name));
-        for (const auto& record : script::Program::decode(assets_.bytes(path), path).records) {
-            if (record.include) { pending.push_back(record.name); continue; }
-            for (const auto& instruction : record.function.instructions)
-                if (instruction.opcode == script::Opcode::PushString && !instruction.text.empty() &&
-                    std::all_of(instruction.text.begin(), instruction.text.end(), [](unsigned char c) {
-                        return std::isalnum(c) || c == '_' || c == '-'; }))
-                    groups.push_back(instruction.text);
-        }
-    }
+    for (auto& literal : script_literals()) groups.push_back(std::move(literal));
     // Destructible props: destroy_prop's debris group and its dead models.
     std::vector<std::string> props;
     for (const auto& e : entities_)
@@ -1053,5 +1040,56 @@ std::vector<const Material*> Game::preload_materials() const {
     // Actor ground shadows: update_actor_projection constructs golge, and golge_aydinlik while a shot lights it.
     add("golge", false); add("golge_aydinlik", false);
     return result;
+}
+std::vector<std::string> Game::script_literals() const {
+    std::vector<std::string> literals, pending{level_name_}, scripts;
+    while (!pending.empty()) {
+        auto name = std::move(pending.back()); pending.pop_back();
+        const auto path = "level/pcs/" + name + ".pcs";
+        if (std::find(scripts.begin(), scripts.end(), name) != scripts.end() || !assets_.contains(path)) continue;
+        scripts.push_back(std::move(name));
+        for (const auto& record : script::Program::decode(assets_.bytes(path), path).records) {
+            if (record.include) { pending.push_back(record.name); continue; }
+            for (const auto& instruction : record.function.instructions)
+                if (instruction.opcode == script::Opcode::PushString && !instruction.text.empty() &&
+                    std::all_of(instruction.text.begin(), instruction.text.end(), [](unsigned char c) {
+                        return std::isalnum(c) || c == '_' || c == '-'; }))
+                    literals.push_back(instruction.text);
+        }
+    }
+    std::sort(literals.begin(), literals.end()); literals.erase(std::unique(literals.begin(), literals.end()), literals.end());
+    return literals;
+}
+void Game::preload_sounds() const {
+    // The environments play can switch to: the current one and every set_environment_type literal.
+    std::array<bool, 3> environments{};
+    environments.at(std::size_t(environment_)) = true;
+    for (const auto& literal : script_literals()) {
+        if (literal.find("outside") != literal.npos) environments[0] = true;
+        else if (literal.find("small") != literal.npos) environments[1] = true;
+        else if (literal.find("large") != literal.npos) environments[2] = true;
+    }
+    constexpr std::array<std::string_view, 3> folders{"outdoor", "indoor_small", "indoor_large"};
+    std::vector<std::string> voices;
+    for (const auto& actor : actors_.actors()) if (!actor.ai.see_player_sound.empty()) voices.push_back(actor.ai.see_player_sound);
+    for (std::size_t environment = 0; environment != folders.size(); ++environment) {
+        if (!environments[environment]) continue;
+        const auto folder = std::string(folders[environment]) + "/";
+        // Pickup and zoom cues, every gun's shot and reload, a bot's dying cry and fall, its sighting voice.
+        media_.preload_directory("sound/gun/" + folder);
+        for (std::size_t gun = 1; gun < native_guns.size(); ++gun) media_.preload_directory("sound/gun/" + folder + std::string(native_guns[gun]) + "/");
+        media_.preload_directory("sound/bot/" + folder);
+        media_.preload_directory("sound/bot/" + folder + "die_fall/");
+        for (const auto& voice : voices) media_.preload_directory("sound/bot/" + folder + voice + "/");
+        // Destructible props' blow (damage_entity).
+        for (const auto& e : entities_)
+            if (e.alive && e.kind == 0 && e.model.definition && e.model.definition->blow_sound)
+                media_.preload_directory("sound/effect/" + folder + *e.model.definition->blow_sound + "/");
+    }
+    // The player's death heartbeat and destructible props' dead sounds (destroy_prop).
+    media_.preload_sound("sound/effect/menu/hearthbeat_flat.ogg");
+    for (const auto& e : entities_)
+        if (e.alive && e.kind == 0 && e.model.definition && e.model.definition->health)
+            for (int variant = 1; variant <= 3; ++variant) media_.preload_sound("sound/" + e.model.name + "_dead_" + std::to_string(variant) + ".ogg");
 }
 }

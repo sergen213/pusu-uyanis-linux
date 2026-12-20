@@ -1009,6 +1009,17 @@ void Media::music(std::string_view path,bool loop){if(path.empty()){impl_->stop_
 void Media::stop_music(){impl_->stop_channel(0);impl_->stop_channel(1);}
 int Media::channel_index(SoundId id)const noexcept{for(int i=0;i<90;++i)if(id&&impl_->channels[i].id==id&&impl_->playing(i))return i;return -1;}
 void Media::preload_sound(std::string_view path,bool stream){if(stream)return;if(impl_->assets.contains(path))impl_->chunk(path);}
+void Media::preload_directory(std::string_view directory){
+    auto& s=*impl_;
+    for(const auto& path:s.assets.names(directory)){
+        const auto slash=path.find_last_of("/\\");
+        if(slash==std::string::npos||!PathEqual{}(std::string_view(path).substr(0,slash+1),directory)||path.size()<4||
+           !PathEqual{}(std::string_view(path).substr(path.size()-4),".ogg"))continue;
+        s.chunk(path);
+    }
+}
+std::size_t Media::decoded_sound_count()const noexcept{return impl_->chunks.size();}
+std::vector<std::string> Media::decoded_sounds()const{std::vector<std::string> paths;paths.reserve(impl_->chunks.size());for(const auto& [path,chunk]:impl_->chunks)paths.push_back(path);return paths;}
 void Media::pause_game(bool paused){auto& s=*impl_;if(s.pause_applied&&s.game_paused==paused)return;s.pause_applied=true;s.game_paused=paused;for(int i=0;i<90;++i)if(s.channels[i].id){if((i==1)!=paused)Mix_Pause(i);else Mix_Resume(i);}}
 void Media::listener(Vec3 position,Vec3 forward,Vec3 up){vector_check(position);vector_check(forward);vector_check(up);auto& s=*impl_;if(same(position,s.listener)&&same(forward,s.raw_forward)&&same(up,s.raw_up))return;const auto f=normalized(forward),u=normalized(up);if(dot(cross(f,u),cross(f,u))<1e-8f)throw std::runtime_error("Parallel sound listener basis");s.listener=position;s.raw_forward=forward;s.raw_up=up;s.forward=f;s.up=u;for(int i=0;i<90;++i)if(s.channels[i].id&&s.channels[i].spatial)s.spatial(i);}
 void Media::apply_settings(){auto& s=*impl_;s.settings_check();const auto& v=s.settings;if(s.applied_master==v.master_volume&&s.applied_sfx==v.sfx_volume&&s.applied_music==v.music_volume)return;

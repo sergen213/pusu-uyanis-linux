@@ -113,6 +113,9 @@ public:
     // effect a physical material can produce, every gun's shot/drop effects, the particle groups the level's
     // scripts name, destructible props' debris, and actor shadows. Read-only: no constructors run.
     std::vector<const Material*> preload_materials() const;
+    // Decodes the sounds play can start on first use (gun shots, reloads and pickup cues, a bot's dying cry,
+    // fall and sighting voice, the death heartbeat, props' blow and dead sounds) in the level's environments.
+    void preload_sounds() const;
     // Diagnostic (PUSU_LOADING_QUEUE): the script hosts' level queue.
     void debug_queue_level(std::string name, bool image, bool checkpoint) { queue_level(std::move(name), image, checkpoint); }
     void begin_movement_trace() { movement_trace_.emplace(); }
@@ -356,6 +359,8 @@ private:
     void show_save_picture(std::string_view save_name);
     void load_language();
     void dispatch_actor_events();
+    // String literals of the level's scripts and their includes (identifier characters only).
+    std::vector<std::string> script_literals() const;
     void release_position_bindings();
     enum class SnapshotPurpose { exact, checkpoint };
     void save(const std::filesystem::path&, SnapshotPurpose) const;

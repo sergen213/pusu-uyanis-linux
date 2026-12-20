@@ -1,7 +1,8 @@
 // Imported-data first-use check (exit 77 without data): every texture play shows must be loaded during the
 // loading screen. The loading callbacks record what the renderers load there (the scene they prepare, the
 // level's shaders, Game::preload_materials() and Interface::preload_quads()); afterwards every drawn object,
-// particle and HUD quad must use only those textures. Exercised: idle play after a load, the first shot of the
+// particle and HUD quad must use only those textures, and no sound may be decoded in play except material
+// hits and footsteps (Game::preload_sounds runs in the same callback). Exercised: idle play after a load, the first shot of the
 // magnum, CZ75 and uzi, a weapon drop, the first hit and death (an enemy's AI shoots the player), Enter
 // retry, a dropped-weapon pickup, and a barrel explosion.
 #include <span>
@@ -29,23 +30,28 @@ struct FirstUseCheck {
     const MaterialLibrary& materials;
     std::set<std::string> loaded;          // texture keys the renderers hold after the last load
     std::map<std::string, std::string> late; // texture key -> event and material that first needed it
+    std::set<std::string> decoded;           // sounds decoded after the last load's preparation
+    std::map<std::string, std::string> late_sounds; // sound -> event that decoded it in play
+    std::size_t decoded_count = 0;
     std::string event = "load";
     int preparations = 0;
 
     static void require(bool ok, const std::string& what) {
         if (!ok) throw std::runtime_error(what);
     }
-    // The renderers' image identity: case-insensitive, either slash, extension optional.
-    static std::string key(std::string_view name) {
+    // The renderers' image identity: case-insensitive, either slash, extension optional, plus the
+    // material's picmip and compression (one texture can be loaded once per combination).
+    static std::string key(std::string_view name, const Material& m) {
         std::string k;
         for (char c : name) k += c == '\\' ? '/' : char(c >= 'A' && c <= 'Z' ? c + 32 : c);
         if (const auto dot = k.rfind('.'); dot != k.npos && (k.rfind('/') == k.npos || dot > k.rfind('/'))) k.resize(dot);
-        return k;
+        if (k == "$whiteimage" || k == "whiteimage" || k == "yellowimage") return k;
+        return k + (m.picmip ? "|picmip" : "") + (m.compression ? "|compressed" : "");
     }
     template <class F> static void textures(const Material& m, F&& each) {
         for (const auto& pass : m.passes) {
-            if (pass.texture.kind == MaterialTextureKind::image && !pass.texture.image.empty()) each(pass.texture.image);
-            if (pass.animation) for (const auto& frame : pass.animation->frames) each(frame);
+            if (pass.texture.kind == MaterialTextureKind::image && !pass.texture.image.empty()) each(key(pass.texture.image, m));
+            if (pass.animation) for (const auto& frame : pass.animation->frames) each(key(frame, m));
         }
     }
     // Same lookup as both renderers: the epoch's constructed instance, else the context's resolution.
@@ -54,12 +60,11 @@ struct FirstUseCheck {
         return materials.resolve(name, object_context);
     }
     static bool built_in(std::string_view k) { return k == "$whiteimage" || k == "whiteimage" || k == "yellowimage"; }
-    void hold(const Material& m) { textures(m, [&](std::string_view t) { loaded.insert(key(t)); }); }
+    void hold(const Material& m) { textures(m, [&](std::string k) { loaded.insert(std::move(k)); }); }
     void use(const Material& m) {
-        textures(m, [&](std::string_view t) {
-            const auto k = key(t);
+        textures(m, [&](std::string k) {
             if (built_in(k) || loaded.contains(k) || late.contains(k)) return;
-            late.emplace(k, event + " (material " + m.name + ")");
+            late.emplace(std::move(k), event + " (material " + m.name + ")");
         });
     }
     // Game::set_loading_presenter's scene preparer, in the order game_main runs it.
@@ -74,9 +79,22 @@ struct FirstUseCheck {
         for (const auto* m : c.g.preload_materials()) c.hold(*m);
         for (const auto& q : c.ui.preload_quads())
             if (!q.font_atlas && !q.shader.empty()) c.hold(c.material(q.shader, q.shader.find("textures") != q.shader.npos));
+        c.g.preload_sounds();
+        const auto sounds = c.g.media_.decoded_sounds();
+        c.decoded = {sounds.begin(), sounds.end()};
+        c.decoded_count = sounds.size();
     }
     void observe() {
         if (g.load_pending()) return;
+        if (g.media_.decoded_sound_count() != decoded_count) {
+            for (auto& path : g.media_.decoded_sounds()) {
+                if (decoded.contains(path)) continue;
+                // Material hits and footsteps stay on first use: one short clip each, about a millisecond.
+                if (!path.starts_with("sound/material/")) late_sounds.emplace(path, event);
+                decoded.insert(std::move(path));
+            }
+            decoded_count = decoded.size();
+        }
         const auto scene = g.frame();
         for (const auto& object : scene.objects)
             use(object.material_override ? *object.material_override : material(object.material, true));
@@ -265,9 +283,11 @@ struct FirstUseCheck {
         pickup();
         enter("4");
         explosion();
-        if (late.empty()) return;
+        if (late.empty() && late_sounds.empty()) return;
         for (const auto& [texture, where] : late) std::cerr << "first use in play: " << texture << " at " << where << '\n';
-        throw std::runtime_error(std::to_string(late.size()) + " textures were not loaded with the level");
+        for (const auto& [sound, where] : late_sounds) std::cerr << "first use in play: " << sound << " at " << where << '\n';
+        throw std::runtime_error(std::to_string(late.size()) + " textures and " + std::to_string(late_sounds.size()) +
+                                 " sounds were not loaded with the level");
     }
 };
 }
