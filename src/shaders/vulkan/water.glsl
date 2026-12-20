@@ -523,7 +523,7 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     else if(debug_view==3)c=mix(vec3(1.0,0.15,0.0),vec3(0.1,1.0,0.2),confidence);
     else if(debug_view==4)c=min(glint,vec3(1.0));
     else if(debug_view==5)c=vec3(fresnel);
-    else if(debug_view==6)c=clamp(vec3(0.5+wave.z/(0.3*kWaterM),0.5+2.0*wave.xy),0.0,1.0);
+    else if(debug_view==6)c=clamp(vec3(0.5+wave.z/(0.3*kWaterM),0.5+2.0*(wave.xy+detail.yz)),0.0,1.0);
     else if(debug_view==7)c=vec3(clamp(depth/(1.0*kWaterM),0.0,1.0),directed,shore);
 
     vec4 result=vec4(pusu_encode(max(c,vec3(0.0))),1.0);

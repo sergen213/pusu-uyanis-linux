@@ -74,7 +74,7 @@ inline constexpr double idle_seconds = 12.0;
 // row of small kicks into it, the fine wake.
 inline constexpr float detail_cell_size = 1.25f;      // world units
 inline constexpr float detail_cut = 2.0f * 3.14159265f / 0.32f; // rad/m: longer waves belong to the main field
-inline constexpr float detail_viscosity = 2.5e-5f;    // m^2/s: a 6 cm ripple lasts about two seconds, 15 cm ones five
+inline constexpr float detail_viscosity = 2.5e-5f;    // m^2/s: a 6 cm ripple fades in about 1.6 s, 15 cm ones in six
 struct Kick { float x{}, y{}, amplitude{}, sigma{}; };
 struct Body { float x{}, y{}, radius{}, draft{}, vx{}, vy{}, wall{}, pad{}; };
 // water_field.comp push constants.
