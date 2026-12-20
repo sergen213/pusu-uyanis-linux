@@ -530,7 +530,9 @@ struct VulkanRenderer::State {
     void retain_named_textures(bool retain);
     void prepare_resources(const RenderScene&,std::span<const InterfaceQuad>);
     void prepare_interface_resources(std::span<const InterfaceQuad>);
-    void preload(std::span<const Material* const>,std::span<const InterfaceQuad>);
+    void preload(std::span<const Material* const>,std::span<const InterfaceQuad>,std::span<const Mesh* const>);
+    // A scene mesh's draw geometry: CPU copy, and device buffers unless it is generated geometry.
+    void admit_mesh(vk_detail::DrawGeometry&,const Mesh&,std::uint64_t geometry_generation);
     struct Predecoded { SurfacePtr surface{nullptr,SDL_FreeSurface}; DecodedLayout layout; };
     std::unordered_map<std::string,Predecoded> predecoded; // preload's worker-decoded images, consumed by admit_texture
     void prepare_level_resources(const Level&,std::uint64_t,LevelProgress,void*);

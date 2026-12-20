@@ -1007,11 +1007,12 @@ void Game::configure_corpse(Entity& e) {
 } // namespace pusu
 
 namespace pusu {
-std::vector<const Material*> Game::preload_materials() const {
-    auto result = materials_.constructed_instances();
-    std::unordered_set<const Material*> seen(result.begin(), result.end());
+Game::Preload Game::preload() {
+    Preload result;
+    result.materials = materials_.constructed_instances();
+    std::unordered_set<const Material*> seen(result.materials.begin(), result.materials.end());
     auto add = [&](std::string_view name, bool object_context) {
-        if (const auto* m = &materials_.resolve(name, object_context); seen.insert(m).second) result.push_back(m);
+        if (const auto* m = &materials_.resolve(name, object_context); seen.insert(m).second) result.materials.push_back(m);
     };
     std::vector<std::string> decals, groups;
     physical_materials_.visual_effects(decals, groups);
@@ -1029,17 +1030,45 @@ std::vector<const Material*> Game::preload_materials() const {
     for (const auto& e : entities_)
         if (e.alive && e.kind == 0 && e.model.definition && e.model.definition->health) props.push_back(e.model.name);
     std::sort(props.begin(), props.end()); props.erase(std::unique(props.begin(), props.end()), props.end());
-    std::vector<std::pair<std::string, bool>> found;
+    ParticleRuntime::Resources found;
+    // Game-built models (set_mesh): the props' dead models and every gun's dropped model.
+    std::vector<std::string> models;
     for (const auto& model : props) {
         groups.push_back(model + "_dead_group");
-        for (int variant = 1; variant <= 3; ++variant) effects_.object_materials(model + "_dead_" + std::to_string(variant), found);
+        for (int variant = 1; variant <= 3; ++variant) models.push_back(model + "_dead_" + std::to_string(variant));
     }
+    for (std::size_t gun = 1; gun < native_guns.size(); ++gun) models.push_back(std::string(native_guns[gun]) + "_dropped");
+    for (const auto& model : models) model_resources(model, found);
     std::sort(groups.begin(), groups.end()); groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
-    for (const auto& group : groups) effects_.group_materials(group, found);
-    for (const auto& [name, object_context] : found) add(name, object_context);
+    for (const auto& group : groups) effects_.group_resources(group, found);
+    for (const auto& [name, object_context] : found.materials) add(name, object_context);
+    result.meshes = std::move(found.meshes);
+    std::sort(result.meshes.begin(), result.meshes.end());
+    result.meshes.erase(std::unique(result.meshes.begin(), result.meshes.end()), result.meshes.end());
     // Actor ground shadows: update_actor_projection constructs golge, and golge_aydinlik while a shot lights it.
     add("golge", false); add("golge_aydinlik", false);
     return result;
+}
+void Game::model_resources(std::string_view object_name, ParticleRuntime::Resources& out) {
+    // build_model's caches and keys: parsed objects and meshes stay for the level, as when it builds them.
+    std::vector<std::string> pending{std::string(object_name)}, visited;
+    while (!pending.empty()) {
+        auto name = std::move(pending.back()); pending.pop_back();
+        const auto identity = key(name);
+        const auto path = "object/po/" + name + ".po";
+        if (std::find(visited.begin(), visited.end(), identity) != visited.end() || !assets_.contains_optional_game_file(path)) continue;
+        visited.push_back(identity);
+        auto object = objects_.find(identity);
+        if (object == objects_.end()) object = objects_.emplace(identity, read_object(assets_.path(path))).first;
+        for (const auto& part : object->second.parts) {
+            out.materials.emplace_back(part.shader, true); // resolve_part_material's object context
+            const auto mesh_key = key(part.mesh);
+            auto mesh = meshes_.find(mesh_key);
+            if (mesh == meshes_.end()) mesh = meshes_.emplace(mesh_key, read_runtime_mesh(assets_, "object/pm/" + part.mesh + ".pm")).first;
+            if (mesh->second) out.meshes.push_back(&*mesh->second);
+        }
+        for (const auto& attachment : object->second.attachments) pending.push_back(attachment.object);
+    }
 }
 std::vector<std::string> Game::script_literals() const {
     std::vector<std::string> literals, pending{level_name_}, scripts;

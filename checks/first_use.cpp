@@ -1,7 +1,8 @@
 // Imported-data first-use check (exit 77 without data): every texture play shows must be loaded during the
 // loading screen. The loading callbacks record what the renderers load there (the scene they prepare, the
-// level's shaders, Game::preload_materials() and Interface::preload_quads()); afterwards every drawn object,
-// particle and HUD quad must use only those textures, and no sound may be decoded in play except material
+// level's shaders, Game::preload() and Interface::preload_quads()); afterwards every drawn object,
+// particle and HUD quad must use only those textures, every drawn model must be one the renderer was given
+// then (the prepared scene or Game::preload().meshes), and no sound may be decoded in play except material
 // hits and footsteps (Game::preload_sounds runs in the same callback). Exercised: idle play after a load, the first shot of the
 // magnum, CZ75 and uzi, a weapon drop, the first hit and death (an enemy's AI shoots the player), Enter
 // retry, a dropped-weapon pickup, and a barrel explosion.
@@ -30,6 +31,8 @@ struct FirstUseCheck {
     const MaterialLibrary& materials;
     std::set<std::string> loaded;          // texture keys the renderers hold after the last load
     std::map<std::string, std::string> late; // texture key -> event and material that first needed it
+    std::set<const Mesh*> meshes;            // models the renderer holds after the last load
+    std::map<std::string, std::string> late_meshes; // model -> event that first drew it
     std::set<std::string> decoded;           // sounds decoded after the last load's preparation
     std::map<std::string, std::string> late_sounds; // sound -> event that decoded it in play
     std::size_t decoded_count = 0;
@@ -72,11 +75,16 @@ struct FirstUseCheck {
         auto& c = *static_cast<FirstUseCheck*>(context);
         ++c.preparations;
         c.loaded.clear();
+        c.meshes.clear();
         if (scene.level) for (const auto& shader : scene.level->shaders) c.hold(c.material(shader.name, false));
-        for (const auto& object : scene.objects)
+        for (const auto& object : scene.objects) {
             c.hold(object.material_override ? *object.material_override : c.material(object.material, true));
+            if (object.mesh) c.meshes.insert(object.mesh);
+        }
         for (const auto& particle : scene.particles) c.hold(c.material(particle.material, true));
-        for (const auto* m : c.g.preload_materials()) c.hold(*m);
+        const auto preload = c.g.preload();
+        for (const auto* m : preload.materials) c.hold(*m);
+        c.meshes.insert(preload.meshes.begin(), preload.meshes.end());
         for (const auto& q : c.ui.preload_quads())
             if (!q.font_atlas && !q.shader.empty()) c.hold(c.material(q.shader, q.shader.find("textures") != q.shader.npos));
         c.g.preload_sounds();
@@ -96,8 +104,14 @@ struct FirstUseCheck {
             decoded_count = decoded.size();
         }
         const auto scene = g.frame();
-        for (const auto& object : scene.objects)
+        for (const auto& object : scene.objects) {
             use(object.material_override ? *object.material_override : material(object.material, true));
+            // Generated geometry (decals, projected shadows) is rebuilt on the CPU and never uploaded once.
+            if (object.mesh && !object.geometry_generation && !meshes.contains(object.mesh)) {
+                meshes.insert(object.mesh);
+                late_meshes.emplace(std::string(object.material) + " model", event);
+            }
+        }
         for (const auto& particle : scene.particles) use(material(particle.material, true));
         for (const auto& q : ui.draw_data())
             if (!q.font_atlas && !q.shader.empty()) use(material(q.shader, q.shader.find("textures") != q.shader.npos));
@@ -283,11 +297,12 @@ struct FirstUseCheck {
         pickup();
         enter("4");
         explosion();
-        if (late.empty() && late_sounds.empty()) return;
+        if (late.empty() && late_sounds.empty() && late_meshes.empty()) return;
         for (const auto& [texture, where] : late) std::cerr << "first use in play: " << texture << " at " << where << '\n';
         for (const auto& [sound, where] : late_sounds) std::cerr << "first use in play: " << sound << " at " << where << '\n';
-        throw std::runtime_error(std::to_string(late.size()) + " textures and " + std::to_string(late_sounds.size()) +
-                                 " sounds were not loaded with the level");
+        for (const auto& [model, where] : late_meshes) std::cerr << "first use in play: " << model << " at " << where << '\n';
+        throw std::runtime_error(std::to_string(late.size()) + " textures, " + std::to_string(late_sounds.size()) +
+                                 " sounds and " + std::to_string(late_meshes.size()) + " models were not loaded with the level");
     }
 };
 }

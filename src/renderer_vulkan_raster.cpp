@@ -631,7 +631,7 @@ void VulkanRenderer::State::prepare_level_resources(const Level& next,std::uint6
     for(unsigned k=0;k<next.leaves.size();++k){leaf_culls[k]=next.leaves[k].bounds.type;if(leaf_culls[k]>=6)throw std::runtime_error("PL leaf rejected-plane cache outside table");}
     for(unsigned k=0;k<next.nodes.size();++k){node_culls[k]=next.nodes[k].bounds.type;if(node_culls[k]>=6)throw std::runtime_error("PL node rejected-plane cache outside table");for(auto child:next.nodes[k].children){if(child>=0)node_parents.at(child)=int(k);else leaf_parents.at(~child)=int(k);}}
 }
-void VulkanRenderer::State::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> quads) {
+void VulkanRenderer::State::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> quads,std::span<const Mesh* const> meshes) {
     LoadingTraceScope trace_scope{"vk preload",0};
     // Decoding is the slow part of an admission (hundreds of ms for a large interface image): decode
     // every missing texture on worker threads first; the admissions below then only upload.
@@ -664,6 +664,25 @@ void VulkanRenderer::State::preload(std::span<const Material* const> materials,s
     // Textures land in the image cache (kept for the scene); pass materials are rebuilt cheaply on use.
     for(const auto* material:materials){service_window();admit_material(*material);}
     for(const auto& q:quads){service_window();if(q.font_atlas)admit_texture(q.shader,false,false,true);else resolve_material(*this,q.shader,q.shader.find("textures")!=std::string_view::npos);}
+    // Models play spawns later (debris, shells, magazines, dropped guns, dead props): upload them now, kept
+    // like a mesh that left the scene, so their first appearance does not wait for the GPU in an upload.
+    for(const auto* mesh:meshes) {
+        if(mesh_ids.contains(mesh))continue;
+        service_window();
+        const auto id=std::uint32_t(geometry.size());geometry.emplace_back();mesh_ids.emplace(mesh,id);
+        auto& g=geometry[id];admit_mesh(g,*mesh,0);g.absent=true;
+    }
+}
+void VulkanRenderer::State::admit_mesh(vk_detail::DrawGeometry& g,const Mesh& mesh,std::uint64_t geometry_generation) {
+    g.content_signature=geometry_generation?0:mesh_signature(mesh);
+    // Generated projectors/decals retain only CPU admission; frame-owned ranges
+    // are published after retirement, never copied through immutable staging.
+    if(g.vertices.handle||g.indices.handle){wait_idle();destroy_buffer(g.vertices);destroy_buffer(g.indices);}
+    g.identity.generation=generation;g.identity.object=reinterpret_cast<std::uintptr_t>(&mesh);g.identity.geometry_generation=geometry_generation;g.primitive=mesh.primitive;g.bounds=mesh.bounds;g.indices16.assign(mesh.indices.begin(),mesh.indices.end());
+    g.final_pose.resize(mesh.positions.size());for(unsigned k=0;k<g.final_pose.size();++k){g.final_pose[k]={mesh.positions[k],mesh.texcoords[k],{},mesh.normals[k],{1,1,1,1}};}
+    g.final_vertices={};g.index_range={};g.payload_signature=0;
+    if(!geometry_generation){g.vertices=immutable_buffer(*this,std::span<const RenderVertex>(g.final_pose),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);g.indices=immutable_buffer(*this,std::span<const std::uint16_t>(g.indices16),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);}
+    g.topology_signature=hash_bytes(std::as_bytes(std::span(g.indices16)));
 }
 void VulkanRenderer::State::prepare_interface_resources(std::span<const InterfaceQuad> quads) {
     // Loading borrows UI only: retain world/source identities until a real scene preparation replaces them.
@@ -710,15 +729,7 @@ void VulkanRenderer::State::prepare_resources(const RenderScene& scene,std::span
         if(!changed)continue;
         if(found==mesh_ids.end()){auto id=std::uint32_t(geometry.size());geometry.emplace_back();found=mesh_ids.emplace(object.mesh,id).first;}
         auto& g=geometry[found->second];g.present_revision=prepare_revision;
-        g.content_signature=object.geometry_generation?0:mesh_signature(*object.mesh);
-        // Generated projectors/decals retain only CPU admission; frame-owned ranges
-        // are published after retirement, never copied through immutable staging.
-        if(g.vertices.handle||g.indices.handle){wait_idle();destroy_buffer(g.vertices);destroy_buffer(g.indices);}
-        g.identity.generation=generation;g.identity.object=reinterpret_cast<std::uintptr_t>(object.mesh);g.identity.geometry_generation=object.geometry_generation;g.primitive=object.mesh->primitive;g.bounds=object.mesh->bounds;g.indices16.assign(object.mesh->indices.begin(),object.mesh->indices.end());
-        g.final_pose.resize(object.mesh->positions.size());for(unsigned k=0;k<g.final_pose.size();++k){g.final_pose[k]={object.mesh->positions[k],object.mesh->texcoords[k],{},object.mesh->normals[k],{1,1,1,1}};}
-        g.final_vertices={};g.index_range={};g.payload_signature=0;
-        if(!object.geometry_generation){g.vertices=immutable_buffer(*this,std::span<const RenderVertex>(g.final_pose),VK_BUFFER_USAGE_VERTEX_BUFFER_BIT|VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);g.indices=immutable_buffer(*this,std::span<const std::uint16_t>(g.indices16),VK_BUFFER_USAGE_INDEX_BUFFER_BIT);}
-        g.topology_signature=hash_bytes(std::as_bytes(std::span(g.indices16)));
+        admit_mesh(g,*object.mesh,object.geometry_generation);
     }
     for(auto& particle:scene.particles)resolve_material(*this,particle.material);
     prepare_interface_resources(quads);

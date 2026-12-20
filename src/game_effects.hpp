@@ -42,12 +42,16 @@ public:
     ParticleRuntime& operator=(const ParticleRuntime&) = delete;
     void create(std::string_view name, std::string_view definition, bool active,
                 Vec3 position, Vec3 emitter_size);
-    // Read-only (no constructors run, nothing cached): every material a particle group can draw, as
-    // (shader, object context): its sprite shaders and the part shaders of the models its systems spawn.
-    // Unknown groups add nothing.
-    void group_materials(std::string_view definition, std::vector<std::pair<std::string, bool>>& out) const;
-    // Read-only: the part shaders of an object model and of its attachments.
-    void object_materials(std::string_view object, std::vector<std::pair<std::string, bool>>& out) const;
+    // What a particle group can draw: materials as (shader, object context) (its sprite shaders and the part
+    // shaders of the models its systems spawn) and those models' meshes. No constructors run; the meshes
+    // load into the runtime's mesh cache, the one creating the group uses. Unknown groups add nothing.
+    struct Resources {
+        std::vector<std::pair<std::string, bool>> materials;
+        std::vector<const Mesh*> meshes;
+    };
+    void group_resources(std::string_view definition, Resources& out) const;
+    // The same for one object model and its attachments.
+    void object_resources(std::string_view object, Resources& out) const;
     // Original engine callers may also supply direction and two world-plane
     // sprite axes. Script create_particle_system leaves all three absent.
     void create(std::string_view name, std::string_view definition, bool active,

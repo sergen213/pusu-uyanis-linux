@@ -512,7 +512,8 @@ public:
     void render(const pusu::RenderScene& scene,std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->render(scene,quads);else gl_->render(scene,quads);}
     void render_loading(std::span<const pusu::InterfaceQuad> quads){take_window();if(vulkan_)vulkan_->render_loading(quads);else gl_->render_loading(quads);}
     void prepare_loading(std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->prepare_loading(quads);else gl_->prepare_loading(quads);}
-    void preload(std::span<const pusu::Material* const> materials,std::span<const pusu::InterfaceQuad> quads){if(vulkan_)vulkan_->preload(materials,quads);else gl_->preload(materials,quads);}
+    // OpenGL buffers its uploads without waiting for the GPU: it takes no meshes.
+    void preload(std::span<const pusu::Material* const> materials,std::span<const pusu::InterfaceQuad> quads,std::span<const pusu::Mesh* const> meshes){if(vulkan_)vulkan_->preload(materials,quads,meshes);else gl_->preload(materials,quads);}
     bool present(bool loading=false){
         take_window();
         if(vulkan_)return vulkan_->present();
@@ -1667,8 +1668,10 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
             state.renderer.prepare(scene, {});
             pusu::loading_trace("scene_preparer prepared");
             // Everything play can show later (the level's constructed materials: effects, decals, props;
-            // every HUD panel, hit mask, crosshair, scope and font) loads now, under the picture.
-            state.renderer.preload(state.game.preload_materials(), state.interface.preload_quads());
+            // every HUD panel, hit mask, crosshair, scope and font; the models effects spawn) loads now,
+            // under the picture.
+            const auto preload = state.game.preload();
+            state.renderer.preload(preload.materials, state.interface.preload_quads(), preload.meshes);
             state.game.preload_sounds();
             pusu::loading_trace("scene_preparer preloaded");
             state.renderer.prepare_reflections(scene, bsp_path);

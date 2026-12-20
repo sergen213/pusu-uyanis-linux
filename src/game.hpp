@@ -109,10 +109,16 @@ public:
     };
     // A level or save load is queued for the next update.
     bool load_pending() const noexcept { return !pending_level_.empty(); }
-    // Every material play can show in this level: the level's constructed materials, every decal and impact
-    // effect a physical material can produce, every gun's shot/drop effects, the particle groups the level's
-    // scripts name, destructible props' debris, and actor shadows. Read-only: no constructors run.
-    std::vector<const Material*> preload_materials() const;
+    // Everything play can show in this level, for the renderer to load under the loading picture: the level's
+    // constructed materials, every decal and impact effect a physical material can produce, every gun's
+    // shot/drop effects, the particle groups the level's scripts name, destructible props' debris, actor
+    // shadows, and the meshes of the models those effects, dead props and dropped guns spawn. No
+    // constructors run (game logic unchanged); meshes load into the caches play takes them from.
+    struct Preload {
+        std::vector<const Material*> materials;
+        std::vector<const Mesh*> meshes;
+    };
+    Preload preload();
     // Decodes the sounds play can start on first use (gun shots, reloads and pickup cues, a bot's dying cry,
     // fall and sighting voice, the death heartbeat, props' blow and dead sounds) in the level's environments.
     void preload_sounds() const;
@@ -361,6 +367,8 @@ private:
     void dispatch_actor_events();
     // String literals of the level's scripts and their includes (identifier characters only).
     std::vector<std::string> script_literals() const;
+    // A game-built model's part materials and meshes (build_model's caches), with its attachments.
+    void model_resources(std::string_view object_name, ParticleRuntime::Resources& out);
     void release_position_bindings();
     enum class SnapshotPurpose { exact, checkpoint };
     void save(const std::filesystem::path&, SnapshotPurpose) const;

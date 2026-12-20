@@ -860,7 +860,7 @@ void ParticleRuntime::State::rebuild() {
 ParticleRuntime::ParticleRuntime(AssetStore& assets, const MaterialLibrary& materials)
     : state_(std::make_unique<State>(assets, materials)) {}
 ParticleRuntime::~ParticleRuntime() = default;
-void ParticleRuntime::group_materials(std::string_view definition, std::vector<std::pair<std::string, bool>>& out) const {
+void ParticleRuntime::group_resources(std::string_view definition, Resources& out) const {
     const auto group = asset_name(definition, "particle/group/", ".txt");
     if (!state_->assets.contains_optional_game_file(group)) return;
     authored_lines(state_->assets.text(group), [&](std::span<const std::string_view> words) {
@@ -870,12 +870,12 @@ void ParticleRuntime::group_materials(std::string_view definition, std::vector<s
         if (!state_->assets.contains(path)) return;
         // load_template's constructions: sprites in world context, model parts (load_object) in object context.
         for (const auto& construction : parse_definition(state_->assets.text(path)).constructions) {
-            if (construction.object) object_materials(construction.name, out);
-            else if (construction.name != "no_shader") out.emplace_back(construction.name, false);
+            if (construction.object) object_resources(construction.name, out);
+            else if (construction.name != "no_shader") out.materials.emplace_back(construction.name, false);
         }
     });
 }
-void ParticleRuntime::object_materials(std::string_view object, std::vector<std::pair<std::string, bool>>& out) const {
+void ParticleRuntime::object_resources(std::string_view object, Resources& out) const {
     std::vector<std::string> pending{asset_name(object, "object/po/", ".po")}, visited;
     while (!pending.empty()) {
         auto path = std::move(pending.back());
@@ -884,7 +884,14 @@ void ParticleRuntime::object_materials(std::string_view object, std::vector<std:
             !state_->assets.contains_optional_game_file(path)) continue;
         const auto model = read_object(state_->assets.path(path));
         visited.push_back(std::move(path));
-        for (const auto& part : model.parts) out.emplace_back(part.shader, true);
+        for (const auto& part : model.parts) {
+            out.materials.emplace_back(part.shader, true);
+            // load_object's mesh cache and keys.
+            const auto mesh_name = asset_name(part.mesh, "object/pm/", ".pm");
+            auto found = state_->meshes.find(mesh_name);
+            if (found == state_->meshes.end()) found = state_->meshes.emplace(mesh_name, read_runtime_mesh(state_->assets, mesh_name)).first;
+            if (found->second) out.meshes.push_back(&*found->second);
+        }
         for (const auto& attachment : model.attachments) pending.push_back(asset_name(attachment.object, "object/po/", ".po"));
     }
 }

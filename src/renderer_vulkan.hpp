@@ -39,8 +39,8 @@ public:
     // Loads the loading picture's textures without drawing (the loading hold keeps presenting).
     void prepare_loading(std::span<const InterfaceQuad>);
     // Loads everything these materials and interface quads need now (under the loading picture),
-    // so play never decodes a texture on first use.
-    void preload(std::span<const Material* const>,std::span<const InterfaceQuad>);
+    // and uploads these meshes, so play never decodes a texture or uploads a model on first use.
+    void preload(std::span<const Material* const>,std::span<const InterfaceQuad>,std::span<const Mesh* const> meshes={});
     // A load that keeps the last game frame on screen (private checkpoints): composes that frame
     // again for present(), which then holds it like a loading picture. False if it is gone.
     bool render_held_frame();
