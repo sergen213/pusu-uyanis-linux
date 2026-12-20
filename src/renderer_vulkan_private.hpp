@@ -479,6 +479,11 @@ struct VulkanRenderer::State {
     std::array<std::vector<vk_detail::Acceleration>,2> blas;
     // Per BLAS: geometry id << 32 | which instance of that geometry (see prepare_acceleration).
     std::array<std::vector<std::uint64_t>,2> blas_keys;
+    // prepare_acceleration's reused scratch for the BLAS remap (no per-frame allocation).
+    std::vector<std::uint64_t> blas_next_keys;
+    std::vector<std::uint32_t> blas_occurrences; // per geometry id, zero between frames
+    std::unordered_map<std::uint64_t,std::uint32_t> blas_previous;
+    std::vector<vk_detail::Acceleration> blas_next;
     std::array<vk_detail::Acceleration,2> tlas;
     std::array<vk_detail::Buffer,2> tlas_instances;
     // Characters and props only (binding 13): object-shadow rays never walk the level.

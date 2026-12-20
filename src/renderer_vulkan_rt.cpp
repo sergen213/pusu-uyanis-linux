@@ -203,22 +203,28 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
     // A structure follows its geometry (the k-th instance of it this frame), not its place in
     // the instance list: a muzzle flash or debris model that appears or vanishes shifts every
     // later instance, which otherwise re-admitted and rebuilt all of their BLAS each shot.
+    // Every frame: no allocation, and nothing moves while the instance list keeps its geometry order.
     {
         auto& keys=blas_keys[frame_index];
-        std::unordered_map<std::uint64_t,std::uint32_t> previous;previous.reserve(keys.size());
-        for(std::uint32_t k=0;k<keys.size();++k)previous.emplace(keys[k],k);
-        std::unordered_map<std::uint32_t,std::uint32_t> occurrences;
-        std::vector<std::uint64_t> next_keys(prepared_instances.size());
-        std::vector<Acceleration> next(prepared_instances.size());
+        auto& next_keys=blas_next_keys;next_keys.resize(prepared_instances.size());
+        blas_occurrences.resize(geometry.size(),0);
         for(std::uint32_t k=0;k<prepared_instances.size();++k) {
             const auto geometry_id=prepared_instances[k].geometry;
-            next_keys[k]=std::uint64_t(geometry_id)<<32|occurrences[geometry_id]++;
-            if(const auto found=previous.find(next_keys[k]);found!=previous.end()) {
-                next[k]=std::move(structures[found->second]);previous.erase(found);
-            }
+            next_keys[k]=std::uint64_t(geometry_id)<<32|blas_occurrences[geometry_id]++;
         }
-        for(const auto& [key,index]:previous)release(structures[index]);
-        structures=std::move(next);keys=std::move(next_keys);
+        for(const auto& instance:prepared_instances)blas_occurrences[instance.geometry]=0;
+        if(next_keys!=keys||structures.size()!=keys.size()) {
+            auto& previous=blas_previous;previous.clear();previous.reserve(keys.size());
+            for(std::uint32_t k=0;k<keys.size()&&k<structures.size();++k)previous.emplace(keys[k],k);
+            auto& next=blas_next;next.clear();next.resize(prepared_instances.size());
+            for(std::uint32_t k=0;k<prepared_instances.size();++k)
+                if(const auto found=previous.find(next_keys[k]);found!=previous.end()) {
+                    next[k]=std::move(structures[found->second]);previous.erase(found);
+                }
+            for(const auto& [key,index]:previous)release(structures[index]);
+            for(std::size_t k=keys.size();k<structures.size();++k)release(structures[k]);
+            structures.swap(next);next.clear();keys.swap(next_keys);
+        }
     }
     auto grow=[&](Buffer& buffer,VkDeviceSize bytes,VkBufferUsageFlags usage,VkMemoryPropertyFlags memory) {
         bytes=std::max<VkDeviceSize>(bytes,16);
