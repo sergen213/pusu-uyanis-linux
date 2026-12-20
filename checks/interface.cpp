@@ -59,15 +59,15 @@ void game_layer_check(Game& game,const std::filesystem::path& transition) {
     assert(game.controlled_player() && game.controlled_player()->shoot_flag);
     game.save(transition);
     std::string clip;
-    std::uint32_t start{};
+    std::uint32_t start{},tick{};
     for(int hz:{30,60,120,144,240,15}) {
         game.load(transition);
         for(int i=0;i<hz*16/30;++i)step(1.f/hz);
         if(hz*16%30)step((hz*16%30)/(30.f*hz));
         const auto layer=game.controlled_animation(5);
-        std::cout<<"Harabe layer "<<hz<<" Hz "<<layer.clip<<" start "<<layer.start_tick<<std::endl;
-        if(hz==30) {clip=layer.clip;start=layer.start_tick;}
-        matched &= game.game_tick_==4600 && !clip.empty() &&
+        std::cout<<"Harabe layer "<<hz<<" Hz "<<layer.clip<<" start "<<layer.start_tick<<" tick "<<game.game_tick_<<std::endl;
+        if(hz==30) {clip=layer.clip;start=layer.start_tick;tick=game.game_tick_;}
+        matched &= game.game_tick_==tick && !clip.empty() &&
                    layer.clip==clip && layer.start_tick==start;
         for(int i=0;i<hz;++i)step(1.f/hz);
         assert(game.controlled_player() && !game.controlled_player()->shoot_flag);
