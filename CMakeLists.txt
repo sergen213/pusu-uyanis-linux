@@ -458,6 +458,12 @@ if(BUILD_TESTING)
         "[ -n \"$PUSU_ASSET_ROOT\" ] && [ -n \"$PUSU_GPU_CHECKS\" ] || exit 77; exec \"$1\" -B \"$2\" \"$0\" \"$PUSU_ASSET_ROOT\""
         "$<TARGET_FILE:pusu-game>" "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/checks/play_flicker.py")
     set_tests_properties(play_flicker PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    # GPU: repeated shots with ray-traced lighting and the muzzle light never make the renderer upload
+    # (and wait for the GPU) again. Builds a probe from this build tree; private virtual KWin.
+    add_test(NAME shot_hitch COMMAND sh -c
+        "[ -n \"$PUSU_ASSET_ROOT\" ] && [ -n \"$PUSU_GPU_CHECKS\" ] || exit 77; exec \"$0\" -B \"$1\" --check --build \"$2\" --data \"$PUSU_ASSET_ROOT\""
+        "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/checks/shot_hitch.py" "${CMAKE_BINARY_DIR}")
+    set_tests_properties(shot_hitch PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     # Ragdolls switched off and on mid-level from the in-game settings.
     add_executable(check_ragdoll_switch checks/ragdoll_switch.cpp)
     target_link_libraries(check_ragdoll_switch PRIVATE pusu_runtime)

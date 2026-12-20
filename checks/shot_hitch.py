@@ -5,7 +5,8 @@ pass: its length and stage breakdown (PUSU_STALL_LOG), whether a shot was fired,
 counts of Vulkan host waits, allocations, pipeline creations, submissions and acceleration-structure builds (main
 thread only). Writes frames.csv, game.log, gpu.csv (Vulkan) and report.json with per-shot spikes.
 
-Build the probe once with --make-probe, then run cases with --probe (the compile does not fit a GPU run's time limit).
+Build the probe once with --make-probe, then run cases with --probe and --sample for stack profiles.
+--check is the regression test (ctest shot_hitch): repeated shots must not make the Vulkan renderer upload synchronously.
 """
 import argparse
 import csv
@@ -16,6 +17,8 @@ import re
 import shutil
 import statistics
 import struct
+import sys
+import time
 import collections
 import subprocess
 import tempfile
@@ -263,10 +266,13 @@ DRIVER = r"""
                 }
                 seen.swap(current);
                 const auto& c = shot_probe::counts;
-                std::fprintf(stderr, "SH %d %d %d %d %d %d %u %u %zu %zu %.2f %u %.2f %u %.2f %u %.2f %u %u %u %u %u\n",
+                // Ray-traced effect lights (muzzle flashes, explosions) of the last drawn frame.
+                const unsigned effects = renderer.vulkan() ? renderer.vulkan()->level_lighting().effect_lights : 0u;
+                std::fprintf(stderr, "SH %d %d %d %d %d %d %u %u %zu %zu %.2f %u %.2f %u %.2f %u %.2f %u %u %u %u %u %u\n",
                              frame++, phase, int(fire), int(shot), magazine, weapon, flash, lights,
                              scene.particles.size(), scene.objects.size(), c.wait_ms, c.waits, c.idle_ms, c.idles,
-                             c.pipeline_ms, c.pipelines, c.alloc_ms, c.allocs, c.submits, c.blas, c.tlas, c.as_created);
+                             c.pipeline_ms, c.pipelines, c.alloc_ms, c.allocs, c.submits, c.blas, c.tlas, c.as_created,
+                             effects);
                 shot_probe::counts = {};
                 shot_probe::dump_samples(std::uint32_t(frame));
             }
@@ -278,7 +284,7 @@ FIRE_EDIT = ('input.fire = down("fire")', 'input.fire = held_actions.count("fire
 
 SH_FIELDS = ["frame", "phase", "fire", "shot", "magazine", "weapon", "flash", "lights", "particles", "objects",
              "wait_ms", "waits", "idle_ms", "idles", "pipeline_ms", "pipelines", "alloc_ms", "allocs", "submits",
-             "blas", "tlas", "as_created"]
+             "blas", "tlas", "as_created", "effects"]
 
 
 def parse(text):
@@ -387,12 +393,95 @@ def profile(out, rows, limit):
     return {"hitch_samples": n_hitch, "ordinary_samples": n_ordinary, "top": top[:25]}
 
 
+# Regression check: the owner's Vulkan ray-traced setup (Balanced, FSR Quality) with the muzzle/explosion light on,
+# chapter 2 magnum.
+CHECK_SETTINGS = {"renderer": "vulkan", "fullscreen": "0", "vsync": "0", "gamepad": "0", "msaa": "0", "anisotropy": "16",
+                  "render_scale": "67", "bloom": "1", "ray_tracing": "1", "ray_shadows": "1", "ray_reflections": "1",
+                  "ray_ao": "1", "ray_gi": "1", "ray_gi_filter": "1", "ray_contacts": "1", "ray_area_lights": "1",
+                  "ray_ao_filter": "1", "ray_caster_shadows": "1", "ray_dynamic_lights": "1", "lighting_bounce": "1",
+                  "rt_quality": "2", "rt_samples": "2", "fsr_quality": "quality", "fsr_upscale": "1",
+                  "fsr_frame_generation": "0", "hdr_tonemapping": "1", "auto_exposure": "0", "virtual_light_enabled": "1",
+                  "virtual_light_elevation": "30", "enhanced_ui": "1", "ragdolls": "1", "water_quality": "1"}
+
+
+def check(args):
+    """Fail when shots that throw debris keep making the renderer upload synchronously (a GPU drain each time).
+
+    Counts main-thread queue submissions beyond the frame's own over the second half of the shots, when every
+    debris model has been seen before; requires that debris did reappear and that the muzzle light was traced.
+    """
+    width, height = 1920, 1080
+    with tempfile.TemporaryDirectory(prefix="pusu-shot-hitch-") as tmp:
+        root = Path(tmp)
+        (root / "probe").mkdir()
+        probe = build_probe(args.build.resolve(), root / "probe", DRIVER, prefix=PREFIX, wraps=WRAPS, edits=[FIRE_EDIT])
+        settings = root / "settings.ini"
+        settings.write_text("".join(f"{k}={v}\n" for k, v in dict(CHECK_SETTINGS, width=width, height=height).items()))
+        sock = f"pusu-shot-hitch-{os.getpid()}"
+        env = dict(os.environ, KWIN_SOCKET=sock, KWIN_HOME=str(root / "kwin"), TMPDIR=str(root), PUSU_STALL_LOG="0.0001",
+                   PUSU_SH_SHOTS="30", PUSU_SH_HOLD="90", PUSU_SH_GAP="700", PUSU_SH_SELECT="", PUSU_SH_LOAD="",
+                   PUSU_SH_SAMPLE_HZ="0")
+        for key in ("PUSU_GPU_CSV", "VK_INSTANCE_LAYERS", "VK_LOADER_LAYERS_ENABLE"):
+            env.pop(key, None)
+        kwin = Path(__file__).resolve().parent / "private_kwin.sh"
+        log = os.environ.get("PUSU_GPU_RUN_LOG")
+        def note(text):
+            if log:
+                with open(log, "a") as f:
+                    f.write(f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} shot_hitch {text} socket {sock} {width}x{height}\n")
+                    f.flush(); os.fsync(f.fileno())
+        note("start")
+        proc = subprocess.Popen(["bash", str(kwin), str(width), str(height), "1", str(probe), "--data", str(args.data.resolve()),
+                                 "--chapter", "2", "--settings", str(settings)], env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
+        try:
+            output = proc.communicate(timeout=170)[0]
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, 9)
+            output = proc.communicate()[0]
+        finally:
+            try:
+                os.killpg(proc.pid, 9)
+            except ProcessLookupError:
+                pass
+            note("end")
+        if args.out:
+            args.out.mkdir(parents=True, exist_ok=True)
+            (args.out / "game.log").write_text(output)
+    rows = [r for r in parse(output) if r["phase"] in (2, 3)]
+    shots = [r["frame"] for r in rows if r["shot"]]
+    if len(shots) < 16:
+        print(f"shot_hitch: only {len(shots)} shots were fired; the scenario did not play", file=sys.stderr)
+        return 1
+    half = shots[len(shots) // 2]
+    returns = {int(line.split()[1]) for line in output.splitlines()
+               if line.startswith("SHM ") and " new " in line and " gen=0 " in line and int(line.split()[1]) >= half}
+    late = [r for r in rows if r["frame"] >= half]
+    per_frame = statistics.median(r["submits"] for r in rows)
+    uploads = sum(max(0, r["submits"] - per_frame) for r in late)
+    by_frame = {r["frame"]: r for r in rows}
+    # Level fires are effect lights too: the shot must add one over the frames just before it.
+    def effects(f):
+        return by_frame.get(f, {}).get("effects", 0)
+    lit = sum(max(effects(f + k) for k in range(5)) > min(effects(f - k) for k in range(1, 4)) for f in shots)
+    print(f"shot_hitch: {len(shots)} shots, {lit} with a traced muzzle light; second half: debris reappeared in "
+          f"{len(returns)} frames, {uploads:g} synchronous uploads (limit 1)")
+    if lit < 0.8 * len(shots):
+        print("shot_hitch: the muzzle light was not traced on most shots", file=sys.stderr)
+        return 1
+    if len(returns) < 3:
+        print("shot_hitch: too few debris reappearances to judge", file=sys.stderr)
+        return 1
+    return 0 if uploads <= 1 else 1
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--data", type=Path)
     parser.add_argument("--out", type=Path, help="New evidence directory")
     parser.add_argument("--make-probe", type=Path, help="Only build the probe executable at this new directory")
+    parser.add_argument("--check", action="store_true", help="Regression check in its own private KWin (exit 1 on hitches)")
     parser.add_argument("--probe", type=Path, help="Probe executable built by --make-probe")
     parser.add_argument("--chapter", default="2")
     parser.add_argument("--base-settings", type=Path, default=Path.home() / ".config/pusu/settings.ini",
@@ -407,6 +496,8 @@ def main():
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="Settings overrides")
     parser.add_argument("--sample", type=int, default=0, metavar="HZ", help="Sample main-thread stacks at HZ")
     args = parser.parse_args()
+    if args.check:
+        sys.exit(check(args))
     if args.make_probe:
         args.make_probe.mkdir(parents=True)
         binary = build_probe(args.build.resolve(), args.make_probe.resolve(), DRIVER, prefix=PREFIX, wraps=WRAPS,
