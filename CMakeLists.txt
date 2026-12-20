@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(pusu_linux VERSION 0.2.1 LANGUAGES CXX)
+project(pusu_linux VERSION 0.3.0 LANGUAGES CXX)
 # The version the game reports and the updater compares. Update checks build a second
 # copy with a higher value to stand in for the next release.
 set(PUSU_VERSION "${PROJECT_VERSION}" CACHE STRING "Version reported by the game and updater")

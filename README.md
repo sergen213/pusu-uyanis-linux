@@ -17,12 +17,12 @@ The AppImage includes restored menu and HUD artwork, not the game. You need your
 
 ## Download
 
-Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Version 0.2.1 includes libmsi, libgcab, SDL2, SDL3, SDL2_image, SDL2_mixer, FFmpeg 6, GLEW and libsquish. You don't need to install these separately.
+Download the Linux x86-64 AppImage and `SHA256SUMS` from [GitHub Releases](https://github.com/sergen213/pusu-uyanis-linux/releases). Version 0.3.0 includes libmsi, libgcab, SDL2, SDL3, SDL2_image, SDL2_mixer, FFmpeg 6, GLEW and libsquish. You don't need to install these separately.
 
 ```sh
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x Pusu-Linux-0.2.1-x86_64.AppImage
-./Pusu-Linux-0.2.1-x86_64.AppImage
+chmod +x Pusu-Linux-0.3.0-x86_64.AppImage
+./Pusu-Linux-0.3.0-x86_64.AppImage
 ```
 
 **Already installed?** Newer versions install from inside the game: AYARLAR › YENİ SÜRÜM. **Coming from 0.2.1?** Its built-in updater cannot install this version: download the new AppImage once and run it. It updates your installation (your saves, settings and imported data stay) and starts the game; from then on updates happen inside the game.
