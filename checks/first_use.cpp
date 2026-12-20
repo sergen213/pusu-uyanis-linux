@@ -2,8 +2,8 @@
 // loading screen. The loading callbacks record what the renderers load there (the scene they prepare, the
 // level's shaders, Game::preload() and Interface::preload_quads()); afterwards every drawn object,
 // particle and HUD quad must use only those textures, every drawn model must be one the renderer was given
-// then (the prepared scene or Game::preload().meshes), and no sound may be decoded in play except material
-// hits and footsteps (Game::preload_sounds runs in the same callback). Exercised: idle play after a load, the first shot of the
+// then (the prepared scene or Game::preload().meshes), and no sound may be decoded in play
+// (Game::preload_sounds runs in the same callback). Exercised: idle play after a load, the first shot of the
 // magnum, CZ75 and uzi, a weapon drop, the first hit and death (an enemy's AI shoots the player), Enter
 // retry, a dropped-weapon pickup, and a barrel explosion.
 #include <span>
@@ -97,8 +97,7 @@ struct FirstUseCheck {
         if (g.media_.decoded_sound_count() != decoded_count) {
             for (auto& path : g.media_.decoded_sounds()) {
                 if (decoded.contains(path)) continue;
-                // Material hits and footsteps stay on first use: one short clip each, about a millisecond.
-                if (!path.starts_with("sound/material/")) late_sounds.emplace(path, event);
+                late_sounds.emplace(path, event);
                 decoded.insert(std::move(path));
             }
             decoded_count = decoded.size();

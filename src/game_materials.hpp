@@ -58,6 +58,10 @@ public:
     void set_level(const Level*);
     // Every decal shader and hit-particle group any physical material can produce (read-only).
     void visual_effects(std::vector<std::string>& decal_shaders, std::vector<std::string>& particle_groups) const;
+    // Every sound a surface with this shader (or physical material) can play, as environment_sound's
+    // (category, object, name): its hit sounds and its footstep, jump, landing and death-fall sounds.
+    struct SoundRef { std::string category, object, name; };
+    void sounds(std::string_view shader_or_material, std::vector<SoundRef>& out) const;
     // Original 004259a0 transient projection: supplied center, depth 20.
     // Requires set_level; no persistent decals, sounds or particles are created.
     // Borrow batches[0..active_batches) until the next projection or destruction.

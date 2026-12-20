@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cctype>
+#include <tuple>
 #include <bit>
 #include <chrono>
 #include <cstdarg>
@@ -1098,22 +1099,37 @@ void Game::preload_sounds() const {
         else if (literal.find("small") != literal.npos) environments[1] = true;
         else if (literal.find("large") != literal.npos) environments[2] = true;
     }
-    constexpr std::array<std::string_view, 3> folders{"outdoor", "indoor_small", "indoor_large"};
-    std::vector<std::string> voices;
-    for (const auto& actor : actors_.actors()) if (!actor.ai.see_player_sound.empty()) voices.push_back(actor.ai.see_player_sound);
-    for (std::size_t environment = 0; environment != folders.size(); ++environment) {
-        if (!environments[environment]) continue;
-        const auto folder = std::string(folders[environment]) + "/";
-        // Pickup and zoom cues, every gun's shot and reload, a bot's dying cry and fall, its sighting voice.
-        media_.preload_directory("sound/gun/" + folder);
-        for (std::size_t gun = 1; gun < native_guns.size(); ++gun) media_.preload_directory("sound/gun/" + folder + std::string(native_guns[gun]) + "/");
-        media_.preload_directory("sound/bot/" + folder);
-        media_.preload_directory("sound/bot/" + folder + "die_fall/");
-        for (const auto& voice : voices) media_.preload_directory("sound/bot/" + folder + voice + "/");
-        // Destructible props' blow (damage_entity).
-        for (const auto& e : entities_)
-            if (e.alive && e.kind == 0 && e.model.definition && e.model.definition->blow_sound)
-                media_.preload_directory("sound/effect/" + folder + *e.model.definition->blow_sound + "/");
+    // environment_sound's (category, object, name) of what play can start: pickup and zoom cues, every
+    // gun's shot and reload, a bot's dying cry and sighting voice, props' blow, and every hit, footstep,
+    // jump, landing and death-fall sound of the physical materials of the level's surfaces and models.
+    std::vector<PhysicalMaterials::SoundRef> sounds;
+    for (const auto* cue : {"pistol_taken", "rifle_taken", "ammo_taken", "medikit_taken", "zoom"}) sounds.push_back({"gun", "", cue});
+    for (std::size_t gun = 1; gun < native_guns.size(); ++gun)
+        for (const auto* name : {"shoot", "reload"}) sounds.push_back({"gun", std::string(native_guns[gun]), name});
+    sounds.push_back({"bot", "", "dying"});
+    for (const auto& actor : actors_.actors())
+        if (!actor.ai.see_player_sound.empty()) sounds.push_back({"bot", actor.ai.see_player_sound, "see_player"});
+    std::vector<std::string_view> shaders;
+    if (level_) for (const auto& shader : level_->shaders) shaders.push_back(shader.name);
+    const auto parts = [&](auto&& self, const Entity::Model& model) -> void {
+        for (const auto& part : model.parts) shaders.push_back(part.shader);
+        for (const auto& linked : model.linked) self(self, linked);
+    };
+    for (const auto& e : entities_) {
+        if (!e.alive) continue;
+        parts(parts, e.model);
+        if (e.kind == 0 && e.model.definition && e.model.definition->blow_sound)
+            sounds.push_back({"effect", *e.model.definition->blow_sound, "blow"});
+    }
+    std::sort(shaders.begin(), shaders.end()); shaders.erase(std::unique(shaders.begin(), shaders.end()), shaders.end());
+    for (const auto shader : shaders) physical_materials_.sounds(shader, sounds);
+    std::sort(sounds.begin(), sounds.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.category, a.object, a.name) < std::tie(b.category, b.object, b.name); });
+    sounds.erase(std::unique(sounds.begin(), sounds.end(), [](const auto& a, const auto& b) {
+        return a.category == b.category && a.object == b.object && a.name == b.name; }), sounds.end());
+    for (int environment = 0; environment != 3; ++environment) {
+        if (!environments[std::size_t(environment)]) continue;
+        for (const auto& s : sounds) media_.preload_environment_sound(s.category, s.name, s.object, environment);
     }
     // The player's death heartbeat and destructible props' dead sounds (destroy_prop).
     media_.preload_sound("sound/effect/menu/hearthbeat_flat.ogg");

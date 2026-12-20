@@ -993,31 +993,29 @@ void Media::environment(int type){environment_check(type);impl_->environment=typ
 void Media::set_random_source(void* context,std::uint32_t (*word)(void*)){if(!word)throw std::runtime_error("Null media random source");impl_->random_context=context;impl_->random_word=word;}
 Media::SoundId Media::environment_sound(std::string_view category,std::string_view name,std::string_view object,float volume,Vec3 position,bool spatial,bool apply_environment,std::uint32_t owner,std::uint32_t* previous){
     auto& s=*impl_;volume=gain(volume);vector_check(position);pool(spatial?2:3,owner);s.settings_check();
-    auto& key=s.variation_key;key.clear();key="sound/";append_component(key,category);if(apply_environment)append_component(key,environment_names[s.environment]);append_component(key,object);
+    const auto& paths=variants(category,name,object,apply_environment?s.environment:-1);if(paths.empty())return 0;std::size_t choice=s.draw_random()%paths.size();
+    if(previous&&paths.size()>1)while(choice==*previous%paths.size())choice=s.draw_random()%paths.size();
+    if(previous)*previous=static_cast<std::uint32_t>(choice);
+    return sound(paths[choice],volume,false,position,spatial,spatial?2:3,false,owner);
+}
+const std::vector<std::string>& Media::variants(std::string_view category,std::string_view name,std::string_view object,int environment){
+    auto& s=*impl_;
+    auto& key=s.variation_key;key.clear();key="sound/";append_component(key,category);if(environment>=0)append_component(key,environment_names.at(std::size_t(environment)));append_component(key,object);
     const auto directory_length=key.size();key.append(name);auto found=s.variations.find(key);
     if(found==s.variations.end()){
         Impl::Variants variants;const std::string directory(key.data(),directory_length);
         for(auto& path:s.assets.names(directory)){const auto slash=path.find_last_of("/\\");if(slash==std::string::npos||!PathEqual{}(std::string_view(path).substr(0,slash+1),directory))continue;const auto filename=std::string_view(path).substr(slash+1);if(filename.size()<name.size()+4||!PathEqual{}(filename.substr(0,name.size()),name)||!PathEqual{}(filename.substr(filename.size()-4),".ogg"))continue;variants.paths.push_back(std::move(path));}
         found=s.variations.emplace(key,std::move(variants)).first;
     }
-    const auto& paths=found->second.paths;if(paths.empty())return 0;std::size_t choice=s.draw_random()%paths.size();
-    if(previous&&paths.size()>1)while(choice==*previous%paths.size())choice=s.draw_random()%paths.size();
-    if(previous)*previous=static_cast<std::uint32_t>(choice);
-    return sound(paths[choice],volume,false,position,spatial,spatial?2:3,false,owner);
+    return found->second.paths;
+}
+void Media::preload_environment_sound(std::string_view category,std::string_view name,std::string_view object,int environment){
+    for(const auto& path:variants(category,name,object,environment))impl_->chunk(path);
 }
 void Media::music(std::string_view path,bool loop){if(path.empty()){impl_->stop_channel(0);return;}sound(path,1,loop,{},false,0,true,0);}
 void Media::stop_music(){impl_->stop_channel(0);impl_->stop_channel(1);}
 int Media::channel_index(SoundId id)const noexcept{for(int i=0;i<90;++i)if(id&&impl_->channels[i].id==id&&impl_->playing(i))return i;return -1;}
 void Media::preload_sound(std::string_view path,bool stream){if(stream)return;if(impl_->assets.contains(path))impl_->chunk(path);}
-void Media::preload_directory(std::string_view directory){
-    auto& s=*impl_;
-    for(const auto& path:s.assets.names(directory)){
-        const auto slash=path.find_last_of("/\\");
-        if(slash==std::string::npos||!PathEqual{}(std::string_view(path).substr(0,slash+1),directory)||path.size()<4||
-           !PathEqual{}(std::string_view(path).substr(path.size()-4),".ogg"))continue;
-        s.chunk(path);
-    }
-}
 std::size_t Media::decoded_sound_count()const noexcept{return impl_->chunks.size();}
 std::vector<std::string> Media::decoded_sounds()const{std::vector<std::string> paths;paths.reserve(impl_->chunks.size());for(const auto& [path,chunk]:impl_->chunks)paths.push_back(path);return paths;}
 void Media::pause_game(bool paused){auto& s=*impl_;if(s.pause_applied&&s.game_paused==paused)return;s.pause_applied=true;s.game_paused=paused;for(int i=0;i<90;++i)if(s.channels[i].id){if((i==1)!=paused)Mix_Pause(i);else Mix_Resume(i);}}

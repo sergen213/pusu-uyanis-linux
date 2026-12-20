@@ -41,12 +41,16 @@ public:
     void clear_game_sounds();
     int channel_index(SoundId) const noexcept;
     void preload_sound(std::string_view path,bool stream=false);
-    // Decodes every .ogg directly in DIRECTORY ("sound/.../", with the trailing slash).
-    void preload_directory(std::string_view directory);
+    // Decodes every variant environment_sound can pick for these arguments in ENVIRONMENT (0 outdoor,
+    // 1 indoor_small, 2 indoor_large; -1: no environment folder), and keeps their list.
+    void preload_environment_sound(std::string_view category,std::string_view name,std::string_view object,int environment);
     // Checks: how many sounds are decoded, and which.
     std::size_t decoded_sound_count() const noexcept;
     std::vector<std::string> decoded_sounds() const;
     void pause_game(bool paused);
+private:
+    const std::vector<std::string>& variants(std::string_view category,std::string_view name,std::string_view object,int environment);
+public:
     void volume(SoundId,float);
     void position(SoundId,Vec3);
     void min_distance(SoundId,float);

@@ -119,8 +119,9 @@ public:
         std::vector<const Mesh*> meshes;
     };
     Preload preload();
-    // Decodes the sounds play can start on first use (gun shots, reloads and pickup cues, a bot's dying cry,
-    // fall and sighting voice, the death heartbeat, props' blow and dead sounds) in the level's environments.
+    // Decodes the sounds play can start (gun shots, reloads and pickup cues, a bot's dying cry and sighting
+    // voice, the death heartbeat, props' blow and dead sounds, and the hit, footstep, jump, landing and
+    // death-fall sounds of the level's physical materials) in the level's environments.
     void preload_sounds() const;
     // Diagnostic (PUSU_LOADING_QUEUE): the script hosts' level queue.
     void debug_queue_level(std::string name, bool image, bool checkpoint) { queue_level(std::move(name), image, checkpoint); }

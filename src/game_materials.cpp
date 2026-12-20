@@ -452,6 +452,23 @@ void PhysicalMaterials::visual_effects(std::vector<std::string>& decal_shaders, 
         for(const auto& list:block.alternatives)for(const auto& e:list)add(e);
     }
 }
+void PhysicalMaterials::sounds(std::string_view shader_or_material, std::vector<SoundRef>& out) const {
+    const auto* definition=state_->find(shader_or_material);
+    if(!definition) return;
+    for(const auto& block:definition->blocks) {
+        // impact(): every sound effect a block can pick.
+        for(const auto& e:block.always) if(e.kind==EffectKind::sound) out.push_back({"material","hit",e.name});
+        for(const auto& list:block.alternatives) for(const auto& e:list) if(e.kind==EffectKind::sound) out.push_back({"material","hit",e.name});
+        if(block.kind!=2) continue;
+        // sound(): the last alternative of each movement kind.
+        for(const auto kind:{EffectKind::footstep,EffectKind::jump,EffectKind::jump_up,EffectKind::die_fall}) {
+            const auto& list=block.alternatives[static_cast<unsigned>(kind)];
+            if(list.empty()) continue;
+            const auto event=kind==EffectKind::footstep?"footstep":kind==EffectKind::jump?"jump":kind==EffectKind::jump_up?"jump_up":"die_fall";
+            out.push_back({kind==EffectKind::die_fall?"bot":"material",event,list.back().name});
+        }
+    }
+}
 void PhysicalMaterials::set_level(const Level* level) {
     clear(); state_->level=level; state_->projection_generation=0;
     state_->visited_surfaces.assign(level?level->surfaces.size():0,0);
