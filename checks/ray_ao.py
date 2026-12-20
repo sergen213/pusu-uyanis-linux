@@ -102,7 +102,13 @@ PROBE = r"""
 """
 
 
-def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe=""):
+def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe="", prefix=None, wraps=(), edits=()):
+    """prefix: code placed before game_main.cpp; wraps: symbols linked with -Wl,--wrap=NAME;
+    edits: (old, new) pairs, each old text occurring exactly once in game_main.cpp."""
+    if prefix is None:
+        prefix = BUILD_COUNTER if probe == PROBE else ""
+    if probe == PROBE:
+        wraps = (*wraps, "vkGetDeviceProcAddr")
     main = Path(__file__).resolve().parents[1] / "src/game_main.cpp"
     source = main.read_text()
     if source.count(ANCHOR) != 1:
@@ -112,13 +118,17 @@ def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe=
         if source.count(loading) != 1:
             raise RuntimeError("Review the loading presenter before injecting a stall")
         source = source.replace(loading, loading + loading_probe)
+    for old, new in edits:
+        if source.count(old) != 1:
+            raise RuntimeError(f"Review game_main.cpp: probe edit anchor not unique: {old!r}")
+        source = source.replace(old, new)
     if fixed_step:
         timer = "const double elapsed = "  # prefix: the right-hand side differs between versions
         if source.count(timer) != 1:
             raise RuntimeError("Review the game clock before replaying Vulkan frames")
         source = source.replace(timer, "const double elapsed = 1.0/30; [[maybe_unused]] const double wall_elapsed = ")
     driver = scratch / "probe.cpp"
-    driver.write_text((BUILD_COUNTER if probe == PROBE else "") + source.replace(ANCHOR, probe + ANCHOR))
+    driver.write_text(prefix + source.replace(ANCHOR, probe + ANCHOR))
     commands = subprocess.check_output(["ninja", "-t", "commands", "pusu-game"], cwd=build, text=True)
     # Reuse the actual target's flags and libraries. Never write its object, depfile or executable.
     rows = [shlex.split(line) for line in commands.splitlines()]
@@ -137,8 +147,7 @@ def build_probe(build, scratch, probe=PROBE, *, fixed_step=False, loading_probe=
             if not arg.startswith("-Wl,--dependency-file=")]
     link[link.index(obj)] = probe_obj
     link[link.index("bin/pusu-game")] = binary
-    if probe == PROBE:
-        link.append("-Wl,--wrap=vkGetDeviceProcAddr")
+    link += [f"-Wl,--wrap={name}" for name in wraps]
     subprocess.run(link, cwd=build, check=True)
     return binary
 
