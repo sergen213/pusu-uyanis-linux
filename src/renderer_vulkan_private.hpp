@@ -360,6 +360,7 @@ struct VulkanRenderer::State {
     void ensure_hold_objects();void note_present(std::optional<bool> copied,std::chrono::nanoseconds gap,std::uint64_t copy_value=0,bool display=false) noexcept;
     void pause_hold() noexcept;void take_hold_result() noexcept;void wait_hold_submissions() noexcept;void hold_loop();VkResult present_hold(std::uint64_t copy_value);
     void record_hold_copy(VkCommandBuffer);
+    VkResult wait_shared_fence(VkFence); // another thread's fence on a swapchain image
     FrameCounts frame_counts{};
     void prepare_fsr(const RenderScene&);
     void record_fsr(VkCommandBuffer);

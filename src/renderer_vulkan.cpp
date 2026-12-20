@@ -765,7 +765,7 @@ bool VulkanRenderer::State::begin_frame(bool continuation) {
     if(result==VK_ERROR_OUT_OF_DATE_KHR){recreate_pending=true;return false;}
     if(result!=VK_SUBOPTIMAL_KHR)checked(result,"acquire image");else recreate_pending=true;
     auto& image=swap_images.at(image_index);
-    if(image.in_flight&&image.in_flight!=frame.fence)checked(vkWaitForFences(device,1,&image.in_flight,VK_TRUE,UINT64_MAX),"wait swapchain image");
+    if(image.in_flight&&image.in_flight!=frame.fence)checked(wait_shared_fence(image.in_flight),"wait swapchain image");
     acquired=true;return true;
 }
 VkResult VulkanRenderer::State::acquire_image(VkSemaphore signal) {
@@ -812,8 +812,6 @@ void VulkanRenderer::State::submit_frame() {
         timeline.waitSemaphoreValueCount=2;timeline.pWaitSemaphoreValues=wait_values;timeline.signalSemaphoreValueCount=2;timeline.pSignalSemaphoreValues=signal_values;
         submit.pNext=&timeline;submit.waitSemaphoreCount=2;submit.pWaitSemaphores=waits;submit.pWaitDstStageMask=wait_stages;submit.signalSemaphoreCount=2;submit.pSignalSemaphores=signals;
     }
-    // Never reset on rejected/out-of-date acquisition: only a real submit consumes the fence.
-    checked(vkResetFences(device,1,&frame.fence),"reset submitting frame fence");
     {
         const auto t0=std::chrono::steady_clock::now();
         // With a copy into hold.image, hold_queue_mutex too: no repeat is submitted between reading
@@ -821,6 +819,9 @@ void VulkanRenderer::State::submit_frame() {
         // repeats submitted later wait for hold_copied_value (see present_hold).
         std::unique_lock queue(queue_mutex,std::defer_lock),hold_queue(hold_queue_mutex,std::defer_lock);
         if(hold_ordered)std::lock(queue,hold_queue);else queue.lock();
+        // Never reset on rejected/out-of-date acquisition: only a real submit consumes the fence.
+        // Under queue_mutex: the keepalive thread checks frame fences under it (wait_shared_fence).
+        checked(vkResetFences(device,1,&frame.fence),"reset submitting frame fence");
         if(hold_ordered){wait_values[1]=hold_read_value.load();signal_values[1]=++hold_copied_value;}
         const auto t1=std::chrono::steady_clock::now();
         checked(vkQueueSubmit(graphics_queue,1,&submit,frame.fence),"submit frame");
@@ -978,6 +979,21 @@ void VulkanRenderer::State::take_hold_result() noexcept {
     else if(hold.result!=VK_SUCCESS)loading_trace("presentation keepalive stopped: result %d",int(hold.result));
     hold.result=VK_SUCCESS;
 }
+// A swapchain image's last fence may belong to the other thread (a main frame fence for the
+// keepalive thread, a repeat's fence for the main thread), which resets and resubmits it under its
+// queue's mutex. Fences are externally synchronized for reset and submit: check it under that
+// mutex instead of blocking in vkWaitForFences beside them. Such waits are short (the image has
+// been through the display since).
+VkResult VulkanRenderer::State::wait_shared_fence(VkFence fence) {
+    const bool repeat=std::find(hold.fences.begin(),hold.fences.end(),fence)!=hold.fences.end();
+    std::mutex& owner=repeat&&hold_separate()?hold_queue_mutex:queue_mutex;
+    for(;;) {
+        VkResult status;
+        {std::lock_guard lock(owner);status=vkGetFenceStatus(device,fence);}
+        if(status!=VK_NOT_READY)return status;
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+}
 void VulkanRenderer::State::wait_hold_submissions() noexcept {
     for(std::size_t i=0;i<hold.fences.size();++i)if(hold.submitted[i]) {
         vkWaitForFences(device,1,&hold.fences[i],VK_TRUE,UINT64_MAX);hold.submitted[i]=false;
@@ -1073,7 +1089,7 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
     }
     const bool suboptimal=result==VK_SUBOPTIMAL_KHR;
     auto& image=swap_images[index];
-    if(image.in_flight)if(const auto waited=vkWaitForFences(device,1,&image.in_flight,VK_TRUE,UINT64_MAX);waited!=VK_SUCCESS)return waited;
+    if(image.in_flight)if(const auto waited=wait_shared_fence(image.in_flight);waited!=VK_SUCCESS)return waited;
     t_inflight=Clock::now();
     const auto cmd=hold.commands[slot];
     checked(vkResetCommandBuffer(cmd,0),"reset loading hold command");
@@ -1100,7 +1116,6 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
     submit.commandBufferCount=1;submit.pCommandBuffers=&cmd;submit.signalSemaphoreCount=1;submit.pSignalSemaphores=&image.complete;
     VkPresentInfoKHR present{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};present.waitSemaphoreCount=1;present.pWaitSemaphores=&image.complete;
     present.swapchainCount=1;present.pSwapchains=&swapchain;present.pImageIndices=&index;
-    checked(vkResetFences(device,1,&hold.fences[slot]),"reset loading hold fence");
     if(hold_separate()) {
         const VkSemaphore waits[]{hold.acquired[slot],hold_copied_timeline},signals[]{image.complete,hold_read_timeline};
         const VkPipelineStageFlags stages[]{VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT};
@@ -1110,6 +1125,7 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
         submit.pNext=&timeline;submit.waitSemaphoreCount=2;submit.pWaitSemaphores=waits;submit.pWaitDstStageMask=stages;submit.signalSemaphoreCount=2;submit.pSignalSemaphores=signals;
         std::scoped_lock lock(hold_queue_mutex,swapchain_mutex);
         t_lock_q=Clock::now();
+        checked(vkResetFences(device,1,&hold.fences[slot]),"reset loading hold fence"); // under its queue's lock (wait_shared_fence)
         // A main frame submitted since the repeated image was presented has copied a newer picture
         // into hold.image (its layout transitions and copy write it): read after that copy, never
         // beside it. Its picture is the one main presents next. hold_copied_value only changes under
@@ -1128,6 +1144,7 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
     } else {
         std::scoped_lock lock(queue_mutex,swapchain_mutex);
         t_lock_q=Clock::now();
+        checked(vkResetFences(device,1,&hold.fences[slot]),"reset loading hold fence");
         result=vkQueueSubmit(graphics_queue,1,&submit,hold.fences[slot]);
         t_submit=Clock::now();
         hold.submitted[slot]=result==VK_SUCCESS;
