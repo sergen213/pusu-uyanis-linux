@@ -77,6 +77,7 @@ def run(game, data, renderer, chapter, root):
             os.killpg(proc.pid, 9); output = proc.communicate()[0]
         if log:
             with open(log, 'a') as f: f.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} loading_flicker end {renderer} chapter {chapter}\n'); f.flush(); os.fsync(f.fileno())
+    if os.environ.get('LOADING_FLICKER_OUTPUT'): Path(os.environ['LOADING_FLICKER_OUTPUT']).write_text(output)
     if result is None:
         print(output[-4000:])
         raise SystemExit('the chapter load did not finish')

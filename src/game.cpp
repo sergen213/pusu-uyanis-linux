@@ -48,6 +48,9 @@ void loading_trace(const char* format,...) {
     static const auto origin=std::chrono::steady_clock::now();
     const double ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-origin).count();
     flockfile(file); // the frame-generation pacing thread logs too
+    // Diagnostic: the origin on CLOCK_MONOTONIC (steady_clock), to line the trace up with Wayland presentation times.
+    static bool origin_logged=false;
+    if(!std::exchange(origin_logged,true))std::fprintf(file,"%10.3f trace origin monotonic=%.6f s\n",0.0,std::chrono::duration<double>(origin.time_since_epoch()).count());
     std::fprintf(file,"%10.3f ",ms);
     va_list args;va_start(args,format);std::vfprintf(file,format,args);va_end(args);
     std::fputc('\n',file);std::fflush(file);
