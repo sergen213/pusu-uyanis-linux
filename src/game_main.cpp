@@ -457,11 +457,19 @@ private:
                     signal_.wait_until(wait,due,[&]{return !active_||stop_;});
                     if(!active_||stop_)break;
                 }
+                const auto woke=Clock::now();
                 int drawable_width{},drawable_height{};SDL_GL_GetDrawableSize(window_,&drawable_width,&drawable_height);
                 glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);glBindFramebuffer(GL_DRAW_FRAMEBUFFER,0);
                 glBlitFramebuffer(0,0,width,height,0,0,drawable_width,drawable_height,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+                const auto blitted=Clock::now();
                 SDL_GL_SwapWindow(window_);
-                if(pusu::loading_trace_enabled())pusu::loading_trace("present hold gl");
+                if(pusu::loading_trace_enabled()) {
+                    static thread_local pusu::ThreadSched previous{};
+                    const auto sched=pusu::thread_sched();const auto swapped=Clock::now();
+                    pusu::loading_trace("present hold gl late=%.2f blit=%.2f swap=%.2f run=%.2f runq=%.2f",pusu::trace_ms(due,woke),pusu::trace_ms(woke,blitted),
+                                        pusu::trace_ms(blitted,swapped),sched.run_ms-previous.run_ms,sched.wait_ms-previous.wait_ms);
+                    previous=sched;
+                }
                 due=std::max(due+interval,Clock::now()-interval);
             }
             SDL_GL_MakeCurrent(nullptr,nullptr); // release the window for the main thread
@@ -521,7 +529,7 @@ public:
     }
     // Presentation keepalive (adaptive-sync floor), see VulkanRenderer::set_present_keepalive.
     // OpenGL repeats only while the main thread is not drawing: the window is current in one thread.
-    void set_present_keepalive(std::chrono::nanoseconds max_gap){if(vulkan_)vulkan_->set_present_keepalive(max_gap);else gl_keepalive_=max_gap;}
+    void set_present_keepalive(std::chrono::nanoseconds max_gap,bool display_rate=false){if(vulkan_)vulkan_->set_present_keepalive(max_gap,display_rate);else gl_keepalive_=max_gap;}
     // OpenGL: copy the next presented frames although no keepalive runs (a queued load may hold them).
     void keep_presented_copy(bool keep){gl_keep_copy_=keep;}
     int display_refresh_hz() const {
@@ -1594,7 +1602,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
         // The load blocks between progress steps: keep the display at its refresh rate (or the frame
         // cap) meanwhile; not faster: a full swapchain queue would leave the next frame no image.
-        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/state.renderer.loading_present_hz()));
+        const int loading_hz=state.renderer.loading_present_hz();
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/loading_hz),loading_hz==state.renderer.display_refresh_hz());
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {

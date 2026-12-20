@@ -451,7 +451,7 @@ void VulkanRenderer::State::record_output_to_swapchain(VkCommandBuffer cmd) {
     image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
     if(present_dump_enabled())record_present_dump(cmd,source);
     hold_copied=hold_supported&&keepalive.count()>0&&!generated_pending;
-    if(hold_copied){hold_gap=keepalive;record_hold_copy(cmd);}
+    if(hold_copied){hold_gap=keepalive;hold_display=keepalive_display;record_hold_copy(cmd);}
 }
 void VulkanRenderer::State::record_present_dump(VkCommandBuffer cmd,vk_detail::Image& source) {
     auto& dump=present_dumps[frame_index];
