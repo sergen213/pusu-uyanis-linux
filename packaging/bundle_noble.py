@@ -52,9 +52,12 @@ def verify(root, installed=False):
             raise ValueError(f'Changed library: {path}')
     loaded = set()
     binaries = [root / 'bin' / name for name in BINARIES if not installed or name != 'pusu-installer']
+    # An installation runs only the game: the disc readers only the installer links are installed
+    # with the runtime but loaded by nothing there. Check that they resolve locally themselves.
+    unloaded = {'libmsi-1.0.so.0', 'libgcab-1.0.so.0'} if installed else set()
     # A system libarchive may load its own libxml2 and ICU before libgsf. Check
     # libgsf's independent lookup too, for hosts that use a newer XML ABI.
-    for path in [*binaries, lib / 'libgsf-1.so.114']:
+    for path in [*binaries, lib / 'libgsf-1.so.114', *(lib / name for name in sorted(unloaded))]:
         linkage = run('ldd', '-r', path)
         if 'not found' in linkage or 'undefined symbol:' in linkage:
             raise ValueError(f'Unresolved symbols in {path}: {linkage}')
@@ -62,7 +65,7 @@ def verify(root, installed=False):
             soname, _, location = line.strip().partition(' => ')
             if soname in NAMES and (lib / soname).samefile(location.rsplit(' (', 1)[0]):
                 loaded.add(soname)
-    if missing := NAMES - loaded:
+    if missing := NAMES - loaded - unloaded:
         raise ValueError(f'Bundled libraries not resolved locally: {sorted(missing)}')
     print(f'Checked {len(loaded)} local libraries in {root}')
 
