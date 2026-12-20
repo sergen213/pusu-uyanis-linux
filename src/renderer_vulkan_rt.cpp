@@ -110,7 +110,7 @@ void VulkanRenderer::State::destroy_ray_tracing() noexcept {
             acceleration.handle=VK_NULL_HANDLE;acceleration.storage={};acceleration.indices={};
         };
         for(auto& acceleration:blas[slot])release(acceleration);
-        blas[slot].clear();release(tlas[slot]);destroy_buffer(tlas_instances[slot]);ray_build_instances[slot].clear();
+        blas[slot].clear();blas_keys[slot].clear();release(tlas[slot]);destroy_buffer(tlas_instances[slot]);ray_build_instances[slot].clear();
         release(object_tlas[slot]);destroy_buffer(object_tlas_instances[slot]);object_build_instances[slot].clear();
         destroy_buffer(acceleration_scratch[slot]);
         for(auto* arena:{&acceleration_storage[slot],&acceleration_indices[slot]}) {
@@ -200,8 +200,26 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         acceleration.handle=VK_NULL_HANDLE;
         recycle(storage_arena,acceleration.storage);recycle(index_arena,acceleration.indices);
     };
-    while(structures.size()>prepared_instances.size()) {release(structures.back());structures.pop_back();}
-    structures.resize(prepared_instances.size());
+    // A structure follows its geometry (the k-th instance of it this frame), not its place in
+    // the instance list: a muzzle flash or debris model that appears or vanishes shifts every
+    // later instance, which otherwise re-admitted and rebuilt all of their BLAS each shot.
+    {
+        auto& keys=blas_keys[frame_index];
+        std::unordered_map<std::uint64_t,std::uint32_t> previous;previous.reserve(keys.size());
+        for(std::uint32_t k=0;k<keys.size();++k)previous.emplace(keys[k],k);
+        std::unordered_map<std::uint32_t,std::uint32_t> occurrences;
+        std::vector<std::uint64_t> next_keys(prepared_instances.size());
+        std::vector<Acceleration> next(prepared_instances.size());
+        for(std::uint32_t k=0;k<prepared_instances.size();++k) {
+            const auto geometry_id=prepared_instances[k].geometry;
+            next_keys[k]=std::uint64_t(geometry_id)<<32|occurrences[geometry_id]++;
+            if(const auto found=previous.find(next_keys[k]);found!=previous.end()) {
+                next[k]=std::move(structures[found->second]);previous.erase(found);
+            }
+        }
+        for(const auto& [key,index]:previous)release(structures[index]);
+        structures=std::move(next);keys=std::move(next_keys);
+    }
     auto grow=[&](Buffer& buffer,VkDeviceSize bytes,VkBufferUsageFlags usage,VkMemoryPropertyFlags memory) {
         bytes=std::max<VkDeviceSize>(bytes,16);
         if(buffer.size>=bytes)return;
@@ -283,8 +301,9 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
             draw.payload_signature=std::hash<std::string_view>{}(
                 {reinterpret_cast<const char*>(bytes.data()),bytes.size()});
         }
+        // Admitted ordinals are relative to this instance's range: earlier instances may move it.
         const bool cached=same_model&&acceleration.generation==scene.generation&&
-                          acceleration.geometry==instance.geometry&&acceleration.triangle_base==triangle_base&&
+                          acceleration.geometry==instance.geometry&&
                           acceleration.vertex_count==draw.vertex_count&&acceleration.index_count==draw.index_count&&
                           acceleration.primitive==draw.primitive&&acceleration.index_type==draw.index_type&&
                           acceleration.source_payload==draw.payload_signature&&acceleration.source_topology==draw.topology_signature;
@@ -310,7 +329,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
                 if(!finite_attributes(draw.final_pose[a])||!finite_attributes(draw.final_pose[b])||!finite_attributes(draw.final_pose[c]))
                     ++acceleration.unsupported_attributes;
                 if(ordinal>std::numeric_limits<std::uint32_t>::max())throw std::runtime_error("Vulkan RT original triangle map exceeds uint32");
-                acceleration.admitted_to_original.push_back(static_cast<std::uint32_t>(ordinal));
+                acceleration.admitted_to_original.push_back(static_cast<std::uint32_t>(ordinal-triangle_base));
                 for(const auto p:{wa,wb,wc}) {
                     auto& bounds=acceleration.admitted_bounds;
                     bounds.minimum.x=std::min(bounds.minimum.x,p.x);bounds.minimum.y=std::min(bounds.minimum.y,p.y);bounds.minimum.z=std::min(bounds.minimum.z,p.z);
@@ -325,7 +344,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
             acceleration.source_payload=draw.payload_signature;acceleration.source_topology=draw.topology_signature;
             acceleration.index_count=draw.index_count;acceleration.primitive=draw.primitive;acceleration.index_type=draw.index_type;
             acceleration.generation=scene.generation;
-            acceleration.admission_model=instance.model;acceleration.triangle_base=triangle_base;acceleration.admission_valid=true;
+            acceleration.admission_model=instance.model;acceleration.admission_valid=true;
         }
         ray_coverage.nonfinite_triangles+=acceleration.rejected_nonfinite;
         ray_coverage.degenerate_triangles+=acceleration.rejected_degenerate;
@@ -353,7 +372,7 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
                 // Only rebuilds need indices. Refit and rigid motion reuse the slot's range.
                 auto* dst=static_cast<std::byte*>(block->buffer.mapped)+acceleration.indices.offset;
                 for(const auto original:acceleration.admitted_to_original) {
-                    std::memcpy(dst,gpu_triangles[original].vertices.data(),triangle_bytes);
+                    std::memcpy(dst,gpu_triangles[triangle_base+original].vertices.data(),triangle_bytes);
                     dst+=triangle_bytes;
                 }
             }
@@ -368,10 +387,10 @@ void VulkanRenderer::State::prepare_acceleration(const RenderScene& scene) {
         // frame's hit table only after the BLAS has consumed the original indices.
         // Even on a cached pose, the table was freshly expanded for this frame.
         const auto& admitted=acceleration.admitted_to_original;
-        const auto first=admitted.front();
-        if(admitted.back()-first!=count-1) {
+        const auto first=triangle_base+admitted.front();
+        if(admitted.back()-admitted.front()!=count-1) {
             for(std::size_t k=1;k<count;++k)
-                if(first+k!=admitted[k])gpu_triangles[first+k]=gpu_triangles[admitted[k]];
+                if(first+k!=triangle_base+admitted[k])gpu_triangles[first+k]=gpu_triangles[triangle_base+admitted[k]];
         }
         GpuRayInstance record;record.mapping={instance_id,first,static_cast<std::uint32_t>(count),0};
         VkAccelerationStructureInstanceKHR build{};
