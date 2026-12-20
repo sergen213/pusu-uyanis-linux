@@ -46,8 +46,10 @@ public:
     bool render_held_frame();
     // Presentation keepalive (adaptive-sync floor): images composed after this call are copied, and
     // while no newer presentation follows within max_gap the last one is presented again, from a
-    // renderer thread, every max_gap. 0 turns it off (no copies, no repeats).
-    void set_present_keepalive(std::chrono::nanoseconds max_gap);
+    // renderer thread, every max_gap. 0 turns it off (no copies, no repeats). `display_rate`: max_gap
+    // is the display's refresh interval; then (with VK_KHR_present_wait) each repeat follows the
+    // display of the previous presentation instead of a clock, so it never falls behind the display.
+    void set_present_keepalive(std::chrono::nanoseconds max_gap,bool display_rate=false);
     // An acquire skipped by resize/minimize has no screenshot/presentation to consume.
     bool frame_ready() const noexcept;
     // Light recovered from the current level's bake for the physical path.

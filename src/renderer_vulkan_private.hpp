@@ -283,7 +283,7 @@ struct VulkanRenderer::State {
     struct PacedPresent {
         VkSwapchainKHR swapchain{};std::uint32_t image{};VkSemaphore wait{};VkFence done{};
         bool pending{};VkResult result{VK_SUCCESS};std::chrono::steady_clock::time_point ready{},queued{};
-        bool keep{};std::chrono::nanoseconds gap{};std::uint64_t copy_value{}; // presentation keepalive of this image
+        bool keep{},display{};std::chrono::nanoseconds gap{};std::uint64_t copy_value{}; // presentation keepalive of this image
     };
     std::mutex queue_mutex,pacer_mutex;
     std::mutex swapchain_mutex; // every acquire and present (presents take queue_mutex too)
@@ -295,16 +295,22 @@ struct VulkanRenderer::State {
     double pacer_period_ms{}; // smoothed native interval, from GPU completion of each pair (pacing thread only)
     std::chrono::steady_clock::time_point pacer_previous{},paced_native{},paced_ready{};
     void flush_paced();void pacer_loop();
-    // Diagnostic (PUSU_LOADING_LOG with VK_KHR_present_id/present_wait): every presentation carries an
-    // id; a waiter thread traces "shown id=N kind=K" when vkWaitForPresentKHR reports it on screen.
+    // VK_KHR_present_id/present_wait (when the device has both): every presentation carries an id,
+    // allocated under swapchain_mutex right before its vkQueuePresentKHR so ids rise in presentation
+    // order; last_present_id is the newest on `swapchain`. The keepalive paces repeats on them.
+    bool present_ids{};PFN_vkWaitForPresentKHR wait_for_present{};
+    std::uint64_t next_present_id{},last_present_id{}; // swapchain_mutex
+    // Diagnostic (PUSU_LOADING_LOG): a waiter thread traces "shown id=N kind=K" when
+    // vkWaitForPresentKHR reports it on screen.
     struct PresentWaiter {
-        bool enabled{};PFN_vkWaitForPresentKHR wait{};std::uint64_t next{};
+        bool enabled{};
         std::thread thread;std::mutex mutex;std::condition_variable signal;bool stop{};
         // chain, id, kind, hold_read_timeline value the image's copy signals (0: none), present call time
         std::deque<std::tuple<VkSwapchainKHR,std::uint64_t,char,std::uint64_t,std::chrono::steady_clock::time_point>> queue;VkSwapchainKHR waiting{};
     } shown;
     struct PresentTag { VkPresentIdKHR info{VK_STRUCTURE_TYPE_PRESENT_ID_KHR};std::uint64_t id{}; };
-    void tag_present(VkPresentInfoKHR&,PresentTag&);         // before vkQueuePresentKHR
+    void tag_present(VkPresentInfoKHR&,PresentTag&);         // under swapchain_mutex, before vkQueuePresentKHR
+    bool wait_displayed(std::chrono::nanoseconds limit);     // keepalive thread: newest presentation on screen
     void note_shown(VkSwapchainKHR,const PresentTag&,char kind,std::uint64_t gpu_value=0); // after a successful one
     void forget_shown(VkSwapchainKHR) noexcept;               // before that swapchain is destroyed
     void shown_loop();
@@ -323,6 +329,7 @@ struct VulkanRenderer::State {
         VkResult result{VK_SUCCESS};
         vk_detail::Image image;bool valid{};
         std::chrono::nanoseconds max_gap{};std::chrono::steady_clock::time_point last{};std::uint64_t presents{};
+        bool display{}; // max_gap is the display refresh: repeat on display feedback (present_ids), not a clock
         std::uint64_t copy_value{}; // hold_copied_timeline value the held image needs
         std::uint64_t dated{};      // `presents` whose deadline is already dated from GPU completion
         VkCommandPool pool{};
@@ -347,9 +354,10 @@ struct VulkanRenderer::State {
     bool output_holds_frame{}; // output_target still holds the last composed native image
     bool render_held_frame();
     std::chrono::nanoseconds keepalive{},hold_gap{}; // requested; in effect for the last composed image
+    bool keepalive_display{},hold_display{};         // same, display_rate
     bool hold_copied{};                              // the last composed image was copied to hold.image
     std::atomic<bool> hold_running{};
-    void ensure_hold_objects();void note_present(std::optional<bool> copied,std::chrono::nanoseconds gap,std::uint64_t copy_value=0) noexcept;
+    void ensure_hold_objects();void note_present(std::optional<bool> copied,std::chrono::nanoseconds gap,std::uint64_t copy_value=0,bool display=false) noexcept;
     void pause_hold() noexcept;void take_hold_result() noexcept;void wait_hold_submissions() noexcept;void hold_loop();VkResult present_hold(std::uint64_t copy_value);
     void record_hold_copy(VkCommandBuffer);
     FrameCounts frame_counts{};

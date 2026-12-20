@@ -503,7 +503,7 @@ public:
     }
     // Presentation keepalive (adaptive-sync floor), see VulkanRenderer::set_present_keepalive.
     // OpenGL repeats only while the main thread is not drawing: the window is current in one thread.
-    void set_present_keepalive(std::chrono::nanoseconds max_gap){if(vulkan_)vulkan_->set_present_keepalive(max_gap);else gl_keepalive_=max_gap;}
+    void set_present_keepalive(std::chrono::nanoseconds max_gap,bool display_rate=false){if(vulkan_)vulkan_->set_present_keepalive(max_gap,display_rate);else gl_keepalive_=max_gap;}
     // OpenGL: copy the next presented frames although no keepalive runs (a queued load may hold them).
     void keep_presented_copy(bool keep){gl_keep_copy_=keep;}
     int display_refresh_hz() const {
@@ -1562,7 +1562,8 @@ int game_loop(Window& window, pusu::AssetStore& assets, pusu::MaterialLibrary& m
         const bool keep_frame = shader.empty() && state.game.loading_keeps_frame();
         // The load blocks between progress steps: keep the display at its refresh rate (or the frame
         // cap) meanwhile; not faster: a full swapchain queue would leave the next frame no image.
-        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/state.renderer.loading_present_hz()));
+        const int loading_hz=state.renderer.loading_present_hz();
+        state.renderer.set_present_keepalive(std::chrono::nanoseconds(1'000'000'000/loading_hz),loading_hz==state.renderer.display_refresh_hz());
         const auto quads = state.interface.loading_quads(shader, progress, width, height);
         const auto draws = shader.empty() ? std::span<const pusu::InterfaceQuad>{} : std::span<const pusu::InterfaceQuad>(quads);
         if (pusu::loading_trace_enabled()) {
