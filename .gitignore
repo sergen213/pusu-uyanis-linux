@@ -94,6 +94,7 @@
 !/checks/water_seq.py
 !/checks/loading_flicker.py
 !/checks/play_flicker.py
+!/checks/shot_hitch.py
 
 !/cmake/
 !/cmake/source-revision.txt

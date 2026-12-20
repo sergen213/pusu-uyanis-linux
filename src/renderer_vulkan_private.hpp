@@ -146,6 +146,9 @@ struct DrawGeometry {
     std::uint32_t last_seen{};
     Bounds bounds{};bool dynamic{},camera_dependent{},world{},sky{},overlay{};
     std::uint64_t topology_signature{},payload_signature{},last_submission{};
+    // Immutable object meshes: the uploaded contents, the last prepare that saw the mesh,
+    // and whether it has since left the scene (kept for reuse, see prepare_resources).
+    std::uint64_t content_signature{},present_revision{};bool absent{};
 };
 struct PassMaterial {
     std::array<float,4> pbr{};
@@ -211,7 +214,7 @@ struct Acceleration {
     std::uint64_t topology_signature{},vertex_signature{};
     Bounds admitted_bounds{};Matrix admission_model{render_identity};
     std::uint64_t source_payload{},source_topology{},generation{},rejected_nonfinite{},rejected_degenerate{},unsupported_attributes{};
-    std::uint32_t triangle_base{},index_count{};Primitive primitive{};VkIndexType index_type{};
+    std::uint32_t index_count{};Primitive primitive{};VkIndexType index_type{};
     std::uint32_t geometry{},primitive_count{},vertex_count{};bool admission_valid{},needs_build{},update_pending{};
 };
 struct RayCoverageStats {
@@ -461,6 +464,8 @@ struct VulkanRenderer::State {
     void update_level_lights(const RenderScene&);
     VkDescriptorSet active_material_set{};
     std::array<std::vector<vk_detail::Acceleration>,2> blas;
+    // Per BLAS: geometry id << 32 | which instance of that geometry (see prepare_acceleration).
+    std::array<std::vector<std::uint64_t>,2> blas_keys;
     std::array<vk_detail::Acceleration,2> tlas;
     std::array<vk_detail::Buffer,2> tlas_instances;
     // Characters and props only (binding 13): object-shadow rays never walk the level.

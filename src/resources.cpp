@@ -806,9 +806,20 @@ std::vector<std::string> AssetStore::names(std::string_view prefix) const {
         key.push_back('/');
     }
     std::vector<std::string> names;
+    // Game code lists sound variants the first time each one plays (a shot hitting a new
+    // surface). Resolve every directory once; a plain file (not a symlink) inside a
+    // contained real directory is itself contained, so it needs a single lstat instead of
+    // a canonical path per component. Anything else takes the full resolve as before.
+    std::unordered_map<std::string, fs::path> directories;
     for (const auto& [indexed, entry] : files_) {
         if (!indexed.starts_with(key)) continue;
-        if (fs::is_regular_file(resolve(entry))) names.push_back(entry.relative.generic_string());
+        const auto parent = entry.relative.parent_path();
+        auto [directory, fresh] = directories.try_emplace((entry.enhanced_ui ? "u" : "g") + parent.generic_string());
+        if (fresh) directory->second = resource_resolve(entry.enhanced_ui ? ui_root_ : root_, parent);
+        std::error_code error;
+        const auto status = fs::symlink_status(directory->second / entry.relative.filename(), error);
+        if (!error && status.type() == fs::file_type::regular) names.push_back(entry.relative.generic_string());
+        else if (fs::is_regular_file(resolve(entry))) names.push_back(entry.relative.generic_string());
     }
     std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
         return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(),

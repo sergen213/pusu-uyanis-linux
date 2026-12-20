@@ -24,6 +24,22 @@ void checked(VkResult result,const char* operation) { if(result!=VK_SUCCESS)thro
 std::uint64_t hash_bytes(std::span<const std::byte> bytes,std::uint64_t h=1469598103934665603ull) { for(auto b:bytes)h=(h^std::to_integer<unsigned char>(b))*1099511628211ull;return h; }
 template<class T> std::uint64_t hash_value(const T& v,std::uint64_t h) { return hash_bytes(std::as_bytes(std::span(&v,1)),h); }
 std::uint64_t hash_text(std::string_view s,std::uint64_t h) { return hash_bytes(std::as_bytes(std::span(s.data(),s.size())),hash_value(s.size(),h)); }
+// Everything an immutable object mesh uploads (see prepare_resources). Eight bytes per
+// step: whole levels are hashed during loading, under the loading picture.
+std::uint64_t hash_words(std::span<const std::byte> bytes,std::uint64_t h) {
+    const auto mix=[&](std::uint64_t word){h=(h^word)*0x9e3779b97f4a7c15ull;h^=h>>29;};
+    std::size_t k=0;
+    for(;k+8<=bytes.size();k+=8){std::uint64_t word;std::memcpy(&word,bytes.data()+k,8);mix(word);}
+    std::uint64_t tail{};if(k<bytes.size())std::memcpy(&tail,bytes.data()+k,bytes.size()-k);mix(tail);mix(bytes.size());
+    return h;
+}
+std::uint64_t mesh_signature(const Mesh& mesh) {
+    auto h=hash_value(mesh.primitive,1469598103934665603ull);
+    h=hash_words(std::as_bytes(std::span(mesh.positions)),hash_value(mesh.positions.size(),h));
+    h=hash_words(std::as_bytes(std::span(mesh.texcoords)),hash_value(mesh.texcoords.size(),h));
+    h=hash_words(std::as_bytes(std::span(mesh.normals)),hash_value(mesh.normals.size(),h));
+    return hash_words(std::as_bytes(std::span(mesh.indices)),hash_value(mesh.indices.size(),h));
+}
 std::uint64_t texture_signature(const MaterialTexture& t) {
     std::uint64_t h=1469598103934665603ull;h=hash_value(t.kind,h);h=hash_value(t.wrap,h);h=hash_text(t.image,h);h=hash_text(t.fallback_image,h);h=hash_value(t.cube_size,h);h=hash_value(t.width,h);h=hash_value(t.height,h);
     for(auto& f:t.cube_faces)h=hash_text(f,h);for(auto& l:t.layers){h=hash_text(l.name,h);h=hash_text(l.image,h);h=hash_value(l.x,h);h=hash_value(l.y,h);}return h;
@@ -685,9 +701,16 @@ void VulkanRenderer::State::prepare_resources(const RenderScene& scene,std::span
         service_window();
         if(object.material_override)admit_material(*object.material_override);else resolve_material(*this,object.material);
         if(!object.mesh)continue;auto found=mesh_ids.find(object.mesh);bool changed=found==mesh_ids.end()||geometry[found->second].identity.geometry_generation!=object.geometry_generation;
+        if(found!=mesh_ids.end()) {
+            auto& kept=geometry[found->second];kept.present_revision=prepare_revision;
+            // A mesh kept while out of the scene returns with its device buffers. Its address
+            // may since hold another mesh: reuse the buffers only for the same contents.
+            if(kept.absent){kept.absent=false;changed=changed||kept.content_signature!=mesh_signature(*object.mesh);}
+        }
         if(!changed)continue;
         if(found==mesh_ids.end()){auto id=std::uint32_t(geometry.size());geometry.emplace_back();found=mesh_ids.emplace(object.mesh,id).first;}
-        auto& g=geometry[found->second];
+        auto& g=geometry[found->second];g.present_revision=prepare_revision;
+        g.content_signature=object.geometry_generation?0:mesh_signature(*object.mesh);
         // Generated projectors/decals retain only CPU admission; frame-owned ranges
         // are published after retirement, never copied through immutable staging.
         if(g.vertices.handle||g.indices.handle){wait_idle();destroy_buffer(g.vertices);destroy_buffer(g.indices);}
@@ -701,7 +724,16 @@ void VulkanRenderer::State::prepare_resources(const RenderScene& scene,std::span
     prepare_interface_resources(quads);
     std::erase_if(object_lighting,[&](auto& entry){return std::none_of(scene.objects.begin(),scene.objects.end(),[&](auto& object){return object.lighting_id==entry.first&&object.mesh;});});
     if(!preparing_level)std::erase_if(material_ids,[&](auto& entry){return pass_materials[entry.second].prepared_revision!=prepare_revision;});
-    std::erase_if(mesh_ids,[&](auto& entry){return std::none_of(scene.objects.begin(),scene.objects.end(),[&](auto& object){return object.mesh==entry.first;});});
+    // Generated geometry (decals, projectors) is CPU-only and rebuilt for each new generation:
+    // forget it once it leaves. Immutable meshes keep their device buffers while out of the
+    // scene, so short-lived impact debris and effects do not upload again, a synchronous
+    // wait for the whole GPU queue, every time they reappear.
+    std::erase_if(mesh_ids,[&](auto& entry) {
+        auto& g=geometry[entry.second];
+        if(g.present_revision==prepare_revision)return false;
+        if(g.identity.geometry_generation)return true;
+        g.absent=true;return false;
+    });
 }
 
 namespace {
