@@ -421,7 +421,9 @@ void VulkanRenderer::State::prepare_water(const RenderScene& scene) {
     }
     // A view without water costs nothing: no split, no copy, no field step.
     if(!w.expected){w.stepper.skip(scene.water_events);return;}
-    w.step=w.stepper.frame(scene.time_seconds,scene.camera.position,w.surfaces,scene.water_events,scene.water_waders);
+    // frame0's third column is the camera's backward axis.
+    const Vec2 look{-scene.camera.frame0[8],-scene.camera.frame0[9]};
+    w.step=w.stepper.frame(scene.time_seconds,scene.camera.position,w.surfaces,scene.water_events,scene.water_waders,look);
     if(w.debug_view>=8)std::fprintf(stderr,"Water field t %.3f %s reset %d shift %d %d rest %.1f kicks %zu bodies %zu sheets %zu\n",
                                     scene.time_seconds,w.step?"run":"rest",w.step?w.step->push.cfg[3]:0,w.step?w.step->push.cfg[1]:0,
                                     w.step?w.step->push.cfg[2]:0,w.stepper.rest_z(),w.step?w.step->kicks.size():0,

@@ -95,7 +95,8 @@ constexpr float switch_margin = 2.0f * metre;
 } // namespace
 
 std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const Sheet> surfaces,
-                                    std::span<const WaterDisturbance> events, std::span<const WaterWader> waders) {
+                                    std::span<const WaterDisturbance> events, std::span<const WaterWader> waders,
+                                    Vec2 look) {
     kicks_.clear(); detail_kicks_.clear(); bodies_.clear();
     // The field rides on the water nearest the view, whatever happens on other water elsewhere in the level. Only
     // what meets that water inside the field's window touches it: a body standing in a pool on another floor, or far
@@ -116,9 +117,10 @@ std::optional<Frame> Stepper::frame(double seconds, Vec3 focus, std::span<const 
     const std::array<int, 2> corner{int(std::lround((focus.x - half) / cell_size)), int(std::lround((focus.y - half) / cell_size))};
     const float x0 = corner[0] * cell_size, y0 = corner[1] * cell_size, x1 = x0 + cells * cell_size, y1 = y0 + cells * cell_size;
     const auto in_window = [&](float x, float y, float reach) { return x > x0 - reach && x < x1 + reach && y > y0 - reach && y < y1 + reach; };
-    const float detail_half = 0.5f * cells * detail_cell_size;
-    const std::array<int, 2> detail_corner{int(std::lround((focus.x - detail_half) / detail_cell_size)),
-                                           int(std::lround((focus.y - detail_half) / detail_cell_size))};
+    // The detail window reaches from just behind the camera to about ten metres ahead of it when it looks level.
+    const float detail_half = 0.5f * cells * detail_cell_size, ahead = 0.7f * detail_half;
+    const std::array<int, 2> detail_corner{int(std::lround((focus.x + look.x * ahead - detail_half) / detail_cell_size)),
+                                           int(std::lround((focus.y + look.y * ahead - detail_half) / detail_cell_size))};
     const float dx0 = detail_corner[0] * detail_cell_size, dy0 = detail_corner[1] * detail_cell_size;
     const float dx1 = dx0 + cells * detail_cell_size, dy1 = dy0 + cells * detail_cell_size;
     auto detail_kick = [&](float x, float y, float amplitude, float sigma) {

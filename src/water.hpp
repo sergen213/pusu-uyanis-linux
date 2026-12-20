@@ -103,8 +103,11 @@ struct Frame {
 class Stepper {
 public:
     // Returns the frame's simulation step, or nullopt while the field rests.
+    // `look` is the view direction's level part (not normalised): the detail window sits ahead of the view along it,
+    // over the water in front of the camera rather than under it.
     std::optional<Frame> frame(double seconds, Vec3 focus, std::span<const Sheet> surfaces,
-                               std::span<const WaterDisturbance> events, std::span<const WaterWader> waders);
+                               std::span<const WaterDisturbance> events, std::span<const WaterWader> waders,
+                               Vec2 look = {});
     void reset() noexcept { *this = {}; }
     // No water in view: take this frame's events as seen and let the field rest, so nothing kicks late.
     void skip(std::span<const WaterDisturbance> events) noexcept {
