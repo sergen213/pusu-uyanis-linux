@@ -66,6 +66,15 @@ inline constexpr float gravity = 9.81f, tension = 0.073f / 1000.0f;
 inline constexpr float base_damping = 0.08f, viscosity = 3e-4f, grid_damping = 6.0f;
 inline constexpr float sponge = 8.0f, sponge_cells = 32.0f, steep_max = 0.577f;
 inline constexpr double idle_seconds = 12.0;
+// The detail field: a second window of the same size and stepper, cells of 2.3 cm (11.6 m across) round the view.
+// It carries only the short ripples the main field cannot hold (wavelengths under about 30 cm): the main field keeps
+// every ring's swell, its speed and its life, the detail field the trains of fine ripples that follow each kick, and
+// the whitewater's fine texture. Its kicks are the impacts' true widths, a few centimetres; waves longer than
+// detail_cut are removed there, so the two fields never carry the same wave twice. A wading body's legs push a
+// row of small kicks into it, the fine wake.
+inline constexpr float detail_cell_size = 1.25f;      // world units
+inline constexpr float detail_cut = 2.0f * 3.14159265f / 0.32f; // rad/m: longer waves belong to the main field
+inline constexpr float detail_viscosity = 2.5e-5f;    // m^2/s: a 6 cm ripple fades in about 1.6 s, 15 cm ones in six
 struct Kick { float x{}, y{}, amplitude{}, sigma{}; };
 struct Body { float x{}, y{}, radius{}, draft{}, vx{}, vy{}, wall{}, pad{}; };
 // water_field.comp push constants.
@@ -73,7 +82,7 @@ struct Push {
     std::array<std::int32_t, 4> cfg{}; // pass, window shift x, y (cells), flags (1 = reset)
     std::array<float, 4> par{};        // dt (s), depth (m), cell (m), steepness limit
     std::array<float, 4> win{};        // origin x, y (world), cell (world units), units per metre
-    std::array<float, 4> phys{};       // g, sigma / rho, sponge rate, reserved
+    std::array<float, 4> phys{};       // g, sigma / rho, sponge rate, detail cut (rad/m; 0 = the main field)
     std::array<float, 4> damp{};       // base rate, viscosity, grid-scale rate, sponge width (cells)
 };
 static_assert(sizeof(Push) == 80 && sizeof(Kick) == 16 && sizeof(Body) == 32);
@@ -85,6 +94,8 @@ using SheetRect = std::array<float, 4>;
 struct Frame {
     Push push{};
     std::span<const Kick> kicks;
+    Push detail{};                    // the detail field's step: same clock, rest and reset as push
+    std::span<const Kick> detail_kicks;
     std::span<const Body> bodies;
     std::span<const SheetRect> sheets;
     float rest_z{};
@@ -92,8 +103,11 @@ struct Frame {
 class Stepper {
 public:
     // Returns the frame's simulation step, or nullopt while the field rests.
+    // `look` is the view direction's level part (not normalised): the detail window sits ahead of the view along it,
+    // over the water in front of the camera rather than under it.
     std::optional<Frame> frame(double seconds, Vec3 focus, std::span<const Sheet> surfaces,
-                               std::span<const WaterDisturbance> events, std::span<const WaterWader> waders);
+                               std::span<const WaterDisturbance> events, std::span<const WaterWader> waders,
+                               Vec2 look = {});
     void reset() noexcept { *this = {}; }
     // No water in view: take this frame's events as seen and let the field rest, so nothing kicks late.
     void skip(std::span<const WaterDisturbance> events) noexcept {
@@ -102,15 +116,16 @@ public:
     }
     bool active() const noexcept { return active_; }
     Vec2 origin() const noexcept { return {corner_[0] * cell_size, corner_[1] * cell_size}; }
+    Vec2 detail_origin() const noexcept { return {detail_corner_[0] * detail_cell_size, detail_corner_[1] * detail_cell_size}; }
     float rest_z() const noexcept { return rest_z_; }
 private:
     struct Bob { std::uint64_t id{}; double last{}, seen{}; Vec3 feet{}; };
     bool active_{}, has_rest_{};
-    std::array<int, 2> corner_{};
+    std::array<int, 2> corner_{}, detail_corner_{};
     float rest_z_{};
     double time_{}, last_input_{-1.0e9};
     std::uint64_t consumed_{};
-    std::vector<Kick> kicks_;
+    std::vector<Kick> kicks_, detail_kicks_;
     std::vector<Body> bodies_;
     std::vector<SheetRect> sheets_;
     std::vector<Sheet> level_; // the sheets at the field's height

@@ -44,6 +44,23 @@ view from below the surface, since the camera never goes under water here.
   boundary between two pools does not. Cells outside every water surface at the field's height are walls, so rings
   bounce off pool edges and never cross into the next room. The field rests 12 seconds after the last disturbance and
   costs nothing then. The original splash particles still play.
+- **Fine ripples.** A second field of the same size with 2.3 cm cells (about 11.6 m across) follows the camera too,
+  set ahead of it along the view (from about 2 m behind to 10 m in front when it looks level),
+  and carries what the main field's 7 cm cells cannot: the short ripples. Every impact kicks it at its true width (a
+  bullet's crater about 4 cm, a foot's 3 cm), so each splash and step sends a train of thin concentric ripples out
+  behind the main swell, the shortest slowest, as on real still water; a wading body's legs leave a fine wake.
+  Waves longer than about 32 cm are removed there, so the two fields never carry the same wave twice, and the main
+  field keeps every ring's swell, speed and life. The surface reads it with a smooth (Catmull-Rom) filter: crest
+  lines a few centimetres wide, refraction and the bed light under the ripples follow them. It rests and wakes with
+  the main field, so undisturbed water stays perfectly still. Pixels wider than two of its cells (far water) leave
+  it out.
+- **Foam.** Where the field churns (an impact's crater, a breaking crest) the water foams. The foam is drawn as
+  froth, after photographs of froth on still water, not as a sheet: fresh froth is a dense, lumpy white body with
+  only fine dark specks; as it drains, open bubbles of mixed sizes (about 0.5, 1.1 and 2.4 cm, the mix changing from
+  place to place) appear, grow and join, each with a lip of its own brightness, and the edge breaks into clumps
+  and loose islands. Old foam opens into lace and fades by breaking apart. It is lit by the place's light. Bubbles
+  smaller than about two pixels are drawn as their mean, so distant foam does not shimmer. The bullet's original
+  ring and splash sprites draw over it.
 
 Still pools and the canal are drawn from their rest pose: the authored vertex wave would open cracks between a
 surface's patch strips. The sea keeps its authored heave.
@@ -98,11 +115,20 @@ A view without water costs nothing: no pass split, no copy, no field step. Still
 moving bed-light pattern: measured again after that change, the cell added 0.56 ms (was 0.60), the cellar 0.34
 (0.36), the cave lake 0.43 (0.45); the canal (0.32) and harbour (0.62) were unchanged.
 
+The fine-ripple field and the froth foam, measured before and after at 3840 × 2160 with ray tracing (Balanced) and
+FSR Quality, every run alone on the GPU, two runs each (runs another program overlapped were repeated). The water's
+own cost (`water_view.py --bench --rays --fsr quality`: enhanced minus original passes, the field running after a
+splash), mean of two, before → after in ms: cell 0.31 → 0.38, canal 0.21 → 0.19, cave lake 0.27 → 0.29, cellar
+0.22 → 0.22, harbour 0.36 → 0.39, open sea 0.31 → 0.29; runs vary by about ±0.1. Whole frame with a body walking
+through the water close to the camera, median ms per frame: cell 14.45 → 14.45, canal 10.92 → 11.04, cave lake
+13.82 → 13.90. On still water they cost nothing (the fields rest).
+
 ## How it is checked
 
 - `check_water` (CTest `water`): classification, the event recorder, the wave field's rest/kick/idle rules, bodies
-  and rings, the wall sheets, dropping events while no water is in view, and a canal walk with a body standing in a
-  pool on another floor (the field stays on the canal and never starts over).
+  and rings, the detail field's narrow kicks and a wake that is the same at 30 and 144 frames a second, the wall
+  sheets, dropping events while no water is in view, and a canal walk with a body standing in a pool on another floor
+  (the field stays on the canal and never starts over).
 - [`checks/water_seq.py`](../checks/water_seq.py): frame sequences. `still --view V` measures how much the water
   changes between frames with nobody disturbing it, then after one splash; `walk --place X Y Z` walks the player
   through the water (`--slow` walks instead of running, `--follow` watches from a camera that moves with the player,
@@ -129,6 +155,11 @@ of walking (frames 10, 25, 40, …), where it received 1 before the footstep fix
 in it. `checks/game_triggers.cpp` covers the step itself: a walk cycle on a floor gives two steps at the feet, and
 none when the floor is out of reach.
 
+After the fine ripples and the froth foam: undisturbed water still changes by 0.00 between frames in the cell,
+cellar, well and puddle, 0.005 in the cave lake and 4.28 in the canal, as before; the slow canal walk still gives 25
+kicks and no restart, the same as before; `water_quality=0` (Vulkan, gameplay at 4K) and OpenGL (every view) are
+pixel-identical to before.
+
 These scripts need a display; run them in a private one, for example a `kwin_wayland --virtual` session. After the
 still-water change every view ran clean under validation with the default settings, as did the cell, canal, cave lake
 and harbour with the Ray-Traced preset (Balanced); the harbour and open sea were pixel-identical to before. The full
@@ -138,7 +169,7 @@ generation, HDR off and fog; `water_quality=0` matched `main` pixel for pixel on
 OpenGL was unchanged.
 
 `PUSU_WATER_DEBUG` shows one input: 1 normals, 2 refraction (green traced, magenta guessed, blue path length),
-3 reflection confidence, 4 glints, 5 Fresnel, 6 the wave field, 7 depth / directed light / shore. 8 or more only logs
+3 reflection confidence, 4 glints, 5 Fresnel, 6 the wave fields, 7 depth / directed light / shore. 8 or more only logs
 the bodies and how many surfaces were deferred each frame.
 
 ## Limits

@@ -87,6 +87,10 @@ int main() {
         assert(first->push.cfg[3] == 1 && first->push.par[0] == 0.0f); // starts from rest
         assert(std::abs(first->kicks[0].x - 180.0f) < 0.01f && std::abs(first->kicks[0].y - 150.0f) < 0.01f);
         assert(first->kicks[0].amplitude < 0 && first->kicks[0].sigma > 0 && first->rest_z == 100.0f);
+        // The detail field gets the same impact at its true, much narrower width, at the same point.
+        assert(first->detail_kicks.size() == 1 && first->detail_kicks[0].amplitude < 0 &&
+               first->detail_kicks[0].sigma < 0.5f * first->kicks[0].sigma && (first->detail.cfg[3] & 1) &&
+               std::abs(first->detail_kicks[0].x - 180.0f) < 0.01f && first->detail.phys[3] > 0 && first->push.phys[3] == 0);
         // The same list shown again makes no second kick; the field keeps running on its own.
         const auto second = stepper.frame(1.2 + 1.0 / 60, focus, surfaces, shot, {});
         assert(second && second->kicks.empty() && second->push.cfg[3] == 0);
@@ -127,6 +131,21 @@ int main() {
             rings += step->kicks.size();
         }
         assert(rings == 0);
+        // The legs' fine wake depends on the distance walked, not on the frame rate.
+        const auto wake = [&](int rate) {
+            Stepper walker;
+            std::vector<WaterWader> legs{{{100, 100, 94}, 11.0f, 98.0f, 7}};
+            float sum = 0;
+            for (int frame = 0; frame <= rate; ++frame) {
+                legs[0].feet.x = 100.0f + 90.0f * float(frame) / float(rate);
+                const auto step = walker.frame(20.0 + double(frame) / rate, focus, surfaces, {}, legs);
+                assert(step);
+                for (const auto& kick : step->detail_kicks) sum += kick.amplitude;
+            }
+            return sum;
+        };
+        const float slow = wake(30), fast = wake(144);
+        assert(slow < 0 && std::abs(fast - slow) < 0.05f * std::abs(slow));
         // Stepping out of the pool ends the body; standing on a bridge high over it never starts one.
         waders[0].feet = {600, 100, 94};
         const auto left = stepper.frame(15.1, focus, surfaces, {}, waders);

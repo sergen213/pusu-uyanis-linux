@@ -19,6 +19,10 @@
 // Walls: the cells outside every water sheet at the field's height (sheet rectangles, mask made in prep) hold no waves,
 // so rings reflect off a pool's edge instead of running on under the walls into the next room.
 // Not ported: the external kick buffer and the rough-sea damping.
+// The detail field (phys.w > 0, water.hpp water_field::detail_*) runs the same passes on a finer window: waves longer
+// than phys.w are damped out within a tenth of a second (the main field holds those), bodies are walls only (their
+// dips belong to the main field) and the image's r channel holds the Laplacian instead of the height, so the surface
+// shader reads curvature for crisp crests from one tap.
 layout(local_size_x = 256) in;
 struct WaveKick { vec4 k; }; // world x, y, centre displacement (world units, < 0 pushes down), sigma (world units)
 layout(set = 0, binding = 0, std430) buffer State { vec4 state[]; }; // h, v, whitewater, prep -> finalize
@@ -35,13 +39,15 @@ layout(push_constant) uniform Push { ivec4 cfg; vec4 par; vec4 win; vec4 phys; v
 #define PHYS pc.phys
 #define DAMP pc.damp
 // cfg: pass, shift x, y, flags (1 reset). par: dt (s), depth (m), cell (m), slope limit. win: origin x, y, cell (world
-// units), units per metre. phys: g, sigma / rho, sponge rate. damp: base rate, viscosity (m^2/s), grid-scale rate,
-// sponge width (cells).
+// units), units per metre. phys: g, sigma / rho, sponge rate, detail cut (rad/m, 0 main field). damp: base rate,
+// viscosity (m^2/s), grid-scale rate, sponge width (cells).
 
 const int N = 512;      // water_field::cells
 const int TILE = 16;
 const float kPi = 3.14159265358979;
 const float kFoamLife = 1.5; // s: whitewater's e-folding time (the bubbles of a splash surface and burst in seconds) [I]
+const float kDetailCutRate = 40.0; // 1/s: the detail field's damping of waves longer than its cut
+bool detailField() { return PHYS.w > 0.0; }
 
 vec2 cmul(vec2 a, vec2 b) { return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x); }
 vec2 conj2(vec2 a) { return vec2(a.x, -a.y); }
@@ -121,7 +127,7 @@ void prep() {
     h += dk;
     float open = openWater(p);
     mask[c.y * N + c.x] = open;
-    work[c.y * N + c.x] = open * vec2(h - bodiesAt(p).x, s.y);
+    work[c.y * N + c.x] = open * vec2(h - (detailField() ? 0.0 : bodiesAt(p).x), s.y);
     state[c.y * N + c.x].w = min(1.0, s.z + clamp(-churn / WIN.w / 0.08, 0.0, 1.0)); // 8 cm of crater: white
 }
 
@@ -164,6 +170,7 @@ void propagate() {
         float w = sqrt((PHYS.x * k + PHYS.y * k * k * k) * tanh(k * PAR.y));
         float q = k * PAR.z / kPi, q4 = q * q * q * q;
         float gamma = DAMP.x + 2.0 * DAMP.y * k * k + DAMP.z * q4 * q4;
+        if (detailField()) gamma += kDetailCutRate * (1.0 - smoothstep(0.7 * PHYS.w, PHYS.w, k));
         float e = exp(-gamma * PAR.x), cw = cos(w * PAR.x), sw = sin(w * PAR.x);
         H1 = e * (H * cw + V * (sw / w));
         V1 = e * (V * cw - H * (w * sw));
@@ -184,6 +191,7 @@ void finalize() {
     vec2 p = cellWorld(c);
     vec2 s = work[c.y * N + c.x];
     vec4 b = bodiesAt(p);
+    if (detailField()) b.xyz = vec3(0.0); // walls only
     float foam = state[c.y * N + c.x].w * exp(-PAR.x / kFoamLife); // prep's scrolled + churned whitewater
     float keep = wallMask(c) * (1.0 - b.w);
     float u = s.x * keep, v = s.y * keep;
@@ -209,7 +217,11 @@ void finalize() {
     foam *= wallMask(c);
     float h = u + b.x;
     state[c.y * N + c.x] = vec4(h, v, foam, 0.0);
-    imageStore(uField, c, vec4(h, g + b.yz, foam));
+    float r = h;
+    if (detailField()) // curvature (1 / world unit), after the same edge, wall and breaking treatment as u
+        r = (uAt(c + ivec2(1, 0)) + uAt(c - ivec2(1, 0)) + uAt(c + ivec2(0, 1)) + uAt(c - ivec2(0, 1)) - 4.0 * s.x * wallMask(c)) *
+            (e * keep / (WIN.z * WIN.z));
+    imageStore(uField, c, vec4(r, g + b.yz, foam));
 }
 
 void main() {
