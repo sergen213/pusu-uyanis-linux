@@ -55,11 +55,12 @@ view from below the surface, since the camera never goes under water here.
   the main field, so undisturbed water stays perfectly still. Pixels wider than two of its cells (far water) leave
   it out.
 - **Foam.** Where the field churns (an impact's crater, a breaking crest) the water foams. The foam is drawn as
-  froth, not a sheet: rafts cut by noise that break into islands as the foam drains, a white froth round small
-  round bubbles (about 1.3 cm) that grow as it thins, larger bubbles (about 2.8 cm) that burst one by one and leave
-  holes, and bright edges round each bubble, lit by the place's light. Old foam opens into lace and fades by
-  breaking apart; the fine ripples push it into streaks. Bubbles smaller than about two pixels are drawn as their
-  mean, so distant foam does not shimmer. The bullet's original ring and splash sprites draw over it.
+  froth, after photographs of froth on still water, not as a sheet: fresh froth is a dense, lumpy white body with
+  only fine dark specks; as it drains, open bubbles of mixed sizes (about 0.5, 1.1 and 2.4 cm, the mix changing from
+  place to place) appear, grow and join, each with a lip of its own brightness, and the edge breaks into clumps
+  and loose islands. Old foam opens into lace and fades by breaking apart. It is lit by the place's light. Bubbles
+  smaller than about two pixels are drawn as their mean, so distant foam does not shimmer. The bullet's original
+  ring and splash sprites draw over it.
 
 Still pools and the canal are drawn from their rest pose: the authored vertex wave would open cracks between a
 surface's patch strips. The sea keeps its authored heave.

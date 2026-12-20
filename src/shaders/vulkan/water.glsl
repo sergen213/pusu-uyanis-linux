@@ -128,40 +128,45 @@ vec3 waterCells(vec2 x) {
     }
     return vec3(sqrt(d1),sqrt(d2),h1);
 }
-// Whitewater as foam, not a sheet: density (0..1, the fields' whitewater) decides how much of the foam is left.
-// Warped noise (11, 4.5 and 2 cm) cuts it into irregular rafts that break into islands as the density falls. A raft
-// is a white froth round small bubbles (1.3 cm cells, each a round clear cap that shows the water): small and few
-// while the froth is fresh, growing as it drains. Large bubbles (2.8 cm) burst first, each at its own density, and
-// leave round holes rimmed by the froth; then the small ones go. Old foam opens into holes and lace and fades by
-// breaking apart. `q` in metres, `pixel` metres per pixel.
-// Returns coverage in x, the share of it that is bright froth edge in y and a per-bubble shade in z.
+// One size of open bubbles in froth, cells of the caller's size: x 1 inside an open bubble (the water shows), y its
+// bright lip. `open` is the share of cells holding one, `drained` (0 fresh .. 1) widens them; each bubble draws its
+// own radius and lip brightness from its cell's hash. `aa` is a pixel in cell units.
+vec2 waterBubbles(vec2 x,float open,float drained,float aa) {
+    vec3 c=waterCells(x);
+    float h2=fract(c.z*7.31+0.17),h3=fract(c.z*13.7+0.41);
+    float present=smoothstep(c.z-0.08,c.z+0.08,open);
+    float r=(0.14+0.34*drained)*(0.55+0.9*h2);
+    float inside=smoothstep(r-aa,r+aa,c.x);
+    return present*vec2(1.0-inside,(inside-smoothstep(r+aa,r+aa+0.12,c.x))*(0.3+0.7*h3));
+}
+// Whitewater as foam, not a sheet: density (0..1, the fields' whitewater) decides how much of the foam is left. As
+// in photographs of froth on still water: fresh froth is a dense, lumpy white body with only fine dark specks; as it
+// drains, open bubbles of mixed sizes (2.4, 1.1 and 0.5 cm cells, which size dominates varying from place to place)
+// appear, grow and join into lace, each with a lip of its own brightness; warped noise (11, 4.5 and 2 cm) cuts the
+// edge into clumps and loose islands. Nothing here is centred on the impact. `q` in metres, `pixel` metres per pixel.
+// Returns coverage in x, lip brightness in y and the froth's lumpy shade in z.
 vec3 waterFoamPattern(vec2 q,float density,float pixel) {
     vec2 warp=vec2(waterNoise(q/0.06+vec2(1.7,9.2)).x,waterNoise(q/0.06+vec2(8.3,2.8)).x)-0.5;
     q+=0.03*warp;
     float m=0.55*waterNoise(q/0.11+vec2(3.1,7.7)).x+0.3*waterNoise(q/0.045+vec2(-5.3,2.9)).x+0.15*waterNoise(q/0.02).x;
-    float arg=density-(1.0-m)-0.05; // even the freshest foam has gaps
+    float arg=density-(1.0-m)-0.05;
     float aa=max(9.0*pixel,1e-3); // the noise's slope over a pixel (no derivatives: this runs in a branch)
     float island=smoothstep(-aa,aa,arg)*smoothstep(0.0,0.06,density);
     if(island<=0.0)return vec3(0.0);
-    vec3 big=waterCells(q/0.028),small=waterCells(q/0.013+vec2(17.0,9.0));
-    float wb=0.028/max(pixel,1e-6),ws=0.013/max(pixel,1e-6); // cell widths in pixels
-    // A burst large bubble: a round hole, its radius set by the cell's own hash.
-    float big_alive=smoothstep(big.z-0.12,big.z+0.12,0.95*density);
-    float rb=0.32+0.18*big.z,ab=1.5/max(wb,1.0);
-    float big_hole=(1.0-big_alive)*(1.0-smoothstep(rb-ab,rb+ab,big.x));
-    // Small bubbles: round caps in the froth, larger as it drains; each also bursts at its own density.
-    float rs=mix(0.42,0.22,density)*(0.75+0.5*small.z),as=1.5/max(ws,1.0);
-    float froth=smoothstep(rs-as,rs+as,small.x);          // 1 in the froth between bubbles
-    float edge=froth*(1.0-smoothstep(rs+as,rs+as+0.12,small.x)); // the froth's bright lip round each bubble
-    float small_alive=smoothstep(small.z-0.12,small.z+0.12,1.5*density+0.2);
-    float cap=small_alive*(0.15+0.2*small.z);
-    float raft=max(froth,cap)*(1.0-big_hole);
-    // Drained foam keeps a lace where the froth was thickest (between the large bubbles).
-    raft*=smoothstep(0.0,0.25,density*(0.5+m)+0.3*(big.y-big.x));
-    // Bubbles under about two pixels: their mean, so distant foam does not shimmer.
-    float resolved=smoothstep(0.8,2.0,ws);
-    float cover=mix(0.25+0.45*density,raft,resolved);
-    return vec3(island*cover,island*edge*(1.0-big_hole)*resolved,mix(1.0,0.85+0.15*small.z,resolved));
+    float drained=1.0-density;
+    float mix_big=smoothstep(0.3,0.7,waterNoise(q/0.07+vec2(2.3,5.9)).x);
+    // Bubbles under about two pixels are left to the mean below, so distant foam does not shimmer.
+    float r0=smoothstep(0.8,2.0,0.024/pixel),r1=smoothstep(0.8,2.0,0.011/pixel),r2=smoothstep(0.8,2.0,0.005/pixel);
+    vec2 b0=r0>0.0?waterBubbles(q/0.024+vec2(1.3,7.1),(1.1*drained-0.1)*mix_big,drained,1.5*pixel/0.024):vec2(0.0);
+    vec2 b1=r1>0.0?waterBubbles(q/0.011+vec2(17.0,9.0),1.2*drained+0.08,drained,1.5*pixel/0.011):vec2(0.0);
+    vec2 b2=r2>0.0?waterBubbles(q/0.005+vec2(3.7,2.2),0.9*drained+0.15*(1.0-mix_big)+0.05,0.7*drained,1.5*pixel/0.005):vec2(0.0);
+    float hole=max(max(b0.x*r0,b1.x*r1),b2.x*r2);
+    float lip=max(max(b0.y*r0,b1.y*r1),b2.y*r2)*(1.0-hole);
+    // The unresolved sizes' share of open water, so far foam drains as near foam does.
+    hole=1.0-(1.0-hole)*(1.0-0.3*drained*(3.0-r0-r1-r2)/3.0);
+    // An open bubble's cap still holds a little white; the froth body is lumpy, soft clumps 1 to 3 cm across.
+    float lump=0.6*waterNoise(q/0.03+vec2(4.1,1.3)).x+0.4*waterNoise(q/0.012+vec2(9.7,6.1)).x;
+    return vec3(island*(1.0-0.88*hole),island*lip,0.8+0.25*lump);
 }
 vec3 waterWorld(vec2 uv,float view_depth) {
     vec2 ndc=vec2(2.0*uv.x-1.0,1.0-2.0*uv.y);
@@ -502,17 +507,16 @@ vec4 pusu_water(PusuSurface s,float fog_depth) {
     c=c*mix(1.0,clamp(1.0+6.0*flank,0.4,2.5),flank_fade)+light_colour*(directed*0.5*max(flank,0.0)*flank_fade);
     // The fields' whitewater as foam: churned water is white whatever the light's hue, lit by how bright the place
     // is. The main field says how much foam there is and how long it lasts; the detail field adds the fresh churn
-    // at the impact. The pattern (waterFoamPattern) rides the ripples: their slopes push it into streaks.
+    // at the impact. The pattern (waterFoamPattern) lies in the water's own coordinates, never round the impact.
     float churn=max(waterFieldFoam(p.xy,body.shape.y)*field_fade,detail.w);
     if(churn>0.002) {
-        vec2 q=p.xy/kWaterM+0.06*detail.yz;
-        vec3 foam=waterFoamPattern(q,clamp(churn,0.0,1.0),pixel_side/kWaterM);
+        vec3 foam=waterFoamPattern(p.xy/kWaterM,clamp(churn,0.0,1.0),pixel_side/kWaterM);
         float lit_level=clamp(waterLuminance(light_colour)+waterLuminance(reflected),0.05,1.0);
-        // Films catch the light (brighter, a little of the dominant light's direction on the tilted surface);
-        // bubble caps vary a little from bubble to bubble.
+        // The froth catches a little of the dominant light on the tilted surface; fresh froth is the brightest,
+        // its lumps shade it and each bubble's lip shines by its own amount.
         float facing=directed*max(dot(normalize(up+vec3(-slope,0.0)*0.5),direction),0.0);
-        vec3 white=vec3(lit_level*(0.75+0.25*facing)*foam.z*(1.0+0.2*foam.y/max(foam.x,1e-3)));
-        c=mix(c,min(white,vec3(1.5)),clamp(foam.x,0.0,0.95));
+        vec3 white=vec3(lit_level*(0.75+0.25*facing)*foam.z*(0.88+0.15*churn)*(1.0+0.35*foam.y));
+        c=mix(c,min(white,vec3(1.5)),clamp(foam.x,0.0,0.97));
     }
     // Soft waterline: the bed shows through the last centimetre.
     c=mix(waterLinear(textureLod(water_scene,uv,0.0).rgb),c,smoothstep(0.0,0.02*kWaterM,cdepth));
