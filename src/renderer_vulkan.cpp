@@ -509,9 +509,9 @@ void VulkanRenderer::State::tag_present(VkPresentInfoKHR& info,PresentTag& tag) 
     {std::lock_guard lock(shown.mutex);tag.id=++shown.next;}
     tag.info.pNext=info.pNext;tag.info.swapchainCount=1;tag.info.pPresentIds=&tag.id;info.pNext=&tag.info;
 }
-void VulkanRenderer::State::note_shown(VkSwapchainKHR chain,const PresentTag& tag,char kind) {
+void VulkanRenderer::State::note_shown(VkSwapchainKHR chain,const PresentTag& tag,char kind,std::uint64_t gpu_value) {
     if(!shown.enabled||!tag.id)return;
-    {std::lock_guard lock(shown.mutex);shown.queue.emplace_back(chain,tag.id,kind);}
+    {std::lock_guard lock(shown.mutex);shown.queue.emplace_back(chain,tag.id,kind,gpu_value,std::chrono::steady_clock::now());}
     shown.signal.notify_all();
 }
 void VulkanRenderer::State::forget_shown(VkSwapchainKHR chain) noexcept {
@@ -525,9 +525,15 @@ void VulkanRenderer::State::shown_loop() {
     for(;;) {
         shown.signal.wait(lock,[&]{return shown.stop||!shown.queue.empty();});
         if(shown.stop)return;
-        const auto [chain,id,kind]=shown.queue.front();
+        const auto [chain,id,kind,gpu_value,called]=shown.queue.front();
         shown.waiting=chain;
         lock.unlock();
+        // A repeat's copy signals hold_read_timeline: its GPU completion time (it cannot show before).
+        auto gpu_done=called;
+        if(gpu_value) {
+            VkSemaphoreWaitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};wait.semaphoreCount=1;wait.pSemaphores=&hold_read_timeline;wait.pValues=&gpu_value;
+            if(vkWaitSemaphores(device,&wait,200'000'000)==VK_SUCCESS)gpu_done=std::chrono::steady_clock::now();
+        }
         VkResult result=VK_TIMEOUT;
         for(int slice=0;slice<50&&result==VK_TIMEOUT;++slice) {
             result=shown.wait(device,chain,id,20'000'000);
@@ -536,7 +542,9 @@ void VulkanRenderer::State::shown_loop() {
         if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR) {
             static thread_local ThreadSched previous{};
             const auto sched=thread_sched();
-            loading_trace("shown id=%llu kind=%c runq=%.2f",static_cast<unsigned long long>(id),kind,sched.wait_ms-previous.wait_ms);
+            const auto now=std::chrono::steady_clock::now();
+            loading_trace("shown id=%llu kind=%c call_to_gpu=%.2f call_to_shown=%.2f runq=%.2f",static_cast<unsigned long long>(id),kind,
+                          trace_ms(called,gpu_done),trace_ms(called,now),sched.wait_ms-previous.wait_ms);
             previous=sched;
         }
         lock.lock();
@@ -1051,7 +1059,7 @@ VkResult VulkanRenderer::State::present_hold(std::uint64_t copy_value) {
         image.layout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;image.in_flight=hold.fences[slot];
         PresentTag tag;tag_present(present,tag);
         if(result==VK_SUCCESS)result=vkQueuePresentKHR(hold_queue,&present);
-        if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)note_shown(swapchain,tag,'h');
+        if(result==VK_SUCCESS||result==VK_SUBOPTIMAL_KHR)note_shown(swapchain,tag,'h',signal_values[1]);
         t_present=Clock::now();
     } else {
         std::scoped_lock lock(queue_mutex,swapchain_mutex);
