@@ -445,6 +445,13 @@ void PhysicalMaterials::impact(const ParticleImpact& event) {
     impact(PhysicalImpact{PhysicalImpactKind::particle,event.material,event.definition,event.direction,event.position,event.normal,event.collisions_left});
 }
 void PhysicalMaterials::impact(const PhysicalImpact& event) { state_->impact(event); }
+void PhysicalMaterials::visual_effects(std::vector<std::string>& decal_shaders, std::vector<std::string>& particle_groups) const {
+    auto add=[&](const Effect& e){if(e.kind==EffectKind::decal)decal_shaders.push_back(e.name);else if(e.kind==EffectKind::particle)particle_groups.push_back(e.name);};
+    for(const auto& definition:state_->definitions)for(const auto& block:definition.blocks) {
+        for(const auto& e:block.always)add(e);
+        for(const auto& list:block.alternatives)for(const auto& e:list)add(e);
+    }
+}
 void PhysicalMaterials::set_level(const Level* level) {
     clear(); state_->level=level; state_->projection_generation=0;
     state_->visited_surfaces.assign(level?level->surfaces.size():0,0);

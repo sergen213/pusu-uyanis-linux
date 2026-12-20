@@ -1394,6 +1394,10 @@ void VulkanRenderer::render(const RenderScene& scene,std::span<const InterfaceQu
 void VulkanRenderer::render_loading(std::span<const InterfaceQuad> quads){state_->render_loading(quads);}
 bool VulkanRenderer::render_held_frame(){return state_->render_held_frame();}
 void VulkanRenderer::set_present_keepalive(std::chrono::nanoseconds max_gap){state_->keepalive=max_gap;}
+void VulkanRenderer::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> quads) {
+    auto& state=*state_;if(state.acquired||state.immediate_recording)throw std::runtime_error("Vulkan preload crossed an unfinished frame/upload");
+    state.retire_frame(state.frames[state.frame_index]);state.preload(materials,quads);
+}
 void VulkanRenderer::prepare_loading(std::span<const InterfaceQuad> quads) {
     auto& state=*state_;if(state.acquired||state.immediate_recording)throw std::runtime_error("Vulkan loading preparation crossed an unfinished frame/upload");
     state.retire_frame(state.frames[state.frame_index]);state.prepare_interface_resources(quads);

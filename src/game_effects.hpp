@@ -42,6 +42,8 @@ public:
     ParticleRuntime& operator=(const ParticleRuntime&) = delete;
     void create(std::string_view name, std::string_view definition, bool active,
                 Vec3 position, Vec3 emitter_size);
+    // Read-only: the sprite shaders of a particle group's systems (no constructors run, nothing cached).
+    std::vector<std::string> group_shaders(std::string_view definition) const;
     // Original engine callers may also supply direction and two world-plane
     // sprite axes. Script create_particle_system leaves all three absent.
     void create(std::string_view name, std::string_view definition, bool active,

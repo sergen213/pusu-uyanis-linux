@@ -244,6 +244,7 @@ struct Renderer::State {
         auto key=material_image_key(name,original,picmip,compression);
         if(auto it=textures.find(key);it!=textures.end())return it->second;
         DecodedLayout layout;
+        LoadingTraceScope trace_scope{"gl texture load",0}; // diagnostic: first-use hitches
         auto image=reduce_image(image_surface(assets,name,4,&layout),picmip?original.texture_divisor:1);
         GLint format=GL_RGBA8;
         const auto storage=layout.storage(compression&&original.texture_compression&&GLEW_EXT_texture_compression_s3tc);
@@ -543,6 +544,11 @@ void Renderer::State::begin_generation(std::uint64_t next,const Level* next_leve
 }
 void Renderer::prepare_level(const Level& level,std::uint64_t generation,LevelProgress progress,void* context) {
     auto& s=*state_;s.begin_generation(generation,&level);s.world(&level,progress,context);
+}
+void Renderer::preload(std::span<const Material* const> materials,std::span<const InterfaceQuad> interface) {
+    auto& s=*state_;LoadingTraceScope trace_scope{"gl preload",0};
+    for(const auto* material:materials){service_loading_events();s.preload_material(*material);}
+    prepare_loading(interface);
 }
 void Renderer::prepare_loading(std::span<const InterfaceQuad> interface) {
     auto& s=*state_;

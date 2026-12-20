@@ -211,6 +211,8 @@ public:
     std::uint32_t runtime_trace_mask(std::string_view requested_name) const;
     // Read-only first constructed instance, or null if this epoch has none.
     const Material* find_instance(std::string_view requested_name) const noexcept;
+    // Every material constructed in this epoch (the level's eager constructors: effects, decals, props...).
+    std::vector<const Material*> constructed_instances() const;
     void clear_runtime_masks() const noexcept;
     RuntimeMasks take_runtime_masks() const noexcept;
     void swap_runtime_masks(RuntimeMasks&) const noexcept;

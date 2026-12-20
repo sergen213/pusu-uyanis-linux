@@ -56,6 +56,8 @@ public:
     void impact(const PhysicalImpact&);
     // Scene-owned geometry remains borrowed until clear/set_level.
     void set_level(const Level*);
+    // Every decal shader and hit-particle group any physical material can produce (read-only).
+    void visual_effects(std::vector<std::string>& decal_shaders, std::vector<std::string>& particle_groups) const;
     // Original 004259a0 transient projection: supplied center, depth 20.
     // Requires set_level; no persistent decals, sounds or particles are created.
     // Borrow batches[0..active_batches) until the next projection or destruction.
